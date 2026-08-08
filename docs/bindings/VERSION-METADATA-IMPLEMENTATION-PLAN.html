@@ -1,0 +1,502 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Agent-ready implementation plan for Cloudflare-shaped celld binary version metadata bindings.">
+  <title>celld · version metadata implementation plan</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f4f1e9;
+      --panel: #fffdf8;
+      --ink: #182228;
+      --muted: #5b686e;
+      --line: rgb(24 34 40 / 15%);
+      --navy: #102f3d;
+      --teal: #087d75;
+      --teal-soft: #dcefeb;
+      --blue: #28668a;
+      --blue-soft: #e0eef6;
+      --amber: #a9631c;
+      --amber-soft: #f7e7ce;
+      --red: #98483f;
+      --red-soft: #f5dfdc;
+      --shadow: 0 18px 48px rgb(18 39 48 / 10%);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 4%, rgb(8 125 117 / 10%), transparent 30rem),
+        radial-gradient(circle at 92% 14%, rgb(40 102 138 / 10%), transparent 28rem),
+        var(--paper);
+      font: 16px/1.62 var(--sans);
+    }
+    a { color: var(--blue); text-underline-offset: .17em; }
+    a:hover { color: var(--teal); }
+    code { font-family: var(--mono); }
+    :not(pre) > code { padding: .12rem .32rem; border-radius: .32rem; background: rgb(24 34 40 / 7%); }
+    pre {
+      margin: 0;
+      padding: 1rem;
+      overflow: auto;
+      border-radius: .72rem;
+      color: #edf7f4;
+      background: #132d36;
+      font: .84rem/1.55 var(--mono);
+    }
+    button, .button {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2.65rem;
+      padding: .62rem .88rem;
+      border: 1px solid currentColor;
+      border-radius: .52rem;
+      color: inherit;
+      background: transparent;
+      font: inherit;
+      font-weight: 760;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    button:hover, .button:hover { transform: translateY(-1px); }
+    .button.primary { color: white; background: var(--navy); border-color: var(--navy); }
+    .skip-link { position: fixed; left: .7rem; top: .7rem; z-index: 30; transform: translateY(-180%); padding: .55rem .8rem; color: white; background: var(--navy); }
+    .skip-link:focus { transform: none; }
+    .wrap { width: min(1120px, calc(100% - 2rem)); margin-inline: auto; }
+
+    header {
+      padding: 4.8rem 0 3.4rem;
+      color: white;
+      background: linear-gradient(120deg, #102f3d, #0d5258 62%, #087d75);
+    }
+    .eyebrow, .section-kicker {
+      margin: 0 0 .72rem;
+      color: #82d7ce;
+      font: 800 .75rem/1.2 var(--mono);
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+    h1, h2 { font-family: Georgia, "Times New Roman", serif; font-weight: 500; }
+    h1 { max-width: 960px; margin: 0; font-size: clamp(2.7rem, 6.7vw, 6rem); line-height: .96; letter-spacing: -.052em; }
+    h1 span { color: #f4bc6b; }
+    .hero-copy { max-width: 810px; margin: 1.35rem 0 0; color: #d9e9eb; font-size: 1.14rem; }
+    .hero-actions, .meta { display: flex; flex-wrap: wrap; gap: .65rem; }
+    .hero-actions { margin-top: 1.5rem; }
+    header .button { color: white; border-color: rgb(255 255 255 / 55%); }
+    header .button.primary { color: var(--navy); background: white; border-color: white; }
+    .meta { margin: 1.5rem 0 0; padding: 0; list-style: none; }
+    .meta li { padding: .4rem .7rem; border: 1px solid rgb(255 255 255 / 20%); border-radius: 999px; background: rgb(255 255 255 / 8%); }
+
+    nav { position: sticky; top: 0; z-index: 10; border-bottom: 1px solid var(--line); background: rgb(244 241 233 / 92%); backdrop-filter: blur(14px); }
+    nav .wrap { display: flex; gap: 1.1rem; overflow-x: auto; }
+    nav a { padding: .8rem 0; color: var(--muted); font-size: .85rem; font-weight: 760; text-decoration: none; white-space: nowrap; }
+    nav a:hover { color: var(--ink); }
+    main { padding-bottom: 5rem; }
+    section { padding-top: 4rem; }
+    h2 { max-width: 850px; margin: 0; font-size: clamp(2rem, 4vw, 3.45rem); line-height: 1.05; letter-spacing: -.035em; }
+    h3 { margin: 0 0 .45rem; font-size: 1.07rem; }
+    p { margin: .55rem 0; }
+    .section-intro { max-width: 820px; margin: 1rem 0 1.5rem; color: var(--muted); }
+    .decision, .callout { padding: 1.35rem 1.45rem; border: 1px solid var(--line); border-radius: .8rem; background: var(--panel); box-shadow: var(--shadow); }
+    .decision { border-left: .42rem solid var(--teal); }
+    .callout.warning { border-left: .42rem solid var(--amber); background: var(--amber-soft); box-shadow: none; }
+    .callout.danger { border-left: .42rem solid var(--red); background: var(--red-soft); box-shadow: none; }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; }
+    .card { padding: 1.1rem; border: 1px solid var(--line); border-radius: .72rem; background: var(--panel); }
+    .card p, .card li { color: var(--muted); font-size: .91rem; }
+    .card ul { margin: .6rem 0 0; padding-left: 1.1rem; }
+    .contract { width: 100%; border-collapse: collapse; overflow: hidden; border-radius: .7rem; background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
+    .contract th, .contract td { padding: .78rem .85rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    .contract th { color: var(--navy); background: var(--blue-soft); font-size: .78rem; letter-spacing: .05em; text-transform: uppercase; }
+    .contract tr:last-child td { border-bottom: 0; }
+    .flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .65rem; align-items: stretch; }
+    .flow article { position: relative; padding: 1rem; border: 1px solid var(--line); border-radius: .65rem; background: var(--panel); }
+    .flow article:not(:last-child)::after { position: absolute; content: "→"; right: -.52rem; top: 42%; z-index: 2; color: var(--teal); font-weight: 900; }
+    .flow span, .task-id { display: block; margin-bottom: .35rem; color: var(--teal); font: 800 .72rem/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    .flow p { color: var(--muted); font-size: .86rem; }
+    .tasks { display: grid; gap: .8rem; }
+    .task { display: grid; grid-template-columns: 7rem minmax(0, 1fr) 10rem; gap: 1rem; padding: 1.15rem; border: 1px solid var(--line); border-radius: .72rem; background: var(--panel); }
+    .task h3 { margin-top: .12rem; }
+    .task ul { margin: .55rem 0 0; padding-left: 1.15rem; color: var(--muted); }
+    .badge { align-self: start; justify-self: end; padding: .25rem .58rem; border-radius: 999px; color: #775018; background: var(--amber-soft); font: 800 .7rem/1.2 var(--mono); text-transform: uppercase; }
+    .checklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; padding: 0; list-style: none; }
+    .checklist li { padding: .75rem .85rem .75rem 2.35rem; border: 1px solid var(--line); border-radius: .62rem; background: var(--panel); position: relative; }
+    .checklist li::before { position: absolute; left: .82rem; content: "□"; color: var(--teal); font-size: 1.1rem; }
+    .closeout { padding: 1.3rem; border: 2px solid var(--teal); border-radius: .8rem; background: var(--teal-soft); }
+    footer { padding: 1.3rem 0; border-top: 1px solid var(--line); color: var(--muted); }
+    .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; padding: .65rem .85rem; border-radius: .5rem; color: white; background: var(--navy); opacity: 0; transform: translateY(.6rem); transition: .18s ease; pointer-events: none; }
+    .toast.show { opacity: 1; transform: none; }
+    @media (max-width: 900px) { .grid, .flow { grid-template-columns: 1fr 1fr; } .flow article::after { display: none; } .task { grid-template-columns: 6rem minmax(0, 1fr); } .badge { grid-column: 2; justify-self: start; } }
+    @media (max-width: 620px) { .grid, .flow, .checklist, .task { grid-template-columns: 1fr; } .badge { grid-column: 1; } .contract-wrap { overflow-x: auto; } .contract { min-width: 720px; } }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "name": "celld version metadata implementation plan",
+    "dateModified": "2026-08-08",
+    "version": "1.0"
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema": "celld.binding-plan/version-metadata-v1",
+    "title": "Cloudflare-shaped celld binary version metadata",
+    "updated_at": "2026-08-08",
+    "status": "complete",
+    "completed_tasks": ["VM-001", "VM-002", "VM-003", "VM-004", "VM-005", "VM-006"],
+    "completion_evidence": {
+      "provenance": ["crates/celld/build.rs", "crates/celld/build_metadata.rs", "Dockerfile", ".github/workflows/release.yml"],
+      "parser_and_manifest_tests": ["crates/celld/deploy.rs", "crates/celld/fleet.rs"],
+      "runtime_tests": "crates/celld/js.rs::version_metadata_runtime_tests",
+      "documentation": ["docs/cloudflare-compat.md", "docs/README.md", "docs/cloudflare-bindings-roadmap.html"],
+      "verification": ["cargo fmt --all -- --check", "cargo test --locked -p celld", "cargo clippy --locked -p celld --all-targets -- -D warnings", "fixed version/commit/epoch provenance smoke"]
+    },
+    "goal": "Expose one immutable celld-build metadata object as env.CELLD_VERSION_METADATA and, when version_metadata.binding is configured, under that Cloudflare-compatible binding name.",
+    "semantic_decision": {
+      "describes": "the celld executable running the isolate",
+      "does_not_describe": "the deployed Worker artifact",
+      "cloudflare_compatibility": "shape-compatible, intentionally not deployment-semantic-compatible",
+      "object_fields": ["id", "tag", "timestamp"],
+      "identity_rule": "Both binding names reference the exact same frozen JavaScript object."
+    },
+    "public_contract": {
+      "always_present": "CELLD_VERSION_METADATA",
+      "configured_alias": "version_metadata.binding, commonly CF_VERSION_METADATA",
+      "id": "<celld-version>+g<12-character-commit>, or <celld-version>+local when no commit was supplied",
+      "tag": "v<celld-version>",
+      "timestamp": "UTC RFC 3339 build time derived from the compiled build epoch"
+    },
+    "related": {
+      "roadmap": "docs/cloudflare-bindings-roadmap.html#version-metadata",
+      "typed_env_plan": "docs/bindings/TYPED-JSON-VARS-IMPLEMENTATION-PLAN.html",
+      "compatibility_page": "docs/cloudflare-compat.md"
+    },
+    "required_feature": "version-metadata-v1 when a manifest requests a configured alias",
+    "tasks": [
+      {
+        "id": "VM-001",
+        "title": "Compile deterministic build provenance",
+        "depends_on": [],
+        "files": ["crates/celld/build.rs", "crates/celld/build_metadata.rs", "crates/celld/lib.rs", "Dockerfile", ".github/workflows/release.yml"],
+        "acceptance": [
+          "Cargo package version is the local-build fallback.",
+          "Release/native/container builds pass version, full commit, and build epoch into the binary.",
+          "SOURCE_DATE_EPOCH or CELLD_BUILD_EPOCH makes release timestamps reproducible.",
+          "No runtime environment variable can change reported build identity."
+        ]
+      },
+      {
+        "id": "VM-002",
+        "title": "Normalize version_metadata.binding",
+        "depends_on": [],
+        "files": ["crates/celld/deploy.rs"],
+        "acceptance": [
+          "version_metadata is an allowed top-level Wrangler JSON key.",
+          "Only a valid non-empty binding key is accepted.",
+          "The normalized binding is {type: version_metadata, name: <binding>}.",
+          "Duplicate names and asset-only Worker bindings fail deployment.",
+          "A configured alias adds required feature version-metadata-v1."
+        ]
+      },
+      {
+        "id": "VM-003",
+        "title": "Load the alias without changing Manifest schema",
+        "depends_on": ["VM-002"],
+        "files": ["crates/celld/fleet.rs", "crates/celld/control_plane.rs", "crates/celld/js.rs"],
+        "acceptance": [
+          "Fleet loading accepts zero or one well-formed version_metadata binding and rejects malformed or repeated entries.",
+          "A version_metadata binding requires version-metadata-v1, and managed/raw manifests cannot claim CELLD_VERSION_METADATA for another binding family.",
+          "WorkerConfigOptions transports Option<String> for the alias through every constructor.",
+          "Feature validation recognizes version-metadata-v1 in fleet and managed control-plane paths.",
+          "No created_at or tag fields are added to Manifest."
+        ]
+      },
+      {
+        "id": "VM-004",
+        "title": "Inject one frozen object before module evaluation",
+        "depends_on": ["VM-001", "VM-003", "TJ-004"],
+        "files": ["crates/celld/js.rs", "crates/celld/js/harness.js"],
+        "acceptance": [
+          "CELLD_VERSION_METADATA is present for normal, internal, and dynamically loaded Workers.",
+          "The configured alias and CELLD_VERSION_METADATA are Object.is-identical.",
+          "Object.isFrozen returns true and field writes do not change values.",
+          "The object is visible through handler env and import { env } from cloudflare:workers at module scope."
+        ]
+      },
+      {
+        "id": "VM-005",
+        "title": "Add parser, loader, runtime, and release tests",
+        "depends_on": ["VM-001", "VM-002", "VM-003", "VM-004"],
+        "files": ["crates/celld/deploy.rs", "crates/celld/fleet.rs", "crates/celld/js.rs", ".github/workflows/release.yml"],
+        "acceptance": [
+          "Positive and negative configuration cases are covered.",
+          "Runtime tests pin field shape, alias identity, immutability, and top-level access.",
+          "A release smoke assertion checks that embedded version and commit match workflow inputs.",
+          "Full cargo test and clippy gates pass."
+        ]
+      },
+      {
+        "id": "VM-006",
+        "title": "Close documentation and roadmap",
+        "depends_on": ["VM-005"],
+        "files": ["docs/cloudflare-compat.md", "docs/README.md", "docs/cloudflare-bindings-roadmap.html", "docs/bindings/VERSION-METADATA-IMPLEMENTATION-PLAN.html"],
+        "acceptance": [
+          "Compatibility docs state that the object describes celld, not the Worker deployment.",
+          "Roadmap card #version-metadata is marked implemented with source and test evidence.",
+          "This plan status and embedded JSON status are both changed to complete in the same commit."
+        ]
+      }
+    ],
+    "integration_rule": "TJ-004 owns the one-time build_env-before-module-evaluation reorder. If version metadata lands first, implement that shared step once and mark it satisfied in both plans; never introduce a second env object.",
+    "verification_commands": [
+      "cargo fmt --all -- --check",
+      "cargo test --locked -p celld",
+      "cargo clippy --locked -p celld --all-targets -- -D warnings"
+    ],
+    "roadmap_closeout": {
+      "file": "docs/cloudflare-bindings-roadmap.html",
+      "anchor": "version-metadata",
+      "required_edits": [
+        "Change the card state from Missing to Implemented.",
+        "Replace deployment-derived wording with the celld-binary semantic decision.",
+        "Replace future-tense celld path text with source and test evidence.",
+        "Keep the Cloudflare semantic divergence explicit.",
+        "Keep the implementation-plan link as the durable design record."
+      ],
+      "do_not": "Do not update the page's Cloudflare last-checked date unless the external Cloudflare documentation was rechecked during closeout."
+    },
+    "completion_definition": "VM-001 through VM-006 are complete, both names expose the same frozen compiled-build object before module evaluation, mixed-version manifests fail closed, release provenance is verified, and the roadmap is updated."
+  }
+  </script>
+</head>
+
+<body>
+  <a class="skip-link" href="#main">Skip to implementation plan</a>
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">celld · binding plan VM-001–VM-006</p>
+      <h1>Version metadata.<br><span>The binary is the version.</span></h1>
+      <p class="hero-copy">The completed implementation record for one Cloudflare-shaped object that reports the celld build, is always available as <code>CELLD_VERSION_METADATA</code>, and may be aliased by Wrangler’s <code>version_metadata.binding</code>.</p>
+      <ul class="meta">
+        <li><strong>Status:</strong> complete</li>
+        <li><strong>Runtime work:</strong> small</li>
+        <li><strong>Semantics:</strong> celld build</li>
+        <li><strong>Manifest schema:</strong> unchanged</li>
+      </ul>
+      <div class="hero-actions">
+        <a class="button primary" href="#tests">Review completion evidence</a>
+        <button type="button" data-copy-plan>Copy agent plan JSON</button>
+        <a class="button" href="../cloudflare-bindings-roadmap.html#version-metadata">Roadmap card</a>
+        <a class="button" href="TYPED-JSON-VARS-IMPLEMENTATION-PLAN.html">Typed vars plan</a>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Plan sections">
+    <div class="wrap">
+      <a href="#decision">Decision</a>
+      <a href="#contract">Contract</a>
+      <a href="#flow">Data flow</a>
+      <a href="#files">Files</a>
+      <a href="#tasks">Tasks</a>
+      <a href="#tests">Tests</a>
+      <a href="#rollout">Rollout</a>
+      <a href="#closeout">Closeout</a>
+    </div>
+  </nav>
+
+  <main id="main" class="wrap">
+    <section id="decision">
+      <p class="section-kicker">01 · locked semantic decision</p>
+      <h2>Match Cloudflare’s shape, while naming celld’s meaning honestly.</h2>
+      <p class="section-intro">Cloudflare’s binding describes a Worker deployment. This feature deliberately describes the executable hosting the Worker. That choice removes deployment timestamps and tags from the manifest and keeps the implementation small.</p>
+      <div class="decision">
+        <h3>Required invariant</h3>
+        <p><code>env.CELLD_VERSION_METADATA</code> always exists. If the project configures <code>version_metadata.binding = "CF_VERSION_METADATA"</code>, then <code>env.CF_VERSION_METADATA</code> references the <em>same frozen object</em>. Both report the celld binary, never the Worker artifact.</p>
+      </div>
+      <div class="grid" style="margin-top:.9rem">
+        <article class="card"><h3>In scope</h3><ul><li>Compiled version, commit, and build time.</li><li>Cloudflare field names.</li><li>Configured binding alias.</li><li>Module-scope imported <code>env</code>.</li></ul></article>
+        <article class="card"><h3>Out of scope</h3><ul><li>Worker deployment creation time.</li><li>User-defined deployment tags.</li><li>Cloudflare UUID generation.</li><li>Cross-version deployment history.</li></ul></article>
+        <article class="card"><h3>No hidden backend</h3><ul><li>No object-store read.</li><li>No control-plane request.</li><li>No per-request allocation.</li><li>No Manifest schema bump.</li></ul></article>
+      </div>
+      <div class="callout warning" style="margin-top:.9rem"><strong>Compatibility label:</strong> document this as Cloudflare-shaped, not fully Cloudflare-semantic. An application using the object for observability works; an application assuming <code>id</code> changes on every Worker deploy does not.</div>
+    </section>
+
+    <section id="contract">
+      <p class="section-kicker">02 · public contract</p>
+      <h2>One object, two names, three fields.</h2>
+      <div class="grid" style="margin:1.2rem 0">
+        <div>
+          <pre><code>{
+  "version_metadata": {
+    "binding": "CF_VERSION_METADATA"
+  }
+}</code></pre>
+        </div>
+        <div style="grid-column:span 2">
+          <pre><code>import { env } from "cloudflare:workers";
+
+const bootVersion = env.CELLD_VERSION_METADATA.tag;
+
+export default {
+  fetch(_request, handlerEnv) {
+    return Response.json({
+      bootVersion,
+      same: Object.is(
+        handlerEnv.CELLD_VERSION_METADATA,
+        handlerEnv.CF_VERSION_METADATA,
+      ),
+      metadata: handlerEnv.CF_VERSION_METADATA,
+    });
+  },
+};</code></pre>
+        </div>
+      </div>
+      <div class="contract-wrap">
+        <table class="contract">
+          <thead><tr><th>Field/name</th><th>Exact rule</th><th>Example</th></tr></thead>
+          <tbody>
+            <tr><td><code>CELLD_VERSION_METADATA</code></td><td>Reserved, always-present celld binding. A different binding family may not claim this name.</td><td>Implicit; no Wrangler entry</td></tr>
+            <tr><td>Configured alias</td><td>Optional valid Worker binding name from <code>version_metadata.binding</code>. It points to the implicit object.</td><td><code>CF_VERSION_METADATA</code></td></tr>
+            <tr><td><code>id</code></td><td>Exact build identity: normalized version plus the first 12 commit characters, or <code>+local</code> without supplied provenance.</td><td><code>0.1.0+g9b21a50e4c17</code></td></tr>
+            <tr><td><code>tag</code></td><td>Human release tag, exactly one leading <code>v</code>.</td><td><code>v0.1.0</code></td></tr>
+            <tr><td><code>timestamp</code></td><td>UTC RFC 3339 build time generated from the compiled Unix epoch.</td><td><code>2026-08-08T14:21:09.000Z</code></td></tr>
+            <tr><td>Mutability</td><td><code>Object.freeze()</code>; properties are enumerable and both bindings are <code>Object.is()</code>-identical.</td><td><code>Object.isFrozen(meta) === true</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout danger" style="margin-top:.9rem"><strong>Reserved-name rule:</strong> reject a variable, Durable Object, queue, service, asset, or other binding named <code>CELLD_VERSION_METADATA</code>. If <code>version_metadata.binding</code> itself uses that name, treat it as an idempotent request for the built-in binding rather than creating a second object.</div>
+    </section>
+
+    <section id="flow">
+      <p class="section-kicker">03 · implementation flow</p>
+      <h2>Build provenance and binding configuration meet only in V8.</h2>
+      <p class="section-intro">The values are compiled once; the manifest carries only the optional JavaScript property name.</p>
+      <div class="flow">
+        <article><span>Build</span><h3>CI/local inputs</h3><p>Version, commit, and Unix build epoch.</p></article>
+        <article><span>Compile</span><h3>Build metadata</h3><p><code>build.rs</code> emits immutable Rust compile-time values.</p></article>
+        <article><span>Deploy</span><h3>Alias only</h3><p>Normalize <code>version_metadata.binding</code> into raw bindings.</p></article>
+        <article><span>Fleet</span><h3>Worker config</h3><p>Load an optional alias and validate its feature gate.</p></article>
+        <article><span>Isolate</span><h3>Frozen object</h3><p>Create before module evaluation and assign both names.</p></article>
+      </div>
+    </section>
+
+    <section id="files">
+      <p class="section-kicker">04 · file-by-file change map</p>
+      <h2>Keep provenance separate from deployment identity.</h2>
+      <div class="contract-wrap" style="margin-top:1.2rem">
+        <table class="contract">
+          <thead><tr><th>File</th><th>Required change</th><th>Must not do</th></tr></thead>
+          <tbody>
+            <tr><td><code>crates/celld/build.rs</code> <em>(new)</em></td><td>Read <code>CELLD_BUILD_VERSION</code>, <code>CELLD_BUILD_COMMIT</code>, and <code>CELLD_BUILD_EPOCH</code>/<code>SOURCE_DATE_EPOCH</code>; emit rerun guards and compiled values. Fall back to Cargo version, <code>local</code>, and current build epoch for local builds.</td><td>Do not read Git at runtime or silently label a release build as local.</td></tr>
+            <tr><td><code>crates/celld/build_metadata.rs</code> <em>(new)</em></td><td>Centralize normalization and produce <code>id</code>, <code>tag</code>, and epoch for runtime injection; unit-test normalization.</td><td>Do not duplicate formatting rules in <code>main.rs</code> and <code>js.rs</code>.</td></tr>
+            <tr><td><code>Dockerfile</code></td><td>Redeclare version/commit/epoch args in the build stage and pass them to <code>cargo build</code>; keep OCI labels aligned.</td><td>Do not leave provenance only on container labels.</td></tr>
+            <tr><td><code>.github/workflows/release.yml</code></td><td>Resolve version, full SHA, and commit/build epoch once and pass the same values to native and container builds; add a smoke assertion.</td><td>Do not use wall-clock time independently per architecture.</td></tr>
+            <tr><td><code>crates/celld/deploy.rs</code></td><td>Allow and validate <code>version_metadata</code>, normalize its binding, show it in deploy output, reserve the implicit name, and add <code>version-metadata-v1</code>.</td><td>Do not stamp Worker deployment time or tag.</td></tr>
+            <tr><td><code>crates/celld/fleet.rs</code></td><td>Strictly extract zero/one alias, require the feature marker when present, reject another binding family claiming the reserved name, and transport the alias into <code>WorkerConfigOptions</code>.</td><td>Do not silently skip malformed metadata.</td></tr>
+            <tr><td><code>crates/celld/control_plane.rs</code></td><td>Recognize the same feature in managed deployment validation.</td><td>Do not create a second feature vocabulary.</td></tr>
+            <tr><td><code>crates/celld/js.rs</code></td><td>Add the alias option to all constructors and inject a single frozen object into the pre-evaluation environment.</td><td>Do not allocate or read provenance on each request.</td></tr>
+            <tr><td><code>crates/celld/protocol.rs</code></td><td>No production shape change expected; add only a regression test if useful.</td><td>Do not add <code>created_at</code>/<code>tag</code> to <code>Manifest</code> for this semantic.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="tasks">
+      <p class="section-kicker">05 · executable task order</p>
+      <h2>Six bounded tasks, with one shared env dependency.</h2>
+      <div class="tasks" style="margin-top:1.2rem">
+        <article class="task"><div><span class="task-id">VM-001</span>Provenance</div><div><h3>Compile deterministic build inputs</h3><p>Create the build metadata module and wire native, Docker, candidate, and release builds. Release builds must never take the local fallback.</p></div><span class="badge">complete</span></article>
+        <article class="task"><div><span class="task-id">VM-002</span>Deploy</div><div><h3>Normalize the Cloudflare config form</h3><p>Parse <code>version_metadata.binding</code>, validate binding syntax and collisions, emit <code>type: version_metadata</code>, and set the feature marker.</p></div><span class="badge">complete</span></article>
+        <article class="task"><div><span class="task-id">VM-003</span>Transport</div><div><h3>Carry only the alias to the isolate</h3><p>Teach fleet and managed-control validation the new feature; add <code>Option&lt;String&gt;</code> to every <code>WorkerConfigOptions</code> construction path.</p></div><span class="badge">complete</span></article>
+        <article class="task"><div><span class="task-id">VM-004</span>Runtime</div><div><h3>Construct and freeze before evaluation</h3><p>Create one object, assign the implicit name, then assign the optional alias to that same reference. Reuse the imported-env initialization work owned by TJ-004.</p></div><span class="badge">complete</span></article>
+        <article class="task"><div><span class="task-id">VM-005</span>Evidence</div><div><h3>Pin parser, runtime, and release behavior</h3><p>Test identity, field values and types, freeze behavior, module-scope visibility, invalid config, mixed-version gating, and release inputs.</p></div><span class="badge">complete</span></article>
+        <article class="task"><div><span class="task-id">VM-006</span>Closeout</div><div><h3>Update compatibility docs and roadmap</h3><p>Mark only this roadmap card implemented, preserve the semantic divergence, attach source/test evidence, and change both visible and JSON plan status.</p></div><span class="badge">complete</span></article>
+      </div>
+      <div class="callout warning" style="margin-top:.9rem"><strong>Shared initialization ownership:</strong> the <a href="TYPED-JSON-VARS-IMPLEMENTATION-PLAN.html#module-env">typed-vars plan’s TJ-004</a> owns moving environment construction before module evaluation. Whichever implementation lands first performs that reorder once; the other adds regression coverage without creating a parallel path.</div>
+    </section>
+
+    <section id="tests">
+      <p class="section-kicker">06 · acceptance evidence</p>
+      <h2>Test the boundaries, not only the happy object.</h2>
+      <div class="callout info"><strong>Completed:</strong> inline deploy and fleet tests cover normalization, malformed input, collisions, reserved names, feature parity, and unknown features. <code>js::version_metadata_runtime_tests</code> loads real V8 isolates and pins module-scope visibility, Durable Object namespace and constructor env readiness, object identity, field shape, freezing, mutation resistance, and Loader-env shadow resistance. Build metadata tests and the release/native/container smoke assertions pin supplied provenance.</div>
+      <ul class="checklist">
+        <li>Config absent: implicit celld binding still exists; no alias feature is required.</li>
+        <li>Valid alias: normalized raw binding and dry-run output show the configured name.</li>
+        <li>Invalid object, missing binding, invalid name, repeated metadata, and collisions fail loudly.</li>
+        <li>Asset-only config with a version binding is rejected as a Worker binding.</li>
+        <li>Missing/old/unsupported feature validation rejects a manifest that requests the alias, and raw manifests cannot bypass the reserved-name rule.</li>
+        <li><code>id</code>, <code>tag</code>, and <code>timestamp</code> are enumerable strings with pinned formatting.</li>
+        <li>Implicit and configured bindings are <code>Object.is()</code>-identical and frozen.</li>
+        <li>Module-scope <code>import { env }</code> sees metadata during evaluation.</li>
+        <li>Handler <code>env</code>, Durable Object constructor env, service entrypoints, internal queue Workers, and loaded Workers regress cleanly.</li>
+        <li>Native and container release artifacts report the workflow-supplied version and commit.</li>
+      </ul>
+      <div style="margin-top:1rem"><pre><code>cargo fmt --all -- --check
+cargo test --locked -p celld
+cargo clippy --locked -p celld --all-targets -- -D warnings</code></pre></div>
+    </section>
+
+    <section id="rollout">
+      <p class="section-kicker">07 · compatibility and rollout</p>
+      <h2>Fail closed when a deployment asks for the alias.</h2>
+      <div class="grid" style="margin-top:1.2rem">
+        <article class="card"><h3>No alias configured</h3><p>The implicit binding is a runtime capability of the installed celld binary. It needs no manifest change and appears after the node is upgraded.</p></article>
+        <article class="card"><h3>Alias configured</h3><p>Add <code>version-metadata-v1</code> to <code>required_features</code>. An older node rejects the deployment instead of serving an undefined <code>CF_VERSION_METADATA</code>.</p></article>
+        <article class="card"><h3>Rollback</h3><p>Remove <code>version_metadata</code> from project config before rolling back to a binary that does not recognize the feature. The implicit name naturally disappears with the old binary.</p></article>
+      </div>
+      <p class="section-intro">Because the manifest stores only an alias, there is no data migration, backfill, object-store lifecycle, or deployment timestamp consistency problem.</p>
+    </section>
+
+    <section id="closeout">
+      <p class="section-kicker">08 · mandatory documentation handoff</p>
+      <h2>The roadmap and compatibility docs now record the result.</h2>
+      <div class="closeout">
+        <h3>VM-006 completion record</h3>
+        <ol>
+          <li><a href="../cloudflare-bindings-roadmap.html#version-metadata"><code>docs/cloudflare-bindings-roadmap.html#version-metadata</code></a> is marked <strong>Implemented</strong>.</li>
+          <li>The roadmap retains the celld-binary semantic and explicit Cloudflare deployment-semantic divergence.</li>
+          <li>The roadmap links to implementation and inline test evidence.</li>
+          <li><a href="../cloudflare-compat.md#version-metadata-binding">Compatibility documentation</a> records configuration, shape, identity, initialization timing, rollout gating, and meaning.</li>
+          <li>This page remains linked as the durable design/evidence record.</li>
+          <li>The visible status and <code>#agent-plan.status</code> are both <code>complete</code>.</li>
+        </ol>
+        <p><strong>Do not</strong> change the roadmap’s “Cloudflare docs last checked” date unless those external docs were revalidated during closeout.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer><div class="wrap">celld binding implementation plan · version metadata · 8 August 2026</div></footer>
+  <div class="toast" role="status" aria-live="polite"></div>
+  <script>
+    (() => {
+      "use strict";
+      const toast = document.querySelector(".toast");
+      const show = (message) => {
+        toast.textContent = message;
+        toast.classList.add("show");
+        window.setTimeout(() => toast.classList.remove("show"), 1500);
+      };
+      document.querySelector("[data-copy-plan]").addEventListener("click", async () => {
+        const source = document.querySelector("#agent-plan").textContent.trim();
+        try {
+          await navigator.clipboard.writeText(JSON.stringify(JSON.parse(source), null, 2));
+          show("Agent plan JSON copied");
+        } catch {
+          show("Clipboard unavailable");
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

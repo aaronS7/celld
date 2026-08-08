@@ -1,10 +1,15 @@
 # syntax=docker/dockerfile:1.7
 
 ARG RUST_VERSION=1.97.1
-ARG CELLD_COMMIT=unknown
+ARG CELLD_COMMIT=
+ARG CELLD_VERSION=
+ARG CELLD_BUILD_EPOCH=
 
 FROM rust:${RUST_VERSION}-bookworm AS build
 ARG TARGETARCH
+ARG CELLD_COMMIT
+ARG CELLD_VERSION
+ARG CELLD_BUILD_EPOCH
 # `release` for shipped artifacts; a fast-loop caller passes `lab` to skip
 # the fat-LTO relink and keep incremental state in the target cache.
 ARG CELLD_PROFILE=release
@@ -15,6 +20,9 @@ RUN --mount=type=cache,id=celld-cargo-registry,target=/usr/local/cargo/registry,
     --mount=type=cache,id=celld-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=celld-target-${TARGETARCH},target=/src/target,sharing=locked \
     mkdir -p /out && \
+    CELLD_BUILD_VERSION="${CELLD_VERSION}" \
+    CELLD_BUILD_COMMIT="${CELLD_COMMIT}" \
+    CELLD_BUILD_EPOCH="${CELLD_BUILD_EPOCH}" \
     cargo build --profile "${CELLD_PROFILE}" --locked -p celld && \
     install -m 755 "target/${CELLD_PROFILE}/celld" /out/celld
 
@@ -23,11 +31,25 @@ RUN --mount=type=cache,id=celld-cargo-registry,target=/usr/local/cargo/registry,
 # artifact is drafted.
 FROM build AS test
 ARG TARGETARCH
+ARG CELLD_COMMIT
+ARG CELLD_VERSION
+ARG CELLD_BUILD_EPOCH
 RUN rustup component add clippy
 RUN --mount=type=cache,id=celld-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=celld-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=celld-target-${TARGETARCH},target=/src/target,sharing=locked \
+    CELLD_BUILD_VERSION="${CELLD_VERSION}" \
+    CELLD_BUILD_COMMIT="${CELLD_COMMIT}" \
+    CELLD_BUILD_EPOCH="${CELLD_BUILD_EPOCH}" \
     cargo test --release --locked && \
+    if [ -n "${CELLD_VERSION}" ] && [ -n "${CELLD_COMMIT}" ]; then \
+      short_commit="$(printf '%s' "${CELLD_COMMIT}" | tr '[:upper:]' '[:lower:]' | cut -c 1-12)"; \
+      smoke_version="${CELLD_VERSION#v}"; \
+      test "$(/out/celld --version)" = "celld ${smoke_version}+g${short_commit}"; \
+    fi && \
+    CELLD_BUILD_VERSION="${CELLD_VERSION}" \
+    CELLD_BUILD_COMMIT="${CELLD_COMMIT}" \
+    CELLD_BUILD_EPOCH="${CELLD_BUILD_EPOCH}" \
     cargo clippy --release --all-targets --locked -- -D warnings
 
 FROM debian:bookworm-slim
@@ -35,7 +57,7 @@ RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates && \
     rm -rf /var/lib/apt/lists/*
 ARG CELLD_COMMIT
-ARG CELLD_VERSION=unknown
+ARG CELLD_VERSION
 LABEL org.opencontainers.image.title="celld" \
       org.opencontainers.image.revision="${CELLD_COMMIT}" \
       org.opencontainers.image.version="${CELLD_VERSION}"

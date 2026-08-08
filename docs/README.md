@@ -43,6 +43,7 @@ the bucket.
 - [Queue implementation audit](queues/IMPLEMENTATION-AUDIT.md)
 - [Cloudflare queue consumer compatibility](queues/07-cloudflare-consumer-compatibility.md)
 - [Cloudflare compatibility](cloudflare-compat.md)
+- [Cloudflare binding expansion map](cloudflare-bindings-roadmap.html)
 - [limitations](limitations.md)
 - [Security](security.md)
 - [Testing](testing.md)
@@ -98,12 +99,30 @@ celld deploy . \
   --region "$AWS_REGION"
 ```
 
-`celld deploy` accepts module Workers, Durable Object bindings, and static
-assets. An asset project can include a Worker or be asset-only. The asset
-functions include the assets binding, HTML handling, not-found handling,
-worker-first routes, `_headers`, and `_redirects`. If the Wrangler
-configuration contains an unknown key, the deploy stops with an error. See
-the [limitations](limitations.md) for the current deployment boundary.
+`celld deploy` accepts module Workers, Durable Object bindings, service
+bindings, string `vars`, queues, celld build version metadata, and static
+assets. Its accepted top-level Wrangler JSON keys are `$schema`, `name`,
+`main`, `compatibility_date`, `compatibility_flags`, `durable_objects`,
+`migrations`, `assets`, `services`, `queues`, `vars`, and `version_metadata`,
+plus the `celld` extension. An unknown key stops deployment with an error.
+
+An asset project can include a Worker or be asset-only. The asset functions
+include the assets binding, HTML handling, not-found handling, worker-first
+routes, `_headers`, and `_redirects`. Worker bindings are rejected on an
+asset-only project. To expose the celld binary version under Cloudflare's
+conventional name as well as the always-present implicit name, add:
+
+```json
+{
+  "version_metadata": { "binding": "CF_VERSION_METADATA" }
+}
+```
+
+Worker code can then read the same frozen `{ id, tag, timestamp }` object from
+both `env.CF_VERSION_METADATA` and `env.CELLD_VERSION_METADATA`. The object
+describes the celld executable, not the Worker deployment. See [Cloudflare
+compatibility](cloudflare-compat.md#version-metadata-binding) and the
+[limitations](limitations.md) for the current deployment boundary.
 
 ## Start a node
 
@@ -198,6 +217,7 @@ For the full list, run `celld -h`. This table shows the primary settings:
 | `CELLD_QUEUE_BACKEND` | Queue backend: `nats` (default) or experimental `embedded` |
 | `CELLD_QUEUE_NAMESPACE` | Stable queue namespace; falls back to `CELLD_NATS_NAMESPACE` for NATS compatibility |
 | `CELLD_QUEUE_HANDLER_BUDGET_S` | Native queue handler wall budget in seconds (default: 900) |
+| `CELLD_QUEUE_PUBLISH_DEADLINE_MS` | Absolute queue publish/materialization deadline in milliseconds (default: 180000; range: 100–600000) |
 | `RUST_LOG` | The runtime log filter |
 
 The help output also shows the advanced tuning switches and their

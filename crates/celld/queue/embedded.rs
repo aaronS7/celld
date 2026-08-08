@@ -19,6 +19,7 @@ struct EmbeddedSettings {
     workers: usize,
     pending_bytes: usize,
     publish_concurrency: usize,
+    publish_deadline: Duration,
     max_policy_bytes: u64,
     max_policy_messages: u64,
     max_policy_age_seconds: u64,
@@ -45,6 +46,7 @@ impl EmbeddedSettings {
                 1,
                 1024,
             )?,
+            publish_deadline: publish_deadline_from_environment()?,
             max_policy_bytes: aliased_integer(
                 "CELLD_QUEUE_POLICY_MAX_BYTES",
                 "CELLD_NATS_POLICY_MAX_BYTES",
@@ -293,6 +295,7 @@ pub(super) fn worker(
             r2_bindings: Vec::new(),
             ai_binding: None,
             queue_bindings: Vec::new(),
+            version_metadata_binding: None,
             vars: vec![("CELLD_EMBEDDED_CONFIG".to_string(), plan.configuration)],
             node: node.to_string(),
             text: Vec::new(),
@@ -337,13 +340,20 @@ pub(super) async fn start(
     status.record_probe(true, Duration::ZERO);
     let health = QueueHealth {
         status: status.clone(),
-        pause: None,
+        control: None,
+        activity: None,
     };
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let (publish_tx, publish_rx) = mpsc::channel(PUBLISH_CHANNEL_CAPACITY);
     let pending = Arc::new(Semaphore::new(settings.pending_bytes));
     let id_prefix = Arc::<str>::from(random_id_prefix());
-    if !js::set_queue_publisher(publish_tx, pending, id_prefix, status.clone()) {
+    if !js::set_queue_publisher(
+        publish_tx,
+        pending,
+        id_prefix,
+        settings.publish_deadline,
+        status.clone(),
+    ) {
         bail!("queue publisher was already initialized");
     }
 
@@ -601,6 +611,7 @@ async fn publish_messages(
     request: &QueuePublishReq,
     status: &QueueRuntimeStatus,
 ) -> Result<(), QueuePublishError> {
+    ensure_publish_deadline(&request.queue, "embedded admission", request.deadline)?;
     let messages = request
         .messages
         .iter()
@@ -637,9 +648,15 @@ async fn publish_messages(
         true,
     );
     for attempt in 0..=PUBLISH_RETRIES {
-        let started = tokio::time::Instant::now();
-        let response = tokio::time::timeout(
+        let attempt_deadline = capped_publish_deadline(
+            &request.queue,
+            "embedded persistence",
+            request.deadline,
             PUBLISH_TIMEOUT,
+        )?;
+        let started = tokio::time::Instant::now();
+        let response = tokio::time::timeout_at(
+            attempt_deadline,
             runtime.fetch_service(
                 SCRIPT,
                 url.to_string(),
@@ -658,6 +675,11 @@ async fn publish_messages(
                         if ack.accepted.saturating_add(ack.deduplicated)
                             == request.messages.len() =>
                     {
+                        ensure_publish_deadline(
+                            &request.queue,
+                            "embedded persistence acknowledgement",
+                            request.deadline,
+                        )?;
                         status.record_publish_messages(
                             &request.queue,
                             request.messages.len(),
@@ -709,18 +731,31 @@ async fn publish_messages(
                 );
             }
             Err(_) => {
-                final_error = QueuePublishError::new(
-                    "QUEUE_TIMEOUT",
-                    format!(
-                        "timed out waiting for embedded queue {:?} persistence",
-                        request.queue
-                    ),
-                    true,
-                );
+                final_error = if tokio::time::Instant::now() >= request.deadline {
+                    publish_deadline_error(&request.queue, "embedded persistence")
+                } else {
+                    QueuePublishError::new(
+                        "QUEUE_TIMEOUT",
+                        format!(
+                            "timed out waiting for embedded queue {:?} persistence",
+                            request.queue
+                        ),
+                        true,
+                    )
+                };
             }
         }
         if attempt < PUBLISH_RETRIES {
-            tokio::time::sleep(Duration::from_millis(250_u64 << attempt.min(5))).await;
+            if let Err(error) = publish_retry_delay(
+                &request.queue,
+                request.deadline,
+                Duration::from_millis(250_u64 << attempt.min(5)),
+            )
+            .await
+            {
+                final_error = error;
+                break;
+            }
         }
     }
     status.record_publish_messages(
@@ -732,11 +767,7 @@ async fn publish_messages(
 }
 
 fn message_id(request: &QueuePublishReq, index: usize) -> String {
-    request
-        .message_ids
-        .as_ref()
-        .map(|ids| format!("evt-{}", &digest(&ids[index])[..48]))
-        .unwrap_or_else(|| format!("{}-{index}", request.id))
+    request.event_ids[index].clone()
 }
 
 fn known_error_code(code: &str) -> &'static str {

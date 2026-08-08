@@ -55,9 +55,14 @@ jobs:
           set -euo pipefail
           rustup toolchain install "$RUST_VERSION" --profile minimal
           rustup default "$RUST_VERSION"
-          cargo build --release --locked
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/celld/Cargo.toml | head -1)
-          target/release/celld --version | grep -F "$version"
+          build_epoch=$(git show -s --format=%ct "$GITHUB_SHA")
+          CELLD_BUILD_VERSION="$version" \
+          CELLD_BUILD_COMMIT="$GITHUB_SHA" \
+          CELLD_BUILD_EPOCH="$build_epoch" \
+            cargo build --release --locked
+          short_commit=${GITHUB_SHA:0:12}
+          target/release/celld --version | grep -F "celld $version+g$short_commit"
 
       - name: Package
         run: |
@@ -100,11 +105,13 @@ jobs:
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/celld/Cargo.toml | head -1)
+          build_epoch=$(git show -s --format=%ct "$GITHUB_SHA")
           docker buildx build \
             --platform linux/amd64 \
             --target test \
             --build-arg "CELLD_COMMIT=$GITHUB_SHA" \
             --build-arg "CELLD_VERSION=$version" \
+            --build-arg "CELLD_BUILD_EPOCH=$build_epoch" \
             --cache-from "type=registry,ref=$IMAGE:buildcache-amd64" \
             .
 
@@ -218,6 +225,7 @@ jobs:
           test "${{ github.event.release.tag_name }}" = "v$version"
           echo "TAG_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "CELLD_VERSION=$version" >> "$GITHUB_ENV"
+          echo "CELLD_BUILD_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
 
       # Registry cache export (--cache-to type=registry) needs the
       # docker-container driver; the default docker driver cannot export.
@@ -239,6 +247,7 @@ jobs:
             --target test \
             --build-arg "CELLD_COMMIT=$TAG_SHA" \
             --build-arg "CELLD_VERSION=$CELLD_VERSION" \
+            --build-arg "CELLD_BUILD_EPOCH=$CELLD_BUILD_EPOCH" \
             --cache-from "type=registry,ref=$cache" \
             --cache-to "type=registry,ref=$cache,mode=max" \
             .
@@ -252,6 +261,7 @@ jobs:
             --platform "${{ matrix.platform }}" \
             --build-arg "CELLD_COMMIT=$TAG_SHA" \
             --build-arg "CELLD_VERSION=$CELLD_VERSION" \
+            --build-arg "CELLD_BUILD_EPOCH=$CELLD_BUILD_EPOCH" \
             --cache-from "type=registry,ref=$cache" \
             --cache-to "type=registry,ref=$cache,mode=max" \
             --provenance=mode=max \

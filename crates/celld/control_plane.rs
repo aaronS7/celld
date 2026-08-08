@@ -1711,11 +1711,8 @@ async fn apply_deployment(
     }
     validate_managed_module_envelope(deployment)?;
     validate_managed_class_migrations(&deployment.manifest)?;
-    for feature in &deployment.manifest.required_features {
-        if feature != "assets-v1" && feature != crate::queue::REQUIRED_FEATURE {
-            return Err(anyhow!("unsupported deployment feature: {feature}"));
-        }
-    }
+    crate::fleet::validate_required_features(&deployment.manifest)?;
+    crate::fleet::version_metadata_binding(&deployment.manifest)?;
 
     let mut asset_files = 0_u32;
     let mut asset_bytes = 0_u64;
@@ -2073,7 +2070,7 @@ fn validate_managed_class_migrations(manifest: &Manifest) -> anyhow::Result<()> 
     }
     for tag in ["old_tag", "new_tag"] {
         if let Some(value) = migrations.get(tag) {
-            if !value.is_null() && !value.as_str().is_some_and(|value| !value.is_empty()) {
+            if !value.is_null() && value.as_str().is_none_or(|value| value.is_empty()) {
                 return Err(anyhow!(
                     "managed manifest migrations.{tag} must be null or a non-empty string"
                 ));

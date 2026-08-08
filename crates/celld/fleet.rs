@@ -5,7 +5,7 @@
 use crate::bucket::Bucket;
 use crate::deploy;
 use crate::js::WorkerConfigOptions;
-use crate::protocol::{DeployPointer, Manifest};
+use crate::protocol::{consumer_artifact_id, DeployPointer, Manifest};
 use anyhow::{bail, Context};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -372,7 +372,27 @@ async fn load_worker_from_pointer(
         &get_string(bucket, &format!("{}/manifest.json", pointer.prefix)).await?,
     )
     .context("decode deployment manifest")?;
+    if pointer.version != manifest.version {
+        bail!(
+            "deployment pointer version {:?} does not match manifest version {:?}",
+            pointer.version,
+            manifest.version
+        );
+    }
+    if pointer
+        .script_name
+        .as_deref()
+        .is_some_and(|script| script != manifest.script_name)
+    {
+        bail!(
+            "deployment pointer script {:?} does not match manifest script {:?}",
+            pointer.script_name,
+            manifest.script_name
+        );
+    }
     validate_required_features(&manifest)?;
+    let version_metadata_binding = version_metadata_binding(&manifest)?;
+    let artifact_id = consumer_artifact_id(&manifest);
     let src = match manifest.main_module.as_deref() {
         Some(main) => get_string(bucket, &format!("{}/{main}", pointer.prefix)).await?,
         None if manifest.assets.is_some() => {
@@ -446,11 +466,13 @@ async fn load_worker_from_pointer(
             r2_bindings,
             ai_binding,
             queue_bindings,
+            version_metadata_binding,
             vars,
             node,
             text,
             compat,
         },
+        artifact_id,
         script_name,
         asset_binding,
         assets,
@@ -460,9 +482,12 @@ async fn load_worker_from_pointer(
     })
 }
 
-fn validate_required_features(manifest: &Manifest) -> anyhow::Result<()> {
+pub(crate) fn validate_required_features(manifest: &Manifest) -> anyhow::Result<()> {
     for feature in &manifest.required_features {
-        if feature != "assets-v1" && feature != crate::queue::REQUIRED_FEATURE {
+        if feature != "assets-v1"
+            && feature != crate::queue::REQUIRED_FEATURE
+            && feature != crate::build_metadata::REQUIRED_FEATURE
+        {
             bail!("unsupported deployment feature: {feature}");
         }
     }
@@ -478,6 +503,8 @@ pub fn configured_ai_binding(manifest_binding: Option<String>) -> Option<String>
 
 pub struct LoadedDeployment {
     pub options: WorkerConfigOptions,
+    /// Immutable executable identity with queue control metadata removed.
+    pub artifact_id: String,
     pub script_name: String,
     pub asset_binding: Option<String>,
     pub assets: Option<crate::assets::AssetResolver>,
@@ -499,6 +526,90 @@ fn bindings<'a>(
         .filter(move |binding| {
             binding.get("type").and_then(serde_json::Value::as_str) == Some(kind)
         })
+}
+
+pub(crate) fn version_metadata_binding(manifest: &Manifest) -> anyhow::Result<Option<String>> {
+    let feature_required = manifest
+        .required_features
+        .iter()
+        .any(|feature| feature == crate::build_metadata::REQUIRED_FEATURE);
+    let raw_bindings = match manifest.raw_metadata.get("bindings") {
+        None if feature_required => {
+            bail!(
+                "deployment feature {} has no version metadata binding",
+                crate::build_metadata::REQUIRED_FEATURE
+            )
+        }
+        None => return Ok(None),
+        Some(value) => value
+            .as_array()
+            .context("deployment metadata `bindings` must be an array")?,
+    };
+
+    let mut configured = None;
+    for (index, binding) in raw_bindings.iter().enumerate() {
+        let name = binding.get("name").and_then(serde_json::Value::as_str);
+        let kind = binding.get("type").and_then(serde_json::Value::as_str);
+        if name == Some(crate::build_metadata::IMPLICIT_BINDING) && kind != Some("version_metadata")
+        {
+            bail!(
+                "deployment binding {:?} is reserved for celld build metadata",
+                crate::build_metadata::IMPLICIT_BINDING
+            );
+        }
+        if kind != Some("version_metadata") {
+            continue;
+        }
+
+        let object = binding
+            .as_object()
+            .with_context(|| format!("version metadata binding {index} must be an object"))?;
+        let unsupported = object
+            .keys()
+            .filter(|key| !matches!(key.as_str(), "type" | "name"))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !unsupported.is_empty() {
+            bail!(
+                "version metadata binding has unsupported fields: {}",
+                unsupported.join(", ")
+            );
+        }
+        let name = object
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .context("version metadata binding has no string `name`")?;
+        if !crate::deploy::valid_binding(name) {
+            bail!("invalid version metadata binding name: {name:?}");
+        }
+        if configured.replace(name.to_string()).is_some() {
+            bail!("deployment declares more than one version metadata binding");
+        }
+    }
+
+    match configured {
+        Some(_) if !feature_required => bail!(
+            "version metadata binding requires deployment feature {}",
+            crate::build_metadata::REQUIRED_FEATURE
+        ),
+        None if feature_required => bail!(
+            "deployment feature {} has no version metadata binding",
+            crate::build_metadata::REQUIRED_FEATURE
+        ),
+        None => Ok(None),
+        Some(name) => {
+            let declarations = raw_bindings
+                .iter()
+                .filter(|binding| {
+                    binding.get("name").and_then(serde_json::Value::as_str) == Some(name.as_str())
+                })
+                .count();
+            if declarations != 1 {
+                bail!("Worker binding name {name:?} is declared more than once");
+            }
+            Ok(Some(name))
+        }
+    }
 }
 
 fn service_bindings(manifest: &Manifest) -> Vec<(String, String, Option<String>)> {
@@ -583,4 +694,202 @@ fn worker_vars(manifest: &Manifest) -> anyhow::Result<Vec<(String, String)>> {
         }
     }
     Ok(vars.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn test_manifest(bindings: Option<serde_json::Value>, features: &[&str]) -> Manifest {
+        let raw_metadata = match bindings {
+            Some(bindings) => json!({ "bindings": bindings }),
+            None => json!({}),
+        };
+        Manifest {
+            schema_version: 1,
+            version: "test-version".to_string(),
+            script_name: "test-worker".to_string(),
+            main_module: Some("index.js".to_string()),
+            do_classes: Vec::new(),
+            sqlite_classes: Vec::new(),
+            modules: Vec::new(),
+            assets: None,
+            required_features: features.iter().map(|value| (*value).to_string()).collect(),
+            raw_metadata,
+        }
+    }
+
+    #[test]
+    fn version_metadata_manifest_is_optional() {
+        let manifest = test_manifest(Some(json!([])), &[]);
+        validate_required_features(&manifest).unwrap();
+        assert_eq!(version_metadata_binding(&manifest).unwrap(), None);
+
+        let manifest = test_manifest(None, &[]);
+        assert_eq!(version_metadata_binding(&manifest).unwrap(), None);
+    }
+
+    #[test]
+    fn version_metadata_manifest_alias_is_loaded() {
+        for name in [
+            "CF_VERSION_METADATA",
+            crate::build_metadata::IMPLICIT_BINDING,
+        ] {
+            let manifest = test_manifest(
+                Some(json!([{
+                    "type": "version_metadata",
+                    "name": name
+                }])),
+                &[crate::build_metadata::REQUIRED_FEATURE],
+            );
+            validate_required_features(&manifest).unwrap();
+            assert_eq!(
+                version_metadata_binding(&manifest).unwrap(),
+                Some(name.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn version_metadata_binding_and_feature_must_agree() {
+        let binding_without_feature = test_manifest(
+            Some(json!([{
+                "type": "version_metadata",
+                "name": "CF_VERSION_METADATA"
+            }])),
+            &[],
+        );
+        let error = version_metadata_binding(&binding_without_feature).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("requires deployment feature version-metadata-v1"));
+
+        for feature_without_binding in [
+            test_manifest(None, &[crate::build_metadata::REQUIRED_FEATURE]),
+            test_manifest(Some(json!([])), &[crate::build_metadata::REQUIRED_FEATURE]),
+        ] {
+            let error = version_metadata_binding(&feature_without_binding).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("has no version metadata binding"));
+        }
+
+        let old_feature = test_manifest(
+            Some(json!([{
+                "type": "version_metadata",
+                "name": "CF_VERSION_METADATA"
+            }])),
+            &["version-metadata-v0"],
+        );
+        assert!(validate_required_features(&old_feature)
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported deployment feature"));
+        assert!(version_metadata_binding(&old_feature)
+            .unwrap_err()
+            .to_string()
+            .contains("requires deployment feature version-metadata-v1"));
+    }
+
+    #[test]
+    fn repeated_version_metadata_bindings_are_rejected() {
+        let manifest = test_manifest(
+            Some(json!([
+                { "type": "version_metadata", "name": "ONE" },
+                { "type": "version_metadata", "name": "TWO" }
+            ])),
+            &[crate::build_metadata::REQUIRED_FEATURE],
+        );
+        assert!(version_metadata_binding(&manifest)
+            .unwrap_err()
+            .to_string()
+            .contains("more than one version metadata binding"));
+    }
+
+    #[test]
+    fn version_metadata_alias_collision_is_rejected() {
+        let manifest = test_manifest(
+            Some(json!([
+                { "type": "plain_text", "name": "CF_VERSION_METADATA", "text": "shadow" },
+                { "type": "version_metadata", "name": "CF_VERSION_METADATA" }
+            ])),
+            &[crate::build_metadata::REQUIRED_FEATURE],
+        );
+        assert!(version_metadata_binding(&manifest)
+            .unwrap_err()
+            .to_string()
+            .contains("is declared more than once"));
+    }
+
+    #[test]
+    fn implicit_version_metadata_name_is_reserved_in_raw_manifests() {
+        let manifest = test_manifest(
+            Some(json!([{
+                "type": "plain_text",
+                "name": crate::build_metadata::IMPLICIT_BINDING,
+                "text": "shadow"
+            }])),
+            &[],
+        );
+        assert!(version_metadata_binding(&manifest)
+            .unwrap_err()
+            .to_string()
+            .contains("is reserved for celld build metadata"));
+    }
+
+    #[test]
+    fn malformed_version_metadata_bindings_are_rejected() {
+        let cases = [
+            (
+                json!({ "type": "version_metadata" }),
+                "has no string `name`",
+            ),
+            (
+                json!({ "type": "version_metadata", "name": 7 }),
+                "has no string `name`",
+            ),
+            (
+                json!({ "type": "version_metadata", "name": "bad-name" }),
+                "invalid version metadata binding name",
+            ),
+            (
+                json!({
+                    "type": "version_metadata",
+                    "name": "CF_VERSION_METADATA",
+                    "extra": true
+                }),
+                "unsupported fields",
+            ),
+        ];
+        for (binding, expected) in cases {
+            let manifest = test_manifest(
+                Some(json!([binding])),
+                &[crate::build_metadata::REQUIRED_FEATURE],
+            );
+            let error = version_metadata_binding(&manifest).unwrap_err();
+            assert!(
+                error.to_string().contains(expected),
+                "unexpected error: {error}"
+            );
+        }
+
+        let manifest = test_manifest(
+            Some(json!({ "type": "version_metadata" })),
+            &[crate::build_metadata::REQUIRED_FEATURE],
+        );
+        assert!(version_metadata_binding(&manifest)
+            .unwrap_err()
+            .to_string()
+            .contains("`bindings` must be an array"));
+    }
+
+    #[test]
+    fn unknown_manifest_feature_is_rejected() {
+        let manifest = test_manifest(Some(json!([])), &["future-feature-v1"]);
+        assert!(validate_required_features(&manifest)
+            .unwrap_err()
+            .to_string()
+            .contains("unsupported deployment feature: future-feature-v1"));
+    }
 }

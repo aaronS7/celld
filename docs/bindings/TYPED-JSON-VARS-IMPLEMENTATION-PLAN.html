@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Agent-ready implementation plan for typed JSON Worker vars and module-scope imported env in celld.">
+  <title>celld · typed JSON vars and env implementation plan</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f3f1ea;
+      --panel: #fffdf8;
+      --ink: #192228;
+      --muted: #5c686e;
+      --line: rgb(25 34 40 / 15%);
+      --navy: #112e3b;
+      --blue: #28658b;
+      --blue-soft: #deedf6;
+      --violet: #6655a2;
+      --violet-soft: #ebe7f7;
+      --teal: #087d74;
+      --teal-soft: #dcefeb;
+      --amber: #a7631b;
+      --amber-soft: #f7e7ce;
+      --red: #98483f;
+      --red-soft: #f5dfdc;
+      --shadow: 0 18px 48px rgb(22 39 48 / 10%);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 7% 4%, rgb(102 85 162 / 10%), transparent 30rem),
+        radial-gradient(circle at 93% 16%, rgb(40 101 139 / 11%), transparent 28rem),
+        var(--paper);
+      font: 16px/1.62 var(--sans);
+    }
+    a { color: var(--blue); text-underline-offset: .17em; }
+    a:hover { color: var(--violet); }
+    code { font-family: var(--mono); }
+    :not(pre) > code { padding: .12rem .32rem; border-radius: .32rem; background: rgb(25 34 40 / 7%); }
+    pre { margin: 0; padding: 1rem; overflow: auto; border-radius: .72rem; color: #f3f0ff; background: #20243b; font: .84rem/1.55 var(--mono); }
+    button, .button {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2.65rem;
+      padding: .62rem .88rem;
+      border: 1px solid currentColor;
+      border-radius: .52rem;
+      color: inherit;
+      background: transparent;
+      font: inherit;
+      font-weight: 760;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    button:hover, .button:hover { transform: translateY(-1px); }
+    .button.primary { color: white; background: var(--navy); border-color: var(--navy); }
+    .skip-link { position: fixed; left: .7rem; top: .7rem; z-index: 30; transform: translateY(-180%); padding: .55rem .8rem; color: white; background: var(--navy); }
+    .skip-link:focus { transform: none; }
+    .wrap { width: min(1120px, calc(100% - 2rem)); margin-inline: auto; }
+
+    header { padding: 4.8rem 0 3.4rem; color: white; background: linear-gradient(120deg, #20243b, #3f3975 58%, #28658b); }
+    .eyebrow, .section-kicker { margin: 0 0 .72rem; color: #c3baff; font: 800 .75rem/1.2 var(--mono); letter-spacing: .13em; text-transform: uppercase; }
+    h1, h2 { font-family: Georgia, "Times New Roman", serif; font-weight: 500; }
+    h1 { max-width: 980px; margin: 0; font-size: clamp(2.7rem, 6.7vw, 6rem); line-height: .96; letter-spacing: -.052em; }
+    h1 span { color: #95d8ed; }
+    .hero-copy { max-width: 840px; margin: 1.35rem 0 0; color: #e3e3f3; font-size: 1.14rem; }
+    .hero-actions, .meta { display: flex; flex-wrap: wrap; gap: .65rem; }
+    .hero-actions { margin-top: 1.5rem; }
+    header .button { color: white; border-color: rgb(255 255 255 / 55%); }
+    header .button.primary { color: #20243b; background: white; border-color: white; }
+    .meta { margin: 1.5rem 0 0; padding: 0; list-style: none; }
+    .meta li { padding: .4rem .7rem; border: 1px solid rgb(255 255 255 / 20%); border-radius: 999px; background: rgb(255 255 255 / 8%); }
+
+    nav { position: sticky; top: 0; z-index: 10; border-bottom: 1px solid var(--line); background: rgb(243 241 234 / 92%); backdrop-filter: blur(14px); }
+    nav .wrap { display: flex; gap: 1.1rem; overflow-x: auto; }
+    nav a { padding: .8rem 0; color: var(--muted); font-size: .85rem; font-weight: 760; text-decoration: none; white-space: nowrap; }
+    nav a:hover { color: var(--ink); }
+    main { padding-bottom: 5rem; }
+    section { padding-top: 4rem; }
+    h2 { max-width: 870px; margin: 0; font-size: clamp(2rem, 4vw, 3.45rem); line-height: 1.05; letter-spacing: -.035em; }
+    h3 { margin: 0 0 .45rem; font-size: 1.07rem; }
+    p { margin: .55rem 0; }
+    .section-intro { max-width: 830px; margin: 1rem 0 1.5rem; color: var(--muted); }
+    .decision, .callout { padding: 1.35rem 1.45rem; border: 1px solid var(--line); border-radius: .8rem; background: var(--panel); box-shadow: var(--shadow); }
+    .decision { border-left: .42rem solid var(--violet); }
+    .callout.info { border-left: .42rem solid var(--blue); background: var(--blue-soft); box-shadow: none; }
+    .callout.warning { border-left: .42rem solid var(--amber); background: var(--amber-soft); box-shadow: none; }
+    .callout.danger { border-left: .42rem solid var(--red); background: var(--red-soft); box-shadow: none; }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; }
+    .card { padding: 1.1rem; border: 1px solid var(--line); border-radius: .72rem; background: var(--panel); }
+    .card p, .card li { color: var(--muted); font-size: .91rem; }
+    .card ul { margin: .6rem 0 0; padding-left: 1.1rem; }
+    .contract { width: 100%; border-collapse: collapse; overflow: hidden; border-radius: .7rem; background: var(--panel); box-shadow: 0 0 0 1px var(--line); }
+    .contract th, .contract td { padding: .78rem .85rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    .contract th { color: #352d67; background: var(--violet-soft); font-size: .78rem; letter-spacing: .05em; text-transform: uppercase; }
+    .contract tr:last-child td { border-bottom: 0; }
+    .flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .65rem; align-items: stretch; }
+    .flow article { position: relative; padding: 1rem; border: 1px solid var(--line); border-radius: .65rem; background: var(--panel); }
+    .flow article:not(:last-child)::after { position: absolute; content: "→"; right: -.52rem; top: 42%; z-index: 2; color: var(--violet); font-weight: 900; }
+    .flow span, .task-id { display: block; margin-bottom: .35rem; color: var(--violet); font: 800 .72rem/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    .flow p { color: var(--muted); font-size: .86rem; }
+    .tasks { display: grid; gap: .8rem; }
+    .task { display: grid; grid-template-columns: 7rem minmax(0, 1fr) 10rem; gap: 1rem; padding: 1.15rem; border: 1px solid var(--line); border-radius: .72rem; background: var(--panel); }
+    .task h3 { margin-top: .12rem; }
+    .task ul { margin: .55rem 0 0; padding-left: 1.15rem; color: var(--muted); }
+    .badge { align-self: start; justify-self: end; padding: .25rem .58rem; border-radius: 999px; color: #4c3d8c; background: var(--violet-soft); font: 800 .7rem/1.2 var(--mono); text-transform: uppercase; }
+    .checklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; padding: 0; list-style: none; }
+    .checklist li { padding: .75rem .85rem .75rem 2.35rem; border: 1px solid var(--line); border-radius: .62rem; background: var(--panel); position: relative; }
+    .checklist li::before { position: absolute; left: .82rem; content: "□"; color: var(--violet); font-size: 1.1rem; }
+    .closeout { padding: 1.3rem; border: 2px solid var(--violet); border-radius: .8rem; background: var(--violet-soft); }
+    footer { padding: 1.3rem 0; border-top: 1px solid var(--line); color: var(--muted); }
+    .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; padding: .65rem .85rem; border-radius: .5rem; color: white; background: var(--navy); opacity: 0; transform: translateY(.6rem); transition: .18s ease; pointer-events: none; }
+    .toast.show { opacity: 1; transform: none; }
+    @media (max-width: 900px) { .grid, .flow { grid-template-columns: 1fr 1fr; } .flow article::after { display: none; } .task { grid-template-columns: 6rem minmax(0, 1fr); } .badge { grid-column: 2; justify-self: start; } }
+    @media (max-width: 620px) { .grid, .flow, .checklist, .task { grid-template-columns: 1fr; } .badge { grid-column: 1; } .contract-wrap { overflow-x: auto; } .contract { min-width: 720px; } }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "name": "celld typed JSON vars and imported env implementation plan",
+    "dateModified": "2026-08-08",
+    "version": "1.0"
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema": "celld.binding-plan/typed-json-vars-v1",
+    "title": "Typed JSON Worker vars and module-scope imported env",
+    "updated_at": "2026-08-08",
+    "status": "planned",
+    "shared_progress": {
+      "TJ-004": "The one-time inject_namespace_keys/build_env-before-module.evaluate reorder landed with version metadata VM-004. Typed value transport and the remaining TJ acceptance work are still planned."
+    },
+    "goal": "Preserve every Wrangler JSON var type through deployment and expose the completed environment through handler env and import { env } from cloudflare:workers before user-module evaluation.",
+    "naming_clarification": "The public Cloudflare API is lowercase env. This plan does not add a global uppercase ENV object.",
+    "public_contract": {
+      "supported_values": ["string", "number", "boolean", "null", "array", "object"],
+      "string_normalization": "{type: plain_text, name, text}",
+      "non_string_normalization": "{type: json, name, json}",
+      "module_scope": "import { env } from cloudflare:workers is fully populated before the Worker module evaluates",
+      "overrides": "CELLD_VARS_FILE and CELLD_VAR_* remain string-only and preserve their existing later-wins precedence"
+    },
+    "related": {
+      "roadmap": "docs/cloudflare-bindings-roadmap.html#typed-json-vars",
+      "version_metadata_plan": "docs/bindings/VERSION-METADATA-IMPLEMENTATION-PLAN.html",
+      "compatibility_page": "docs/cloudflare-compat.md"
+    },
+    "required_feature": "json-vars-v1 when a manifest contains at least one json binding",
+    "tasks": [
+      {
+        "id": "TJ-001",
+        "title": "Normalize strings and JSON values without coercion",
+        "depends_on": [],
+        "files": ["crates/celld/deploy.rs"],
+        "acceptance": [
+          "Strings remain plain_text bindings for backward compatibility.",
+          "Every non-string JSON value becomes a json binding with the original value under json.",
+          "Null is distinguished from a missing json field.",
+          "Duplicate names across all binding families still fail deployment.",
+          "At least one json binding adds required feature json-vars-v1."
+        ]
+      },
+      {
+        "id": "TJ-002",
+        "title": "Carry serde_json::Value through fleet and WorkerConfig",
+        "depends_on": ["TJ-001"],
+        "files": ["crates/celld/fleet.rs", "crates/celld/control_plane.rs", "crates/celld/js.rs", "crates/celld/main.rs", "crates/celld/queue/embedded.rs"],
+        "acceptance": [
+          "WorkerVar is a named struct containing name: String and value: serde_json::Value.",
+          "plain_text and json bindings are decoded strictly; malformed normalized bindings stop startup.",
+          "CELLD_VARS_FILE and CELLD_VAR_* insert Value::String and retain current precedence.",
+          "Every WorkerConfigOptions constructor compiles with explicit typed vars.",
+          "Feature validation recognizes json-vars-v1 in fleet and managed control-plane paths."
+        ]
+      },
+      {
+        "id": "TJ-003",
+        "title": "Convert JSON values safely into V8",
+        "depends_on": ["TJ-002"],
+        "files": ["crates/celld/js.rs"],
+        "acceptance": [
+          "Each serde_json::Value is serialized and parsed with v8::json::parse, then assigned to the existing __cell.env object.",
+          "No Rust Debug formatting or hand-built JavaScript literal is used for untrusted values.",
+          "Objects and arrays are fresh per isolate and remain ordinary mutable JavaScript values.",
+          "Loader-provided env still merges last."
+        ]
+      },
+      {
+        "id": "TJ-004",
+        "title": "Build the complete env before user-module evaluation",
+        "depends_on": ["TJ-003"],
+        "files": ["crates/celld/js.rs", "crates/celld/js/harness.js"],
+        "acceptance": [
+          "inject_namespace_keys and build_env run after harness installation but before module.evaluate.",
+          "The existing __cell.env object is populated in place; no reference replacement occurs.",
+          "import { env } from cloudflare:workers reads typed values at module scope.",
+          "All existing capability bindings are available at module scope and keep their runtime behavior.",
+          "populate_cf_exports and register_entrypoints remain after module evaluation."
+        ]
+      },
+      {
+        "id": "TJ-005",
+        "title": "Add end-to-end type, precedence, and initialization tests",
+        "depends_on": ["TJ-001", "TJ-002", "TJ-003", "TJ-004"],
+        "files": ["crates/celld/deploy.rs", "crates/celld/fleet.rs", "crates/celld/js.rs"],
+        "acceptance": [
+          "All six JSON value categories survive config to V8 with expected JavaScript types.",
+          "Nested structures, escapes, Unicode, null, and number behavior are covered.",
+          "String operator overrides replace typed values as strings according to current precedence.",
+          "Module-scope imported env and handler env reference the same populated object.",
+          "Dynamic Worker loader env and every existing binding family have regression coverage."
+        ]
+      },
+      {
+        "id": "TJ-006",
+        "title": "Close documentation and roadmap",
+        "depends_on": ["TJ-005"],
+        "files": ["docs/cloudflare-compat.md", "docs/README.md", "docs/cloudflare-bindings-roadmap.html", "docs/bindings/TYPED-JSON-VARS-IMPLEMENTATION-PLAN.html"],
+        "acceptance": [
+          "Compatibility docs list typed vars and module-scope imported env.",
+          "Override string semantics and JSON-only value domain are documented.",
+          "Roadmap card #typed-json-vars is marked implemented with source and test evidence.",
+          "This plan status and embedded JSON status are both changed to complete in the same commit."
+        ]
+      }
+    ],
+    "integration_rule": "TJ-004 owns the one-time pre-evaluation environment reorder shared with version metadata VM-004. Reuse one __cell.env object and one build_env path.",
+    "verification_commands": [
+      "cargo fmt --all -- --check",
+      "cargo test --locked -p celld",
+      "cargo clippy --locked -p celld --all-targets -- -D warnings"
+    ],
+    "roadmap_closeout": {
+      "file": "docs/cloudflare-bindings-roadmap.html",
+      "anchor": "typed-json-vars",
+      "required_edits": [
+        "Change the card state from Partial today to Implemented.",
+        "Replace future-tense parser/runtime guidance with source and test evidence.",
+        "State that string, number, boolean, null, array, and object values are preserved.",
+        "State that import { env } is populated at module scope.",
+        "Keep the implementation-plan link as the durable design record."
+      ],
+      "do_not": "Do not mark the version metadata card complete unless its separate acceptance plan is also satisfied, and do not update the Cloudflare last-checked date without rechecking the external docs."
+    },
+    "completion_definition": "TJ-001 through TJ-006 are complete, all Wrangler JSON value types survive config to pre-evaluation V8 env, override semantics remain explicit, old nodes fail closed on typed manifests, tests pass, and the roadmap is updated."
+  }
+  </script>
+</head>
+
+<body>
+  <a class="skip-link" href="#main">Skip to implementation plan</a>
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">celld · binding plan TJ-001–TJ-006</p>
+      <h1>Typed JSON vars.<br><span>Ready before code runs.</span></h1>
+      <p class="hero-copy">A concrete plan to preserve strings, numbers, booleans, null, arrays, and objects from <code>wrangler.jsonc</code> through the manifest into V8—and to make <code>import { env } from "cloudflare:workers"</code> useful at module scope.</p>
+      <ul class="meta">
+        <li><strong>Status:</strong> planned</li>
+        <li><strong>Shared TJ-004 seam:</strong> implemented</li>
+        <li><strong>Data path:</strong> four layers</li>
+        <li><strong>Public API:</strong> lowercase env</li>
+        <li><strong>Manifest schema:</strong> unchanged</li>
+      </ul>
+      <div class="hero-actions">
+        <a class="button primary" href="#tasks">Start with TJ-001</a>
+        <button type="button" data-copy-plan>Copy agent plan JSON</button>
+        <a class="button" href="../cloudflare-bindings-roadmap.html#typed-json-vars">Roadmap card</a>
+        <a class="button" href="VERSION-METADATA-IMPLEMENTATION-PLAN.html">Version metadata plan</a>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Plan sections">
+    <div class="wrap">
+      <a href="#decision">Decision</a>
+      <a href="#contract">Contract</a>
+      <a href="#flow">Data flow</a>
+      <a href="#representation">Representation</a>
+      <a href="#module-env">Module env</a>
+      <a href="#files">Files</a>
+      <a href="#tasks">Tasks</a>
+      <a href="#tests">Tests</a>
+      <a href="#closeout">Closeout</a>
+    </div>
+  </nav>
+
+  <main id="main" class="wrap">
+    <section id="decision">
+      <p class="section-kicker">01 · locked contract</p>
+      <h2>JSON stays JSON all the way into the isolate.</h2>
+      <p class="section-intro">Celld currently calls <code>Value::as_str()</code> while reading <code>vars</code>, transports <code>Vec&lt;(String, String)&gt;</code>, and assigns JavaScript strings. This plan changes that representation without adding a service or storage system.</p>
+      <div class="decision">
+        <h3>Required invariant</h3>
+        <p>A value’s JSON type at <code>vars.NAME</code> is the JavaScript type observed at <code>env.NAME</code>. The value is ready before the Worker module evaluates, not only when a handler is invoked.</p>
+      </div>
+      <div class="callout info" style="margin-top:.9rem"><strong>Naming clarification:</strong> this plan implements Cloudflare’s lowercase <code>env</code> export—<code>import { env } from "cloudflare:workers"</code>. It does not invent a separate uppercase global <code>ENV</code>.</div>
+      <div class="grid" style="margin-top:.9rem">
+        <article class="card"><h3>In scope</h3><ul><li>All JSON value categories.</li><li>Nested arrays and objects.</li><li>Existing operator overrides.</li><li>Module-scope imported env.</li></ul></article>
+        <article class="card"><h3>Out of scope</h3><ul><li><code>undefined</code>, BigInt, Date, Map, or Set.</li><li>Typed secrets.</li><li>A new JSON override-file syntax.</li><li>Cloudflare account quotas.</li></ul></article>
+        <article class="card"><h3>Object behavior</h3><ul><li>Fresh value per isolate.</li><li>Ordinary mutable JS object/array.</li><li>Mutation is not persisted.</li><li>No sharing across isolates.</li></ul></article>
+      </div>
+    </section>
+
+    <section id="contract">
+      <p class="section-kicker">02 · observable JavaScript</p>
+      <h2>Preserve six JSON categories exactly.</h2>
+      <div class="grid" style="margin:1.2rem 0">
+        <div>
+          <pre><code>{
+  "vars": {
+    "TEXT": "hello",
+    "RETRIES": 3,
+    "ENABLED": true,
+    "OPTIONAL": null,
+    "REGIONS": ["iad", "sfo"],
+    "SERVICE": {
+      "url": "https://example.com",
+      "timeoutMs": 1500
+    }
+  }
+}</code></pre>
+        </div>
+        <div style="grid-column:span 2">
+          <pre><code>import { env } from "cloudflare:workers";
+
+// These reads happen while the module evaluates.
+const startup = {
+  text: env.TEXT,
+  retries: env.RETRIES,
+  enabled: env.ENABLED,
+  optional: env.OPTIONAL,
+  regions: env.REGIONS,
+  service: env.SERVICE,
+};
+
+export default {
+  fetch() {
+    return Response.json(startup);
+  },
+};</code></pre>
+        </div>
+      </div>
+      <div class="contract-wrap">
+        <table class="contract">
+          <thead><tr><th>Wrangler value</th><th>Normalized metadata</th><th>JavaScript result</th></tr></thead>
+          <tbody>
+            <tr><td>String</td><td><code>{ type: "plain_text", name, text }</code></td><td>JavaScript string; backward-compatible format</td></tr>
+            <tr><td>Number</td><td><code>{ type: "json", name, json: 3 }</code></td><td>JavaScript number after V8 JSON parsing</td></tr>
+            <tr><td>Boolean</td><td><code>{ type: "json", name, json: true }</code></td><td>JavaScript boolean</td></tr>
+            <tr><td>Null</td><td><code>{ type: "json", name, json: null }</code></td><td><code>null</code>; never mistaken for a missing field</td></tr>
+            <tr><td>Array</td><td><code>{ type: "json", name, json: [...] }</code></td><td>Fresh JavaScript array in each isolate</td></tr>
+            <tr><td>Object</td><td><code>{ type: "json", name, json: {...} }</code></td><td>Fresh ordinary JavaScript object in each isolate</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout warning" style="margin-top:.9rem"><strong>Number fidelity:</strong> use V8’s JSON parser and match normal JSON-to-JavaScript number semantics. Integers outside JavaScript’s safe range are not a new celld numeric type; document the usual precision limit rather than silently converting them to strings.</div>
+    </section>
+
+    <section id="flow">
+      <p class="section-kicker">03 · end-to-end path</p>
+      <h2>Every layer must stop assuming “string.”</h2>
+      <div class="flow" style="margin-top:1.2rem">
+        <article><span>Config</span><h3><code>read_project()</code></h3><p>Classify string versus non-string without coercion.</p></article>
+        <article><span>Manifest</span><h3>Raw bindings</h3><p>Keep <code>plain_text</code> and <code>json</code> variants in deterministic metadata.</p></article>
+        <article><span>Fleet</span><h3><code>worker_vars()</code></h3><p>Decode both variants into typed <code>WorkerVar</code> values.</p></article>
+        <article><span>Config</span><h3><code>WorkerConfig</code></h3><p>Transport <code>serde_json::Value</code> without serialization loss.</p></article>
+        <article><span>V8</span><h3><code>build_env()</code></h3><p>Parse JSON and populate the existing env before evaluation.</p></article>
+      </div>
+    </section>
+
+    <section id="representation">
+      <p class="section-kicker">04 · internal representation</p>
+      <h2>Use one named type instead of parallel string/JSON collections.</h2>
+      <p class="section-intro">A named type keeps call sites readable and makes later secret/provider variants harder to confuse with ordinary values.</p>
+      <div class="grid">
+        <div style="grid-column:span 2"><pre><code>#[derive(Clone, Debug, PartialEq)]
+pub struct WorkerVar {
+    pub name: String,
+    pub value: serde_json::Value,
+}
+
+pub struct WorkerConfigOptions {
+    // ...
+    pub vars: Vec&lt;WorkerVar&gt;,
+}</code></pre></div>
+        <article class="card"><h3>Why not an enum?</h3><p>After manifest validation, both <code>plain_text</code> and <code>json</code> are values. Representing text as <code>Value::String</code> lets runtime injection use one safe path while the manifest keeps Cloudflare’s two normalized variants.</p></article>
+      </div>
+      <div class="callout info" style="margin-top:.9rem"><strong>Override contract:</strong> load manifest values first, then <code>CELLD_VARS_FILE</code>, then <code>CELLD_VAR_*</code>, exactly as today. Both override sources create <code>Value::String</code>. If an operator replaces a JSON object with <code>CELLD_VAR_SERVICE='{"url":"..."}'</code>, the Worker receives that literal text, not a parsed object.</div>
+    </section>
+
+    <section id="module-env">
+      <p class="section-kicker">05 · runtime initialization</p>
+      <h2>Populate env before <code>module.evaluate()</code>.</h2>
+      <p class="section-intro">The harness creates <code>__cell.env = {}</code> early, and the <code>cloudflare:workers</code> export points at that object. Version metadata VM-004 has now moved namespace-key injection and environment construction before user-module evaluation. Typed JSON value transport and its full regression matrix remain work for this plan.</p>
+      <div class="contract-wrap">
+        <table class="contract">
+          <thead><tr><th>Required order</th><th>Operation</th><th>Reason</th></tr></thead>
+          <tbody>
+            <tr><td>1</td><td>Install ops, Web APIs, harness, lazy globals, and compatibility globals.</td><td>Binding constructors and <code>__cell.env</code> must already exist.</td></tr>
+            <tr><td>2</td><td>Call <code>inject_namespace_keys()</code>.</td><td>Durable Object namespaces created by <code>build_env()</code> need their keys.</td></tr>
+            <tr><td>3</td><td>Call <code>build_env()</code> on the existing object.</td><td>Every declared binding becomes visible before imports/user code run.</td></tr>
+            <tr><td>4</td><td>Compile, register external stubs, instantiate, and evaluate the Worker module.</td><td><code>import { env }</code> and top-level reads now observe final bindings.</td></tr>
+            <tr><td>5</td><td>Register exported classes, populate <code>cloudflare:workers</code> exports, and register entrypoints.</td><td>These operations require the evaluated module namespace.</td></tr>
+            <tr><td>6</td><td>Inject routing/local ownership.</td><td>Preserve the existing post-evaluation routing setup unless a test requires it earlier.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout danger" style="margin-top:.9rem"><strong>Do not replace <code>__cell.env</code>.</strong> Static <code>cloudflare:workers</code> stubs capture the object reference. Populate it in place so handler arguments, imported <code>env</code>, Durable Object constructors, and entrypoints all share one object.</div>
+      <div class="callout info" style="margin-top:.9rem"><strong>Shared seam landed:</strong> completed <a href="VERSION-METADATA-IMPLEMENTATION-PLAN.html#tests">VM-004 runtime evidence</a> proves the one-object pre-evaluation ordering with module-scope imported <code>env</code> and a Durable Object namespace. Treat TJ-004's ordering prerequisite as satisfied; this plan remains authoritative for typed-value transport and its broader acceptance tests.</div>
+    </section>
+
+    <section id="files">
+      <p class="section-kicker">06 · file-by-file change map</p>
+      <h2>Small edits across every transport boundary.</h2>
+      <div class="contract-wrap" style="margin-top:1.2rem">
+        <table class="contract">
+          <thead><tr><th>File</th><th>Required change</th><th>Must preserve</th></tr></thead>
+          <tbody>
+            <tr><td><code>crates/celld/deploy.rs</code></td><td>Extract a testable vars-normalization helper; keep strings as <code>plain_text</code>, encode other values as <code>json</code>, track <code>has_json_vars</code>, show JSON vars in dry-run output, and add <code>json-vars-v1</code>.</td><td>Binding validation, duplicate-name rejection, asset-only rejection, and deterministic deployment hashing.</td></tr>
+            <tr><td><code>crates/celld/fleet.rs</code></td><td>Replace the string map with <code>BTreeMap&lt;String, Value&gt;</code>; strictly decode both binding variants; make overrides explicit strings.</td><td>Manifest → vars file → process environment precedence.</td></tr>
+            <tr><td><code>crates/celld/control_plane.rs</code></td><td>Recognize <code>json-vars-v1</code> during managed deployment validation.</td><td>Fail-closed unknown-feature behavior.</td></tr>
+            <tr><td><code>crates/celld/js.rs</code></td><td>Add <code>WorkerVar</code>, update config types, inject via <code>v8::json::parse</code>, preserve loader merge order, and move namespace/env construction before evaluation.</td><td>The existing <code>__cell.env</code> object and capability factories.</td></tr>
+            <tr><td><code>crates/celld/js/harness.js</code></td><td>No new public object is expected; retain the existing <code>__cf.env</code> getter. Update comments only if needed to pin initialization.</td><td>Lowercase <code>env</code> export and object identity.</td></tr>
+            <tr><td><code>crates/celld/queue/embedded.rs</code></td><td>Wrap the internal <code>CELLD_EMBEDDED_CONFIG</code> text as <code>Value::String</code>.</td><td>Internal Worker behavior and configuration string format.</td></tr>
+            <tr><td><code>crates/celld/main.rs</code></td><td>Update local-mode <code>WorkerConfigOptions</code> construction for the typed collection.</td><td>Local mode’s current binding scope.</td></tr>
+            <tr><td><code>crates/celld/protocol.rs</code></td><td>No production field change; raw metadata already carries JSON and <code>required_features</code>.</td><td>Backward decoding of schema versions 1 and 2.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="tasks">
+      <p class="section-kicker">07 · executable task order</p>
+      <h2>Implement the path from the outside inward.</h2>
+      <div class="tasks" style="margin-top:1.2rem">
+        <article class="task"><div><span class="task-id">TJ-001</span>Deploy</div><div><h3>Normalize without coercion</h3><p>Classify each Wrangler var, write the correct binding variant, set the feature marker only when needed, and keep duplicate/asset-only errors.</p></div><span class="badge">start here</span></article>
+        <article class="task"><div><span class="task-id">TJ-002</span>Transport</div><div><h3>Carry typed values to WorkerConfig</h3><p>Introduce <code>WorkerVar</code>, decode normalized bindings strictly, preserve override precedence, and update every config constructor.</p></div><span class="badge">after TJ-001</span></article>
+        <article class="task"><div><span class="task-id">TJ-003</span>V8</div><div><h3>Parse JSON through V8’s JSON API</h3><p>Serialize each validated value, call <code>v8::json::parse</code>, and assign the result with clear binding-specific errors.</p></div><span class="badge">runtime</span></article>
+        <article class="task"><div><span class="task-id">TJ-004</span>Timing</div><div><h3>Reuse the completed pre-evaluation ordering</h3><p>Namespace keys and the one environment now populate before the user module runs. Add typed-var regression coverage without introducing another object or initialization path.</p></div><span class="badge">shared seam landed</span></article>
+        <article class="task"><div><span class="task-id">TJ-005</span>Evidence</div><div><h3>Test types, precedence, and all binding families</h3><p>Pin the six value categories, malformed metadata, feature gating, top-level imports, loader merge order, and capability-binding regressions.</p></div><span class="badge">required</span></article>
+        <article class="task"><div><span class="task-id">TJ-006</span>Closeout</div><div><h3>Update compatibility docs and roadmap</h3><p>Mark only the typed-vars card implemented, attach evidence, document lowercase imported env and override semantics, and close visible/JSON plan state.</p></div><span class="badge">last</span></article>
+      </div>
+    </section>
+
+    <section id="tests">
+      <p class="section-kicker">08 · acceptance evidence</p>
+      <h2>Use a matrix that catches every lossy boundary.</h2>
+      <div class="contract-wrap" style="margin-top:1.2rem">
+        <table class="contract">
+          <thead><tr><th>Layer</th><th>Positive cases</th><th>Failure/regression cases</th></tr></thead>
+          <tbody>
+            <tr><td>Deploy parser</td><td>String, integer/fraction, true/false, null, empty/nested array, empty/nested object, escapes, Unicode.</td><td><code>vars</code> not an object; invalid binding name; duplicate with DO/service/queue/assets/version alias; asset-only Worker vars.</td></tr>
+            <tr><td>Manifest/fleet</td><td>Mixed <code>plain_text</code>/<code>json</code>; null field; deterministic order; feature marker.</td><td>Missing name/text/json; wrong text type; repeated entries; JSON binding without required feature; unknown feature.</td></tr>
+            <tr><td>Overrides</td><td>Vars file overrides manifest; <code>CELLD_VAR_*</code> overrides both.</td><td>JSON-looking override remains a string; comments/quotes keep existing parsing behavior.</td></tr>
+            <tr><td>V8 values</td><td><code>typeof</code>, <code>Array.isArray</code>, null identity, deep equality, escaped keys/values.</td><td>Binding-specific error on JSON parse/allocation failure; no generated-code injection.</td></tr>
+            <tr><td>Initialization</td><td>Static named import, namespace import, dynamic import after load, handler env, DO constructor env, service entrypoint env.</td><td>No top-level <code>undefined</code>; no second env object; namespace keys ready before DO binding construction.</td></tr>
+            <tr><td>Existing paths</td><td>Dynamic Loader caller env remains typed and last; embedded queue internal string; all capability bindings.</td><td>No change to loader size gate, egress policy, or binding factory behavior.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <ul class="checklist">
+        <li>Round-trip assertions compare JavaScript-observed types and values, not only manifest JSON.</li>
+        <li>Two independently loaded isolates receive deep-equal but non-identical object/array values.</li>
+        <li>Mutation inside one isolate does not affect a new isolate or deployment metadata.</li>
+        <li>Plain string manifests from older deployments load unchanged without <code>json-vars-v1</code>.</li>
+        <li>A typed manifest fails closed on a binary that does not recognize <code>json-vars-v1</code>.</li>
+        <li>The imported <code>env</code> reference equals the handler env reference.</li>
+      </ul>
+      <div style="margin-top:1rem"><pre><code>cargo fmt --all -- --check
+cargo test --locked -p celld
+cargo clippy --locked -p celld --all-targets -- -D warnings</code></pre></div>
+    </section>
+
+    <section id="rollout">
+      <p class="section-kicker">09 · compatibility and rollback</p>
+      <h2>Gate only deployments that actually contain JSON bindings.</h2>
+      <div class="grid" style="margin-top:1.2rem">
+        <article class="card"><h3>String-only manifest</h3><p>Keep <code>plain_text</code> and omit <code>json-vars-v1</code>. Old and new nodes load the same deployment.</p></article>
+        <article class="card"><h3>Typed manifest</h3><p>Add <code>json-vars-v1</code>. Older nodes reject activation instead of dropping typed bindings or returning <code>undefined</code>.</p></article>
+        <article class="card"><h3>Rollback</h3><p>Convert all non-string vars to deliberate JSON strings before rolling back to a binary without this feature, then update application parsing explicitly.</p></article>
+      </div>
+      <p class="section-intro">No Manifest field or schema version changes: normalized bindings live in existing raw metadata, and the feature marker supplies rolling-compatibility safety.</p>
+    </section>
+
+    <section id="closeout">
+      <p class="section-kicker">10 · mandatory documentation handoff</p>
+      <h2>The feature is not complete until the roadmap says so.</h2>
+      <div class="closeout">
+        <h3>TJ-006 completion protocol</h3>
+        <ol>
+          <li>Open <a href="../cloudflare-bindings-roadmap.html#typed-json-vars"><code>docs/cloudflare-bindings-roadmap.html#typed-json-vars</code></a>.</li>
+          <li>Change the state badge from <strong>Partial today</strong> to <strong>Implemented</strong>.</li>
+          <li>Replace future-tense parser/runtime text with links to the implementation and tests.</li>
+          <li>State that all six JSON categories are preserved and imported lowercase <code>env</code> works at module scope.</li>
+          <li>Keep the link to this plan as the design/evidence record.</li>
+          <li>Set this page’s visible status and <code>#agent-plan.status</code> to <code>complete</code> in the same change.</li>
+        </ol>
+        <p><strong>Independence rule:</strong> do not mark <a href="../cloudflare-bindings-roadmap.html#version-metadata">version metadata</a> complete unless its separate VM plan has passed. Do not change the roadmap’s Cloudflare last-checked date unless those external docs were revalidated.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer><div class="wrap">celld binding implementation plan · typed JSON vars and imported env · 8 August 2026</div></footer>
+  <div class="toast" role="status" aria-live="polite"></div>
+  <script>
+    (() => {
+      "use strict";
+      const toast = document.querySelector(".toast");
+      const show = (message) => {
+        toast.textContent = message;
+        toast.classList.add("show");
+        window.setTimeout(() => toast.classList.remove("show"), 1500);
+      };
+      document.querySelector("[data-copy-plan]").addEventListener("click", async () => {
+        const source = document.querySelector("#agent-plan").textContent.trim();
+        try {
+          await navigator.clipboard.writeText(JSON.stringify(JSON.parse(source), null, 2));
+          show("Agent plan JSON copied");
+        } catch {
+          show("Clipboard unavailable");
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

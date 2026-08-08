@@ -1,0 +1,1306 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A JavaScript-first map of Cloudflare Workers bindings that celld could add, with current Cloudflare examples and implementation guidance.">
+  <title>celld · Cloudflare binding expansion map</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f4f0e7;
+      --paper-deep: #e8e0d1;
+      --panel: #fffdf8;
+      --ink: #172127;
+      --muted: #59666d;
+      --navy: #102d3a;
+      --teal: #087e78;
+      --teal-soft: #dcefeb;
+      --blue: #27658a;
+      --blue-soft: #dfeef6;
+      --violet: #6b5aa7;
+      --violet-soft: #ece8f8;
+      --amber: #b56d1e;
+      --amber-soft: #f8e8cf;
+      --red: #a64e47;
+      --red-soft: #f5dfdc;
+      --line: rgb(23 33 39 / 14%);
+      --line-strong: rgb(23 33 39 / 24%);
+      --shadow: 0 18px 50px rgb(28 38 45 / 10%);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 5%, rgb(8 126 120 / 9%), transparent 30rem),
+        radial-gradient(circle at 93% 18%, rgb(39 101 138 / 10%), transparent 28rem),
+        linear-gradient(180deg, #fbf8f1 0, var(--paper) 42rem);
+      font: 16px/1.6 var(--sans);
+    }
+
+    a {
+      color: var(--blue);
+      text-decoration-thickness: .08em;
+      text-underline-offset: .18em;
+    }
+    a:hover { color: var(--teal); }
+    button, input { font: inherit; }
+    code { font-family: var(--mono); }
+    [hidden] { display: none !important; }
+
+    .skip-link {
+      position: fixed;
+      top: .7rem;
+      left: .7rem;
+      z-index: 30;
+      padding: .55rem .8rem;
+      border-radius: .45rem;
+      color: white;
+      background: var(--navy);
+      transform: translateY(-180%);
+    }
+    .skip-link:focus { transform: none; }
+    .wrap { width: min(1180px, calc(100% - 2rem)); margin-inline: auto; }
+
+    .hero {
+      position: relative;
+      overflow: hidden;
+      padding: 5.2rem 0 4rem;
+      color: white;
+      background:
+        linear-gradient(120deg, rgb(7 33 44 / 96%), rgb(13 73 83 / 96%) 58%, rgb(8 126 120 / 95%)),
+        var(--navy);
+    }
+    .hero::before,
+    .hero::after {
+      position: absolute;
+      content: "";
+      border: 1px solid rgb(255 255 255 / 14%);
+      border-radius: 50%;
+    }
+    .hero::before { width: 38rem; height: 38rem; top: -22rem; right: -8rem; }
+    .hero::after { width: 24rem; height: 24rem; right: 9rem; bottom: -19rem; }
+    .hero-grid {
+      position: relative;
+      z-index: 1;
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(270px, .65fr);
+      gap: 2.2rem;
+      align-items: end;
+    }
+    .eyebrow,
+    .section-kicker {
+      margin: 0 0 .8rem;
+      color: #94ddd5;
+      font: 800 .75rem/1.2 var(--mono);
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+    h1 {
+      max-width: 900px;
+      margin: 0;
+      font-size: clamp(2.8rem, 6.8vw, 6.3rem);
+      line-height: .94;
+      letter-spacing: -.055em;
+    }
+    h1 span { color: #f5bc68; }
+    .hero-copy {
+      max-width: 760px;
+      margin: 1.4rem 0 0;
+      color: #d9e9ec;
+      font-size: clamp(1.02rem, 2vw, 1.24rem);
+    }
+    .hero-actions,
+    .metrics { display: flex; flex-wrap: wrap; gap: .65rem; }
+    .hero-actions { margin-top: 1.45rem; }
+    .button {
+      display: inline-flex;
+      min-height: 2.7rem;
+      align-items: center;
+      justify-content: center;
+      padding: .65rem .95rem;
+      border: 1px solid rgb(255 255 255 / 30%);
+      border-radius: .55rem;
+      color: white;
+      background: transparent;
+      font-weight: 780;
+      text-decoration: none;
+    }
+    .button:hover { color: white; background: rgb(255 255 255 / 10%); }
+    .button.primary { border-color: #f5bc68; color: var(--ink); background: #f5bc68; }
+    .metrics { margin: 2rem 0 0; padding: 0; list-style: none; }
+    .metrics li {
+      padding: .42rem .7rem;
+      border: 1px solid rgb(255 255 255 / 20%);
+      border-radius: 999px;
+      color: #dcecf0;
+      background: rgb(255 255 255 / 7%);
+      font-size: .84rem;
+    }
+    .metrics b { color: white; }
+    .scope-card {
+      padding: 1.25rem;
+      border: 1px solid rgb(255 255 255 / 19%);
+      border-radius: .8rem;
+      background: rgb(255 255 255 / 8%);
+      backdrop-filter: blur(10px);
+    }
+    .scope-card strong {
+      display: block;
+      color: #f5bc68;
+      font: 800 .72rem/1.2 var(--mono);
+      letter-spacing: .1em;
+      text-transform: uppercase;
+    }
+    .scope-card p { margin: .7rem 0 0; color: #dcecf0; font-size: .94rem; }
+    .scope-card a { color: white; }
+
+    nav {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      border-bottom: 1px solid var(--line);
+      background: rgb(251 248 241 / 94%);
+      backdrop-filter: blur(14px);
+    }
+    nav .wrap { display: flex; gap: 1.15rem; overflow-x: auto; padding-block: .8rem; }
+    nav a {
+      color: var(--muted);
+      font-size: .82rem;
+      font-weight: 800;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    nav a:hover { color: var(--teal); }
+
+    main { padding-bottom: 5rem; }
+    section { padding-top: 4.4rem; scroll-margin-top: 3.8rem; }
+    h2 {
+      max-width: 880px;
+      margin: 0;
+      color: var(--navy);
+      font-size: clamp(2rem, 4.6vw, 3.7rem);
+      line-height: 1.03;
+      letter-spacing: -.04em;
+    }
+    h3 { margin: 0; color: var(--navy); line-height: 1.2; }
+    .section-kicker { color: var(--teal); }
+    .section-intro { max-width: 850px; margin: 1rem 0 1.7rem; color: var(--muted); font-size: 1.05rem; }
+
+    .principles {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: .9rem;
+    }
+    .principle {
+      padding: 1.15rem;
+      border: 1px solid var(--line);
+      border-radius: .75rem;
+      background: rgb(255 253 248 / 84%);
+    }
+    .principle span {
+      color: var(--teal);
+      font: 800 .7rem/1.2 var(--mono);
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+    .principle h3 { margin-top: .4rem; font-size: 1.02rem; }
+    .principle p { margin: .55rem 0 0; color: var(--muted); font-size: .91rem; }
+
+    .baseline-wrap {
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: .85rem;
+      background: var(--panel);
+      box-shadow: 0 12px 34px rgb(28 38 45 / 7%);
+    }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: .9rem 1rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th {
+      color: var(--muted);
+      background: #f0ebe1;
+      font: 800 .72rem/1.2 var(--mono);
+      letter-spacing: .07em;
+      text-transform: uppercase;
+    }
+    tbody tr:last-child td { border-bottom: 0; }
+    td code,
+    .config-key {
+      padding: .18rem .4rem;
+      border: 1px solid #c8dce8;
+      border-radius: .35rem;
+      color: #17577b;
+      background: #edf6fa;
+      font-size: .82rem;
+      font-weight: 760;
+    }
+    .state {
+      display: inline-flex;
+      padding: .22rem .48rem;
+      border-radius: 999px;
+      font: 800 .69rem/1.2 var(--mono);
+      letter-spacing: .04em;
+      text-transform: uppercase;
+    }
+    .state.yes { color: #145743; background: var(--teal-soft); }
+    .state.experimental { color: #725018; background: var(--amber-soft); }
+    .state.partial { color: #52458a; background: var(--violet-soft); }
+    .state.missing { color: #7a3b36; background: var(--red-soft); }
+    .state.planned { color: #174f73; background: var(--blue-soft); }
+
+    .roadmap {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: .8rem;
+      counter-reset: lane;
+    }
+    .lane {
+      position: relative;
+      min-height: 13rem;
+      padding: 1.1rem;
+      border: 1px solid var(--line);
+      border-top: .35rem solid var(--lane-color);
+      border-radius: .75rem;
+      background: var(--panel);
+      counter-increment: lane;
+    }
+    .lane::before {
+      content: "0" counter(lane);
+      color: var(--lane-color);
+      font: 800 .73rem/1 var(--mono);
+    }
+    .lane::after {
+      position: absolute;
+      top: 2.1rem;
+      right: -.75rem;
+      z-index: 1;
+      content: "→";
+      color: var(--line-strong);
+      font-size: 1.2rem;
+      font-weight: 900;
+    }
+    .lane:last-child::after { content: none; }
+    .lane.now { --lane-color: var(--teal); }
+    .lane.next { --lane-color: var(--blue); }
+    .lane.adapter { --lane-color: var(--violet); }
+    .lane.defer { --lane-color: var(--amber); }
+    .lane h3 { margin-top: .55rem; font-size: 1.1rem; }
+    .lane p { margin: .55rem 0 0; color: var(--muted); font-size: .9rem; }
+    .lane ul { margin: .75rem 0 0; padding-left: 1.1rem; font-size: .87rem; }
+
+    .catalog-tools {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .7rem;
+      align-items: center;
+      justify-content: space-between;
+      margin: 1.4rem 0 1rem;
+      padding: .85rem;
+      border: 1px solid var(--line);
+      border-radius: .7rem;
+      background: rgb(255 253 248 / 82%);
+    }
+    .filters { display: flex; flex-wrap: wrap; gap: .45rem; }
+    .filter-button {
+      min-height: 2.3rem;
+      padding: .45rem .65rem;
+      border: 1px solid var(--line-strong);
+      border-radius: .45rem;
+      color: var(--muted);
+      background: white;
+      cursor: pointer;
+      font-size: .8rem;
+      font-weight: 800;
+    }
+    .filter-button:hover,
+    .filter-button[aria-pressed="true"] { border-color: var(--navy); color: white; background: var(--navy); }
+    .filter-button span { opacity: .7; }
+    .search-wrap { display: flex; align-items: center; gap: .55rem; }
+    .search-wrap label { color: var(--muted); font-size: .78rem; font-weight: 800; }
+    #binding-search {
+      width: min(18rem, 45vw);
+      min-height: 2.35rem;
+      padding: .45rem .65rem;
+      border: 1px solid var(--line-strong);
+      border-radius: .45rem;
+      color: var(--ink);
+      background: white;
+    }
+    #result-count { margin: 0 0 .8rem; color: var(--muted); font-size: .86rem; }
+
+    .binding-list { display: grid; gap: 1rem; }
+    .binding-card {
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-left: .38rem solid var(--track-color);
+      border-radius: .85rem;
+      background: var(--panel);
+      box-shadow: 0 12px 34px rgb(28 38 45 / 7%);
+    }
+    .binding-card[data-track="now"] { --track-color: var(--teal); }
+    .binding-card[data-track="next"] { --track-color: var(--blue); }
+    .binding-card[data-track="adapter"] { --track-color: var(--violet); }
+    .binding-card[data-track="defer"] { --track-color: var(--amber); }
+    .card-head {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: .85rem;
+      align-items: start;
+      padding: 1.25rem 1.3rem 1rem;
+      border-bottom: 1px solid var(--line);
+    }
+    .card-number {
+      display: grid;
+      width: 2.35rem;
+      height: 2.35rem;
+      place-items: center;
+      border-radius: 50%;
+      color: white;
+      background: var(--track-color);
+      font: 800 .73rem/1 var(--mono);
+    }
+    .card-title-row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+    .card-title-row h3 { font-size: clamp(1.25rem, 2vw, 1.65rem); }
+    .card-summary { max-width: 820px; margin: .45rem 0 0; color: var(--muted); font-size: .93rem; }
+    .track-badge {
+      display: inline-flex;
+      padding: .24rem .5rem;
+      border-radius: 999px;
+      color: var(--track-color);
+      background: color-mix(in srgb, var(--track-color) 12%, white);
+      font: 800 .68rem/1.2 var(--mono);
+      letter-spacing: .05em;
+      text-transform: uppercase;
+    }
+    .card-meta { display: grid; justify-items: end; gap: .45rem; }
+    .card-body {
+      display: grid;
+      grid-template-columns: minmax(250px, .78fr) minmax(0, 1.22fr);
+      gap: 1rem;
+      padding: 1.2rem 1.3rem 1.35rem;
+    }
+    .analysis-panel { display: grid; align-content: start; gap: .75rem; }
+    .facts { display: grid; gap: .55rem; margin: 0; }
+    .facts div { padding-bottom: .55rem; border-bottom: 1px solid var(--line); }
+    .facts div:last-child { border-bottom: 0; }
+    .facts dt {
+      color: var(--muted);
+      font: 800 .68rem/1.2 var(--mono);
+      letter-spacing: .07em;
+      text-transform: uppercase;
+    }
+    .facts dd { margin: .24rem 0 0; font-size: .9rem; }
+    .celld-path {
+      padding: .85rem;
+      border-left: 3px solid var(--track-color);
+      border-radius: .35rem;
+      background: #f5f1e9;
+    }
+    .celld-path strong {
+      display: block;
+      color: var(--navy);
+      font-size: .82rem;
+    }
+    .celld-path p { margin: .35rem 0 0; color: var(--muted); font-size: .86rem; }
+    .reference-links { display: flex; flex-wrap: wrap; gap: .45rem .85rem; align-items: center; }
+    .source-link { font-size: .82rem; font-weight: 780; }
+    .plan-link {
+      display: inline-flex;
+      padding: .34rem .55rem;
+      border: 1px solid rgb(39 101 138 / 28%);
+      border-radius: .42rem;
+      background: var(--blue-soft);
+      font-size: .79rem;
+      font-weight: 820;
+      text-decoration: none;
+    }
+
+    .code-panel {
+      min-width: 0;
+      overflow: hidden;
+      border: 1px solid #243c48;
+      border-radius: .7rem;
+      background: #102630;
+    }
+    .code-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: .8rem;
+      min-height: 2.55rem;
+      padding: .55rem .7rem;
+      border-bottom: 1px solid rgb(255 255 255 / 12%);
+      color: #a9c5cf;
+      font: 800 .7rem/1.2 var(--mono);
+      letter-spacing: .06em;
+      text-transform: uppercase;
+    }
+    .copy-button {
+      padding: .3rem .48rem;
+      border: 1px solid rgb(255 255 255 / 22%);
+      border-radius: .35rem;
+      color: #d9e8ec;
+      background: transparent;
+      cursor: pointer;
+      font-size: .68rem;
+      font-weight: 800;
+    }
+    .copy-button:hover { background: rgb(255 255 255 / 10%); }
+    pre {
+      margin: 0;
+      padding: 1rem;
+      overflow: auto;
+      color: #e5eff2;
+      background:
+        linear-gradient(90deg, rgb(255 255 255 / 3%) 1px, transparent 1px) 0 0 / 3rem 100%,
+        #102630;
+      font: .82rem/1.58 var(--mono);
+      tab-size: 2;
+    }
+    .code-note {
+      margin: 0;
+      padding: .68rem .8rem;
+      border-top: 1px solid rgb(255 255 255 / 10%);
+      color: #a9c5cf;
+      background: #0c2029;
+      font-size: .76rem;
+    }
+
+    .omission {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: .85rem;
+      align-items: start;
+      margin-top: 1rem;
+      padding: 1rem;
+      border: 1px solid #e0bd8c;
+      border-radius: .7rem;
+      background: var(--amber-soft);
+    }
+    .omission strong { color: #75450f; }
+    .omission p { margin: .2rem 0 0; color: #6d563b; }
+
+    .sources {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .8rem;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    .sources li {
+      padding: .9rem;
+      border: 1px solid var(--line);
+      border-radius: .65rem;
+      background: var(--panel);
+    }
+    .sources strong { display: block; color: var(--navy); }
+    .sources span { color: var(--muted); font-size: .86rem; }
+
+    footer {
+      margin-top: 4.5rem;
+      padding: 2rem 0;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: .82rem;
+    }
+    footer .wrap { display: flex; flex-wrap: wrap; gap: .6rem 1.2rem; justify-content: space-between; }
+
+    @media (max-width: 900px) {
+      .hero-grid,
+      .card-body { grid-template-columns: 1fr; }
+      .principles { grid-template-columns: 1fr 1fr; }
+      .roadmap { grid-template-columns: 1fr 1fr; }
+      .lane::after { content: none; }
+      .card-meta { justify-items: start; grid-column: 2; }
+    }
+    @media (max-width: 620px) {
+      .hero { padding-top: 3.8rem; }
+      .principles,
+      .roadmap,
+      .sources { grid-template-columns: 1fr; }
+      .baseline-wrap { overflow-x: auto; }
+      table { min-width: 720px; }
+      .card-head { grid-template-columns: auto minmax(0, 1fr); }
+      .card-meta { grid-column: 1 / -1; justify-items: start; }
+      .catalog-tools { align-items: stretch; }
+      .search-wrap { width: 100%; }
+      #binding-search { width: 100%; }
+      .search-wrap label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    }
+    @media print {
+      body { background: white; }
+      nav, .hero-actions, .catalog-tools, .copy-button { display: none; }
+      .hero { padding: 2rem 0; color: var(--ink); background: white; }
+      .hero-copy, .scope-card p, .metrics li { color: var(--muted); }
+      .scope-card, .metrics li { border-color: var(--line); background: white; }
+      .binding-card { break-inside: avoid; box-shadow: none; }
+      .code-panel { break-inside: avoid; }
+      section { padding-top: 2rem; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to binding map</a>
+
+  <header class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <p class="eyebrow">celld · compatibility expansion · 8 August 2026</p>
+        <h1>Workers bindings,<br><span>mapped to celld.</span></h1>
+        <p class="hero-copy">A JavaScript-first decision document for the Cloudflare bindings that best fit celld’s architecture and near-term direction. Each entry shows Cloudflare’s current runtime shape, the closest celld implementation seam, and the compatibility risk hiding behind the API.</p>
+        <div class="hero-actions">
+          <a class="button primary" href="#catalog">Explore 11 candidates</a>
+          <a class="button" href="#sequence">See the recommended sequence</a>
+          <a class="button" href="cloudflare-compat.md">Current compatibility</a>
+        </div>
+        <ul class="metrics" aria-label="Catalog scope">
+          <li><b>11</b> roadmap candidates</li>
+          <li><b>5</b> existing celld baseline entries</li>
+          <li><b>4</b> recommendation tracks</li>
+          <li><b>JS-first</b> contract examples</li>
+        </ul>
+      </div>
+      <aside class="scope-card">
+        <strong>JS-first scope</strong>
+        <p><b>mTLS is intentionally omitted.</b> Its value is mostly certificate provisioning and private-key lifecycle rather than an interesting Worker-side JavaScript contract.</p>
+        <p>The source catalog is Cloudflare’s <a href="https://developers.cloudflare.com/workers/runtime-apis/bindings/">Bindings (env)</a> page, last checked on 8 August 2026.</p>
+      </aside>
+    </div>
+  </header>
+
+  <nav aria-label="Page sections">
+    <div class="wrap">
+      <a href="#read-first">Decision lens</a>
+      <a href="#baseline">Existing baseline</a>
+      <a href="#sequence">Build sequence</a>
+      <a href="#catalog">Binding reference</a>
+      <a href="#sources">Sources</a>
+    </div>
+  </nav>
+
+  <main id="main-content" class="wrap">
+    <section id="read-first">
+      <p class="section-kicker">Decision lens</p>
+      <h2>A binding is a contract and a backend.</h2>
+      <p class="section-intro">The JavaScript object is usually the easy part. A credible celld implementation also needs resource identity, authority, lifecycle, failure semantics, and a place for durable state. The recommendations below preserve celld’s fail-loudly policy: unsupported behavior should stop deployment or throw explicitly, never look successful.</p>
+      <div class="principles">
+        <article class="principle">
+          <span>01 · native fit</span>
+          <h3>Prefer capabilities built from cells</h3>
+          <p>D1, Workflows, and parts of Rate Limiting can reuse named cells, SQLite, alarms, ownership, and replication.</p>
+        </article>
+        <article class="principle">
+          <span>02 · safe metadata</span>
+          <h3>Keep authority out of manifests</h3>
+          <p>Manifests may name a secret, certificate, or provider. They should not contain private values or broad backend credentials.</p>
+        </article>
+        <article class="principle">
+          <span>03 · provider boundary</span>
+          <h3>Do not clone every managed platform</h3>
+          <p>Analytics and account-level secret services belong behind typed providers when celld does not own the backend.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="baseline">
+      <p class="section-kicker">Not repeated below</p>
+      <h2>The five-entry celld baseline.</h2>
+      <p class="section-intro">These Cloudflare catalog entries already exist in a usable or explicitly experimental form. Environment variables and R2 are still included in the detailed reference because their current celld implementations are partial.</p>
+      <div class="baseline-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Binding</th>
+              <th>celld status</th>
+              <th>Configuration / seam</th>
+              <th>Boundary</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Durable Objects</strong></td>
+              <td><span class="state yes">Supported</span></td>
+              <td><code>durable_objects.bindings</code></td>
+              <td>Core named-cell model with SQLite, alarms, WebSockets, and RPC.</td>
+            </tr>
+            <tr>
+              <td><strong>Service bindings</strong></td>
+              <td><span class="state yes">Supported</span></td>
+              <td><code>services</code></td>
+              <td>Static cohosted Worker graph; named-entrypoint RPC has documented limits.</td>
+            </tr>
+            <tr>
+              <td><strong>Assets</strong></td>
+              <td><span class="state yes">Supported</span></td>
+              <td><code>assets.binding</code></td>
+              <td>Immutable fleet-bucket assets, including worker-first routing and directives.</td>
+            </tr>
+            <tr>
+              <td><strong>Queues</strong></td>
+              <td><span class="state experimental">Experimental</span></td>
+              <td><code>queues.producers</code> and <code>queue()</code></td>
+              <td>NATS JetStream production path plus an embedded cell-backed pilot path.</td>
+            </tr>
+            <tr>
+              <td><strong>Dynamic Worker Loaders</strong></td>
+              <td><span class="state experimental">Experimental</span></td>
+              <td><code>CELLD_WORKER_LOADER</code></td>
+              <td>Code-mode isolates with bounded code/env and restricted outbound authority.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="sequence">
+      <p class="section-kicker">Recommended sequence</p>
+      <h2>Close the contract gaps before adding platforms.</h2>
+      <p class="section-intro">The sequence separates small manifest/runtime work from durable products and provider-backed services. It is not a promise of scope; it is the shortest path to useful compatibility without smuggling new infrastructure into a tiny binding object.</p>
+      <div class="roadmap" aria-label="Recommended binding implementation sequence">
+        <article class="lane now">
+          <h3>Contract plumbing</h3>
+          <p>Small changes with immediate compatibility value.</p>
+          <ul>
+            <li><a href="#typed-json-vars">JSON environment values</a></li>
+            <li>Worker secret lifecycle</li>
+            <li><a href="#version-metadata">Version metadata</a></li>
+          </ul>
+        </article>
+        <article class="lane next">
+          <h3>Native celld products</h3>
+          <p>Features whose state naturally belongs in cells.</p>
+          <ul>
+            <li>D1</li>
+            <li>Rate Limiting</li>
+            <li>Workflows</li>
+            <li>Dispatch namespaces</li>
+          </ul>
+        </article>
+        <article class="lane adapter">
+          <h3>Provider boundary</h3>
+          <p>Typed bindings over explicitly configured services.</p>
+          <ul>
+            <li>Analytics Engine</li>
+            <li>Secrets Store</li>
+          </ul>
+        </article>
+        <article class="lane defer">
+          <h3>Scope-changing systems</h3>
+          <p>Do not add until celld intentionally owns the backend semantics.</p>
+          <ul>
+            <li>R2 and KV</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section id="catalog">
+      <p class="section-kicker">JavaScript reference</p>
+      <h2>How Cloudflare exposes each binding today.</h2>
+      <p class="section-intro">Examples are deliberately small, but they use the current Cloudflare method names and environment shapes. The configuration badge on each card names the associated Wrangler JSON key.</p>
+
+      <div class="catalog-tools">
+        <div class="filters" role="group" aria-label="Filter by recommendation">
+          <button class="filter-button" type="button" data-filter="all" aria-pressed="true">All <span>11</span></button>
+          <button class="filter-button" type="button" data-filter="now" aria-pressed="false">Build first <span>3</span></button>
+          <button class="filter-button" type="button" data-filter="next" aria-pressed="false">Native next <span>4</span></button>
+          <button class="filter-button" type="button" data-filter="adapter" aria-pressed="false">Provider-backed <span>2</span></button>
+          <button class="filter-button" type="button" data-filter="defer" aria-pressed="false">Defer <span>2</span></button>
+        </div>
+        <div class="search-wrap">
+          <label for="binding-search">Search bindings</label>
+          <input id="binding-search" type="search" placeholder="Search D1, R2, secrets…" autocomplete="off">
+        </div>
+      </div>
+      <p id="result-count" aria-live="polite">Showing all 11 binding candidates.</p>
+
+      <div class="binding-list">
+        <article id="typed-json-vars" class="binding-card" data-track="now" data-search="json environment variables vars configuration value object imported env module scope implementation plan">
+          <header class="card-head">
+            <span class="card-number">01</span>
+            <div>
+              <div class="card-title-row">
+                <h3>JSON environment variables</h3>
+                <span class="track-badge">Build first</span>
+              </div>
+              <p class="card-summary">Cloudflare’s <code>vars</code> can carry strings or JSON values. celld currently accepts only strings, so this closes an existing binding rather than introducing a new service.</p>
+            </div>
+            <div class="card-meta">
+              <span class="state partial">Partial today</span>
+              <span class="config-key">vars</span>
+            </div>
+          </header>
+          <div class="card-body">
+            <div class="analysis-panel">
+              <dl class="facts">
+                <div><dt>Cloudflare contract</dt><dd>The configured JSON value arrives on <code>env</code> as a real JavaScript object, array, number, boolean, or null.</dd></div>
+                <div><dt>Effort</dt><dd>Small. Normalize a JSON binding variant and inject the serialized value without string coercion.</dd></div>
+                <div><dt>Fidelity risk</dt><dd>Preserve exact JSON types and keep duplicate-name checks across every binding family.</dd></div>
+              </dl>
+              <div class="celld-path"><strong>celld path</strong><p>The shared pre-evaluation imported-<code>env</code> ordering landed with version metadata VM-004. The remaining work is to extend <code>read_project()</code> beyond <code>Value::as_str()</code>, retain the JSON value in manifest metadata, and assign it without string coercion in the existing <code>build_env()</code> path.</p></div>
+              <div class="reference-links">
+                <a class="plan-link" href="bindings/TYPED-JSON-VARS-IMPLEMENTATION-PLAN.html">Open implementation plan →</a>
+                <a class="source-link" href="https://developers.cloudflare.com/workers/configuration/environment-variables/">Cloudflare environment variable docs →</a>
+              </div>
+            </div>
+            <div class="code-panel">
+              <div class="code-bar"><span>Cloudflare Worker · JavaScript</span><button class="copy-button" type="button">Copy</button></div>
+              <pre><code>export default {
+  async fetch(request, env) {
+    const service = env.SERVICE_X_DATA;
+
+    return Response.json({
+      url: service.URL,
+      accountId: service.ACCOUNT_ID,
+      retries: service.RETRIES,
+    });
+  },
+};</code></pre>
+              <p class="code-note"><code>SERVICE_X_DATA</code> is configured as a JSON object under <code>vars</code>.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="binding-card" data-track="now" data-search="worker secrets encrypted token api key secret required">
+          <header class="card-head">
+            <span class="card-number">02</span>
+            <div>
+              <div class="card-title-row">
+                <h3>Worker secrets</h3>
+                <span class="track-badge">Build first</span>
+              </div>
+              <p class="card-summary">A Worker secret is indistinguishable from a string variable inside JavaScript. The feature is secure provisioning, versioning, redaction, and required-name validation.</p>
+            </div>
+            <div class="card-meta">
+              <span class="state missing">No secret lifecycle</span>
+              <span class="config-key">secrets.required</span>
+            </div>
+          </header>
+          <div class="card-body">
+            <div class="analysis-panel">
+              <dl class="facts">
+                <div><dt>Cloudflare contract</dt><dd><code>env.API_TOKEN</code> is a string. Wrangler and the dashboard do not reveal the value after it is stored.</dd></div>
+                <div><dt>Effort</dt><dd>Small runtime change, medium operational change.</dd></div>
+                <div><dt>Security invariant</dt><dd>Store only secret names in deployment metadata. Resolve values on nodes and exclude them from logs, hashes, diagnostics, and bucket objects.</dd></div>
+              </dl>
+              <div class="celld-path"><strong>celld path</strong><p>Turn the existing node-side vars override seam into a typed secret provider, then add required-name validation to deploy/startup.</p></div>
+              <a class="source-link" href="https://developers.cloudflare.com/workers/configuration/secrets/">Cloudflare Worker secrets docs →</a>
+            </div>
+            <div class="code-panel">
+              <div class="code-bar"><span>Cloudflare Worker · JavaScript</span><button class="copy-button" type="button">Copy</button></div>
+              <pre><code>export default {
+  async fetch(request, env) {
+    const upstream = await fetch("https://api.example.com/data", {
+      headers: {
+        authorization: `Bearer ${env.API_TOKEN}`,
+      },
+    });
+
+    return new Response(upstream.body, upstream);
+  },
+};</code></pre>
+              <p class="code-note">The JavaScript shape is intentionally boring; keeping the value out of the deployment artifact is the feature.</p>
+            </div>
+          </div>
+        </article>
+
+        <article id="version-metadata" class="binding-card" data-track="now" data-search="version metadata id tag timestamp observability deployment celld binary build alias implementation plan">
+          <header class="card-head">
+            <span class="card-number">03</span>
+            <div>
+              <div class="card-title-row">
+                <h3>Version metadata</h3>
+                <span class="track-badge">Build first</span>
+              </div>
+              <p class="card-summary">Expose the celld binary’s build identity under the always-present <code>CELLD_VERSION_METADATA</code> name and an optional Cloudflare-configured alias. This intentionally matches Cloudflare’s object shape, not its Worker-deployment meaning.</p>
+            </div>
+            <div class="card-meta">
+              <span class="state yes">Implemented</span>
+              <span class="config-key">version_metadata</span>
+            </div>
+          </header>
+          <div class="card-body">
+            <div class="analysis-panel">
+              <dl class="facts">
+                <div><dt>Cloudflare contract</dt><dd>An immutable object with <code>id</code>, <code>tag</code>, and ISO timestamp fields.</dd></div>
+                <div><dt>Effort</dt><dd>Implemented as a small runtime surface plus strict deploy, manifest, build-provenance, and release-pipeline validation.</dd></div>
+                <div><dt>Fidelity risk</dt><dd>Cloudflare reports the Worker deployment version; the celld object reports the runtime binary. Applications must not assume the ID changes with every Worker deploy.</dd></div>
+              </dl>
+              <div class="celld-path"><strong>Implementation evidence</strong><p><a href="../crates/celld/build_metadata.rs">Compiled provenance and field formatting</a> feed <a href="../crates/celld/deploy.rs">deploy normalization and parser tests</a>, <a href="../crates/celld/fleet.rs">fail-closed manifest loading and tests</a>, and <a href="../crates/celld/js.rs">pre-evaluation V8 injection and runtime identity/freeze tests</a>. Managed deployments reuse the same validators, and native/container release builds assert their supplied version and commit.</p></div>
+              <div class="reference-links">
+                <a class="plan-link" href="bindings/VERSION-METADATA-IMPLEMENTATION-PLAN.html">Open implementation plan →</a>
+                <a class="source-link" href="https://developers.cloudflare.com/workers/runtime-apis/bindings/version-metadata/">Cloudflare version metadata docs →</a>
+              </div>
+            </div>
+            <div class="code-panel">
+              <div class="code-bar"><span>Cloudflare Worker · JavaScript</span><button class="copy-button" type="button">Copy</button></div>
+              <pre><code>export default {
+  async fetch(request, env) {
+    const { id, tag, timestamp } = env.CF_VERSION_METADATA;
+
+    return Response.json({
+      versionId: id,
+      versionTag: tag,
+      deployedAt: timestamp,
+      sameCelldBuild: Object.is(
+        env.CF_VERSION_METADATA,
+        env.CELLD_VERSION_METADATA,
+      ),
+    });
+  },
+};</code></pre>
+              <p class="code-note">In celld, both names report the runtime build and reference the same frozen object; unlike Cloudflare, a Worker-only deploy does not change these values.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="binding-card" data-track="next" data-search="d1 sqlite database sql prepared statement batch session">
+          <header class="card-head">
+            <span class="card-number">04</span>
+            <div>
+              <div class="card-title-row">
+                <h3>D1</h3>
+                <span class="track-badge">Native next</span>
+              </div>
+              <p class="card-summary">The strongest substantial fit. celld already has the difficult substrate: per-cell SQLite, one-writer ownership, synchronous SQL operations, transactions, snapshots, and replication.</p>
+            </div>
+            <div class="card-meta">
+              <span class="state planned">Planned</span>
+              <span class="config-key">d1_databases</span>
+            </div>
+          </header>
+          <div class="card-body">
+            <div class="analysis-panel">
+              <dl class="facts">
+                <div><dt>Cloudflare contract</dt><dd><code>prepare()</code>, <code>bind()</code>, <code>run()</code>, <code>first()</code>, <code>raw()</code>, <code>batch()</code>, <code>exec()</code>, and session APIs.</dd></div>
+                <div><dt>Effort</dt><dd>Medium to large. The storage engine exists; the cross-cell database binding and D1 result/error contracts do not.</dd></div>
+                <div><dt>Fidelity risk</dt><dd>Batch transaction behavior, value conversion, metadata, error names, bookmarks, and read-replica sessions are observable.</dd></div>
+              </dl>
+              <div class="celld-path"><strong>celld path</strong><p>Back each database with a reserved named SQLite cell. Make prepared statements lightweight client objects and execute them through a private RPC surface in the database cell.</p></div>
+              <a class="source-link" href="https://developers.cloudflare.com/d1/worker-api/">Cloudflare D1 binding API →</a>
+            </div>
+            <div class="code-panel">
+              <div class="code-bar"><span>Cloudflare Worker · JavaScript</span><button class="copy-button" type="button">Copy</button></div>
+              <pre><code>export default {
+  async fetch(request, env) {
+    const id = new URL(request.url).searchParams.get("id");
+    const user = await env.DB
+      .prepare("SELECT id, name FROM users WHERE id = ?")
+      .bind(id)
+      .first();
+
+    return user
+      ? Response.json(user)
+      : new Response("Not found", { status: 404 });
+  },
+};</code></pre>
+              <p class="code-note">A first celld milestone could cover the primary APIs and fail explicitly on unimplemented session/read-replica behavior.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="binding-card" data-track="next" data-search="rate limiting ratelimits token window namespace key local eventual">
+          <header class="card-head">
+            <span class="card-number">05</span>
+            <div>
+              <div class="card-title-row">
+                <h3>Rate Limiting</h3>
+                <span class="track-badge">Native next</span>
+              </div>
+              <p class="card-summary">A tiny API with non-trivial semantics. Cloudflare’s limiter is per-location, permissive, cached locally, and eventually consistent—not an exact accounting system.</p>
+            </div>
+            <div class="card-meta">
+              <span class="state missing">Missing</span>
+              <span class="config-key">ratelimits</span>
+            </div>
+          </header>
+          <div class="card-body">
+            <div class="analysis-panel">
+              <dl class="facts">
+                <div><dt>Cloudflare contract</dt><dd><code>await limiter.limit({ key })</code> returns an object containing <code>success</code>. Simple periods are 10 or 60 seconds.</dd></div>
+                <div><dt>Effort</dt><dd>Medium. The JS object is small; counter locality, shared namespaces, restarts, and bounded memory are the work.</dd></div>
+                <div><dt>Fidelity risk</dt><dd>A globally exact Durable Object limiter would be stricter and slower than Cloudflare’s documented behavior.</dd></div>
+              </dl>
+              <div class="celld-path"><strong>celld path</strong><p>Use bounded per-node counters keyed by fleet namespace, limiter namespace, and application key, with an optional asynchronous backing layer for convergence.</p></div>
+              <a class="source-link" href="https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/">Cloudflare Rate Limiting docs →</a>
+            </div>
+            <div class="code-panel">
+              <div class="code-bar"><span>Cloudflare Worker · JavaScript</span><button class="copy-button" type="button">Copy</button></div>
+              <pre><code>export default {
+  async fetch(request, env) {
+    const userId = request.headers.get("x-user-id") ?? "anonymous";
+    const { success } = await env.API_LIMIT.limit({ key: userId });
+
+    if (!success) {
+      return new Response("Too many requests", { status: 429 });
+    }
+    return new Response("Allowed");
+  },
+};</code></pre>
+              <p class="code-note">Bindings sharing a Cloudflare <code>namespace_id</code> also share counters for the same key.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="binding-card" data-track="next" data-search="workflow durable execution step retry sleep event pause resume terminate">
+          <header class="card-head">
+            <span class="card-number">06</span>
+            <div>
+              <div class="card-title-row">
+                <h3>Workflows</h3>
+                <span class="track-badge">Native next</span>
+              </div>
+              <p class="card-summary">A natural architectural fit for cells, SQLite, and alarms—and a large product. Workflows persist step results, retry failures, sleep, wait for events, and expose instance lifecycle controls.</p>
+            </div>
+            <div class="card-meta">
+              <span class="state planned">Planned</span>
+              <span class="config-key">workflows</span>
+            </div>
+          </header>
+          <div class="card-body">
+            <div class="analysis-panel">
+              <dl class="facts">
+                <div><dt>Cloudflare contract</dt><dd>A binding creates/gets instances; a <code>WorkflowEntrypoint</code> implements durable <code>step.do</code>, sleeps, retries, and external events.</dd></div>
+                <div><dt>Effort</dt><dd>Very large. This is a scheduler, journal, replay model, lifecycle API, and observability surface.</dd></div>
+                <div><dt>Fidelity risk</dt><dd>Exactly-once step memoization, retry policy, cancellation, rollback, event races, and serialization define correctness.</dd></div>
+              </dl>
+              <div class="celld-path"><strong>celld path</strong><p>Represent each instance as a named cell, journal step transitions in SQLite, and use durable alarms for sleeps/retries. Build lifecycle fencing before convenience APIs.</p></div>
+              <a class="source-link" href="https://developers.cloudflare.com/workflows/build/trigger-workflows/">Cloudflare Workflows binding docs →</a>
+            </div>
+            <div class="code-panel">
+              <div class="code-bar"><span>Cloudflare Worker · JavaScript</span><button class="copy-button" type="button">Copy</button></div>
+              <pre><code>import { WorkflowEntrypoint } from "cloudflare:workers";
+
+export class ProvisionUser extends WorkflowEntrypoint {
+  async run(event, step) {
+    return step.do("create profile", async () => {
+      return { userId: event.payload.userId };
+    });
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const instance = await env.PROVISION.create({
+      id: crypto.randomUUID(),
+      params: { userId: "user-123" },
+    });
+    return Response.json({ id: instance.id });
+  },
+};</code></pre>
+              <p class="code-note">Current Cloudflare bindings also expose <code>get()</code>, status, pause, resume, restart, terminate, and scheduled creation.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="binding-card" data-track="next" data-search="dispatcher dispatch namespace workers platforms dynamic named worker routing tenant">
+          <header class="card-head">
+            <span class="card-number">07</span>
+            <div>
+              <div class="card-title-row">
+                <h3>Dispatch namespaces</h3>
+                <span class="track-badge">Native next</span>
+              </div>
+              <p class="card-summary">Programmatically select a previously deployed Worker by name. This is the Workers for Platforms counterpart to celld’s static service graph and runtime code loader.</p>
+            </div>
+            <div class="card-meta">
+              <span class="state missing">Missing</span>
+              <span class="config-key">dispatch_namespaces</span>
+            </div>
+          </header>
+          <div class="card-body">
+            <div class="analysis-panel">
+              <dl class="facts">
+                <div><dt>Cloudflare contract</dt><dd><code>namespace.get(name)</code> returns a Fetcher/RPC target for a user Worker, with optional outbound bindings and custom limits.</dd></div>
+                <div><dt>Effort</dt><dd>Large. celld can load named deployments, but the current cohosted service graph is deliberately small and eager.</dd></div>
+                <div><dt>Fidelity risk</dt><dd>Tenant authority, cold-load storms, code eviction, per-user limits, missing-worker errors, and recursive dispatch need hard boundaries.</dd></div>
+              </dl>
+              <div class="celld-path"><strong>celld path</strong><p>Add a namespace-scoped deployment registry and lazy isolate cache. Reuse service-binding fetch/RPC transport, but attach identity and quotas to every dispatch.</p></div>
+              <a class="source-link" href="https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/configuration/dynamic-dispatch/">Cloudflare dynamic dispatch docs →</a>
+            </div>
+            <div class="code-panel">
+              <div class="code-bar"><span>Cloudflare Worker · JavaScript</span><button class="copy-button" type="button">Copy</button></div>
+              <pre><code>export default {
+  async fetch(request, env) {
+    const hostname = new URL(request.url).hostname;
+    const workerName = hostname.split(".")[0];
+
+    const userWorker = env.DISPATCHER.get(workerName);
+    return userWorker.fetch(request);
+  },
+};</code></pre>
+              <p class="code-note">The important distinction: Dispatcher selects pre-deployed Workers; Worker Loader accepts code dynamically.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="binding-card" data-track="adapter" data-search="analytics engine dataset event write data point metrics observability clickhouse">
+          <header class="card-head">
+            <span class="card-number">08</span>
+            <div>
+              <div class="card-title-row">
+                <h3>Analytics Engine</h3>
+                <span class="track-badge">Provider-backed</span>
+              </div>
+              <p class="card-summary">The Worker binding is a narrow event-ingest API. Querying is a separate SQL/GraphQL product, making this a good first test of a general external binding-provider boundary.</p>
+            </div>
+            <div class="card-meta">
+              <span class="state missing">Missing</span>
+              <span class="config-key">analytics_engine_datasets</span>
+            </div>
+          </header>
+          <div class="card-body">
+            <div class="analysis-panel">
+              <dl class="facts">
+                <div><dt>Cloudflare contract</dt><dd>Synchronous <code>writeDataPoint()</code> accepts ordered <code>blobs</code>, <code>doubles</code>, and one effective index.</dd></div>
+                <div><dt>Effort</dt><dd>Medium with an existing sink; large if celld also promises a compatible analytics query service.</dd></div>
+                <div><dt>Fidelity risk</dt><dd>Fire-and-forget must still have bounded memory, explicit drop telemetry, sampling rules, and shutdown behavior.</dd></div>
+              </dl>
+              <div class="celld-path"><strong>celld path</strong><p>Normalize the event locally and enqueue it into a configured NATS, OpenTelemetry, ClickHouse, or HTTP provider. Keep query-plane compatibility out of the binding milestone.</p></div>
+              <a class="source-link" href="https://developers.cloudflare.com/analytics/analytics-engine/get-started/">Cloudflare Analytics Engine docs →</a>
+            </div>
+            <div class="code-panel">
+              <div class="code-bar"><span>Cloudflare Worker · JavaScript</span><button class="copy-button" type="button">Copy</button></div>
+              <pre><code>export default {
+  async fetch(request, env) {
+    env.EVENTS.writeDataPoint({
+      blobs: ["checkout", "pro"],
+      doubles: [19.99, 1],
+      indexes: ["customer-123"],
+    });
+
+    return new Response("recorded");
+  },
+};</code></pre>
+              <p class="code-note">Cloudflare’s method returns immediately; Worker code does not await it.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="binding-card" data-track="adapter" data-search="secrets store account centralized vault kms async get provider">
+          <header class="card-head">
+            <span class="card-number">09</span>
+            <div>
+              <div class="card-title-row">
+                <h3>Secrets Store</h3>
+                <span class="track-badge">Provider-backed</span>
+              </div>
+              <p class="card-summary">Unlike per-Worker secrets, a Secrets Store binding is an asynchronous handle to a centrally managed account secret and can naturally map to an operator-selected secret manager.</p>
+            </div>
+            <div class="card-meta">
+              <span class="state missing">Missing</span>
+              <span class="config-key">secrets_store_secrets</span>
+            </div>
+          </header>
+          <div class="card-body">
+            <div class="analysis-panel">
+              <dl class="facts">
+                <div><dt>Cloudflare contract</dt><dd><code>await env.SECRET.get()</code> resolves the current secret value.</dd></div>
+                <div><dt>Effort</dt><dd>Medium once celld has a secret-provider interface; otherwise this should follow Worker secrets.</dd></div>
+                <div><dt>Security invariant</dt><dd>The binding carries an opaque provider reference, never the resolved value or provider credential.</dd></div>
+              </dl>
+              <div class="celld-path"><strong>celld path</strong><p>Implement providers for an explicit operator system such as Vault or a cloud secrets manager. Cache only under a documented TTL and zero/release values where practical.</p></div>
+              <a class="source-link" href="https://developers.cloudflare.com/secrets-store/integrations/workers/">Cloudflare Secrets Store integration →</a>
+            </div>
+            <div class="code-panel">
+              <div class="code-bar"><span>Cloudflare Worker · JavaScript</span><button class="copy-button" type="button">Copy</button></div>
+              <pre><code>export default {
+  async fetch(request, env) {
+    const apiKey = await env.PARTNER_API_KEY.get();
+    const response = await fetch("https://partner.example.com/data", {
+      headers: { authorization: `Bearer ${apiKey}` },
+    });
+
+    return new Response(response.body, response);
+  },
+};</code></pre>
+              <p class="code-note">Cloudflare’s account-level store is distinct from ordinary Worker secrets even though both ultimately yield text.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="binding-card" data-track="defer" data-search="r2 object blob storage bucket get put list multipart s3 stub">
+          <header class="card-head">
+            <span class="card-number">10</span>
+            <div>
+              <div class="card-title-row">
+                <h3>R2</h3>
+                <span class="track-badge">Defer</span>
+              </div>
+              <p class="card-summary">celld recognizes R2 metadata and injects a deliberate throwing stub. A real implementation is tempting because celld already talks to S3, but application storage must never inherit fleet-bucket authority.</p>
+            </div>
+            <div class="card-meta">
+              <span class="state partial">Throwing stub</span>
+              <span class="config-key">r2_buckets</span>
+            </div>
+          </header>
+          <div class="card-body">
+            <div class="analysis-panel">
+              <dl class="facts">
+                <div><dt>Cloudflare contract</dt><dd>Object get/head/put/delete/list, conditional operations, HTTP/custom metadata, checksums, ranges, and multipart uploads.</dd></div>
+                <div><dt>Effort</dt><dd>Medium over a separate S3-compatible provider; large for full R2 semantics and secure provisioning.</dd></div>
+                <div><dt>Scope conflict</dt><dd>celld runs on object storage but does not currently provide object storage as an application product.</dd></div>
+              </dl>
+              <div class="celld-path"><strong>celld path if scope changes</strong><p>Create a separate least-privilege bucket registry and per-binding client. Never reuse the bucket client or credentials that coordinate the celld fleet.</p></div>
+              <a class="source-link" href="https://developers.cloudflare.com/r2/api/workers/workers-api-reference/">Cloudflare R2 Worker API →</a>
+            </div>
+            <div class="code-panel">
+              <div class="code-bar"><span>Cloudflare Worker · JavaScript</span><button class="copy-button" type="button">Copy</button></div>
+              <pre><code>export default {
+  async fetch(request, env) {
+    const key = new URL(request.url).pathname.slice(1);
+
+    if (request.method === "PUT") {
+      await env.MY_BUCKET.put(key, request.body);
+      return new Response("Stored", { status: 201 });
+    }
+
+    const object = await env.MY_BUCKET.get(key);
+    return object
+      ? new Response(object.body)
+      : new Response("Not found", { status: 404 });
+  },
+};</code></pre>
+              <p class="code-note">Today celld creates this general method shape, but every R2 operation throws explicitly.</p>
+            </div>
+          </div>
+        </article>
+
+        <article class="binding-card" data-track="defer" data-search="kv key value eventual consistency cache namespace get put list delete">
+          <header class="card-head">
+            <span class="card-number">11</span>
+            <div>
+              <div class="card-title-row">
+                <h3>Workers KV</h3>
+                <span class="track-badge">Defer</span>
+              </div>
+              <p class="card-summary">A globally distributed, read-optimized, eventually consistent cache. Its consistency and replication model are intentionally different from celld’s single-writer cells.</p>
+            </div>
+            <div class="card-meta">
+              <span class="state missing">Not planned</span>
+              <span class="config-key">kv_namespaces</span>
+            </div>
+          </header>
+          <div class="card-body">
+            <div class="analysis-panel">
+              <dl class="facts">
+                <div><dt>Cloudflare contract</dt><dd>String/binary/JSON reads, writes with expiration and metadata, delete, list, and eventually consistent global propagation.</dd></div>
+                <div><dt>Effort</dt><dd>Large if celld owns the backend; medium only when delegating to an existing distributed KV service.</dd></div>
+                <div><dt>Scope conflict</dt><dd>Implementing KV with one strongly consistent cell would give different hot-key, latency, availability, and propagation behavior.</dd></div>
+              </dl>
+              <div class="celld-path"><strong>celld path if scope changes</strong><p>Bind to an explicit Redis-compatible or distributed KV provider and document the exact consistency profile. Do not label Durable Object storage as KV.</p></div>
+              <a class="source-link" href="https://developers.cloudflare.com/kv/api/">Cloudflare Workers KV binding API →</a>
+            </div>
+            <div class="code-panel">
+              <div class="code-bar"><span>Cloudflare Worker · JavaScript</span><button class="copy-button" type="button">Copy</button></div>
+              <pre><code>export default {
+  async fetch(request, env) {
+    const key = new URL(request.url).pathname.slice(1);
+    let profile = await env.PROFILES.get(key, "json");
+
+    if (!profile) {
+      profile = { visits: 0 };
+      await env.PROFILES.put(key, JSON.stringify(profile), {
+        expirationTtl: 3600,
+      });
+    }
+    return Response.json(profile);
+  },
+};</code></pre>
+              <p class="code-note">Cloudflare KV reads may lag recent writes in other locations by design.</p>
+            </div>
+          </div>
+        </article>
+
+      </div>
+
+      <aside class="omission">
+        <span class="state experimental">Omitted</span>
+        <div>
+          <strong>mTLS certificate bindings are intentionally outside this page.</strong>
+          <p>Cloudflare exposes an mTLS binding as a Fetcher, but the consequential work is certificate upload, private-key custody, rotation, and per-binding TLS identity. That makes it a poor fit for this JavaScript-first comparison.</p>
+        </div>
+      </aside>
+    </section>
+
+    <section id="sources">
+      <p class="section-kicker">Evidence and maintenance</p>
+      <h2>Keep the runtime and the catalog honest.</h2>
+      <p class="section-intro">Cloudflare’s product APIs change independently of celld. Recheck the catalog, method signatures, Wrangler schema, and lifecycle semantics before turning any card into an implementation plan.</p>
+      <ul class="sources">
+        <li><strong><a href="https://developers.cloudflare.com/workers/runtime-apis/bindings/">Cloudflare binding catalog</a></strong><span>The authoritative list of bindings available today.</span></li>
+        <li><strong><a href="cloudflare-compat.md">celld Cloudflare compatibility</a></strong><span>The implemented runtime surface and explicit scope rule.</span></li>
+        <li><strong><a href="../crates/celld/deploy.rs#L29">celld deploy allowlist</a></strong><span>The Wrangler keys that local deployment currently understands.</span></li>
+        <li><strong><a href="../crates/celld/fleet.rs#L414">Manifest binding loader</a></strong><span>Durable Object, R2, queue, service, and variable extraction.</span></li>
+        <li><strong><a href="../crates/celld/js.rs#L7346">Runtime env construction</a></strong><span>The injection seam every new binding ultimately reaches.</span></li>
+        <li><strong><a href="../crates/celld/protocol.rs#L14">Deployment manifest</a></strong><span>The durable contract between deployment tooling and every celld node.</span></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>celld Cloudflare binding expansion map · 8 August 2026</span>
+      <span>11 candidates · current JavaScript shapes · mTLS intentionally omitted</span>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      const cards = Array.from(document.querySelectorAll(".binding-card"));
+      const buttons = Array.from(document.querySelectorAll("[data-filter]"));
+      const search = document.querySelector("#binding-search");
+      const resultCount = document.querySelector("#result-count");
+      let activeTrack = "all";
+
+      const update = () => {
+        const term = search.value.trim().toLowerCase();
+        let visible = 0;
+
+        for (const card of cards) {
+          const inTrack = activeTrack === "all" || card.dataset.track === activeTrack;
+          const haystack = `${card.dataset.search} ${card.textContent}`.toLowerCase();
+          const matchesSearch = !term || haystack.includes(term);
+          card.hidden = !(inTrack && matchesSearch);
+          if (!card.hidden) visible += 1;
+        }
+
+        const noun = visible === 1 ? "candidate" : "candidates";
+        resultCount.textContent = `Showing ${visible} binding ${noun}.`;
+      };
+
+      for (const button of buttons) {
+        button.addEventListener("click", () => {
+          activeTrack = button.dataset.filter;
+          for (const peer of buttons) {
+            peer.setAttribute("aria-pressed", String(peer === button));
+          }
+          update();
+        });
+      }
+
+      search.addEventListener("input", update);
+
+      for (const button of document.querySelectorAll(".copy-button")) {
+        button.addEventListener("click", async () => {
+          const code = button.closest(".code-panel").querySelector("code").textContent;
+          const original = button.textContent;
+          try {
+            await navigator.clipboard.writeText(code);
+            button.textContent = "Copied";
+          } catch {
+            button.textContent = "Select code";
+          }
+          window.setTimeout(() => { button.textContent = original; }, 1400);
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

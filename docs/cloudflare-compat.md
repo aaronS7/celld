@@ -19,7 +19,7 @@ gaps have marks below.
 
 | service | notes |
 | --- | --- |
-| **Workers** | Module Workers: `fetch`, JS RPC, service bindings, Durable Object bindings, `vars`. |
+| **Workers** | Module Workers: `fetch`, JS RPC, service bindings, Durable Object bindings, string `vars`, and celld build version metadata. |
 | **Durable Objects** | The stateful core. SQLite storage, alarms, inbound hibernatable WebSockets, outbound `ws:`/`wss:` WebSocket clients (constructor and `fetch()` upgrade), one writer for each cell, names as addresses, RPC methods on stubs. |
 | **Static assets** | Immutable files, served from the fleet bucket: `assets.directory`, `binding`, `html_handling`, `not_found_handling`, `run_worker_first`, plus `_headers` and `_redirects`. An asset-only project deploys without a Worker. |
 | **Queues (experimental)** | JSON producer bindings and native module-Worker `queue(batch, env, ctx)` consumers over NATS JetStream, plus an opt-in embedded Durable Object backend for low-volume pilots. See [NATS queue bindings](#nats-queue-bindings). |
@@ -47,7 +47,7 @@ by category:
 | API | status |
 | --- | --- |
 | Fetch, Request, Response, Headers | **Yes.** Gaps: `Response.redirect()`, `Response.error()`, and the `cache` request option are missing. |
-| Bindings (`env`) | **Yes** for Durable Objects, service bindings, `vars`, assets, and experimental JSON queue producers. Other binding types are out of scope (see Services). |
+| Bindings (`env`) | **Yes** for Durable Objects, service bindings, string `vars`, assets, celld build version metadata, and experimental JSON queue producers. Other binding types are out of scope (see Services). |
 | Context (`ctx`) | **Yes**: `waitUntil`, `props`, `exports`. `passThroughOnException()` is accepted but has no effect. There is no CDN behind it. |
 | Handlers | `fetch`, experimental `queue`, `alarm`, `webSocketMessage`/`Close`/`Error`, RPC methods. **No** `scheduled` (cron), `tail`, or `email` handlers. |
 | RPC | **Yes**, for most of the surface. See [RPC](#rpc). |
@@ -64,6 +64,69 @@ by category:
 | HTMLRewriter | **No.** |
 | TCP sockets (`cloudflare:sockets`) | **No.** Known silent gap: `connect()` currently gives an inert stub. It does not throw. |
 | EventSource, MessageChannel, BroadcastChannel | **No.** The classes exist so that bundles load, but they do nothing. |
+
+## Version metadata binding
+
+Every Worker receives `env.CELLD_VERSION_METADATA`, including internal and
+dynamically loaded Workers. It is a frozen object compiled into the celld
+executable:
+
+```json
+{
+  "id": "0.1.0+g9b21a50e4c17",
+  "tag": "v0.1.0",
+  "timestamp": "2026-08-08T14:21:09.000Z"
+}
+```
+
+`id` contains the Cargo package version and the first 12 characters of the
+build commit, or ends in `+local` when commit provenance was not supplied.
+`tag` is `v` plus that version. `timestamp` is UTC RFC 3339 derived from the
+compiled build epoch. Runtime process environment variables cannot change
+these values; `celld --version` reports the same build ID.
+
+The optional Cloudflare configuration form adds an alias:
+
+```json
+{
+  "version_metadata": {
+    "binding": "CF_VERSION_METADATA"
+  }
+}
+```
+
+```js
+import { env as importedEnv } from "cloudflare:workers";
+
+const bootVersion = importedEnv.CELLD_VERSION_METADATA.tag;
+
+export default {
+  fetch(_request, env) {
+    return Response.json({
+      bootVersion,
+      metadata: env.CF_VERSION_METADATA,
+      sameObject: Object.is(
+        env.CF_VERSION_METADATA,
+        env.CELLD_VERSION_METADATA,
+      ),
+      sameEnv: Object.is(env, importedEnv),
+    });
+  },
+};
+```
+
+Both names reference the exact same frozen object, and the imported lowercase
+`env` is populated before the Worker module evaluates. `CELLD_VERSION_METADATA`
+is reserved from other binding families. Configuring an alias adds manifest
+feature `version-metadata-v1`, so an older node rejects the deployment instead
+of serving an undefined alias. The implicit name requires no project config.
+
+This is shape-compatible with Cloudflare, with one deliberate semantic
+difference: Cloudflare reports a Worker deployment version, while celld reports
+the binary hosting the isolate. Deploying Worker code alone therefore does not
+change these values. See the [completed implementation
+record](bindings/VERSION-METADATA-IMPLEMENTATION-PLAN.html) and [roadmap
+entry](cloudflare-bindings-roadmap.html#version-metadata).
 
 ## NATS queue bindings
 

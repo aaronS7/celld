@@ -4406,6 +4406,7 @@ NATS QUEUES (EXPERIMENTAL):
   CELLD_NATS_ALLOW_INSECURE       `on` permits non-TLS NATS in production
   CELLD_NATS_PENDING_BYTES        Per-process pending publish bytes (default: 64 MiB)
   CELLD_NATS_PUBLISH_CONCURRENCY  Concurrent persistence ACKs (default: 32)
+  CELLD_QUEUE_PUBLISH_DEADLINE_MS Whole publish/materialization deadline (default: 180000)
   CELLD_NATS_ACK_WAIT_S           Consumer ACK deadline (default: 60)
   CELLD_QUEUE_HANDLER_BUDGET_S    Native queue event budget (default: 900)
   CELLD_NATS_SHUTDOWN_GRACE_S     Queue shutdown grace period (default: 30)
@@ -4531,7 +4532,7 @@ async fn async_main() -> anyhow::Result<()> {
             } else {
                 ""
             };
-            println!("celld {}{profile}", env!("CARGO_PKG_VERSION"));
+            println!("celld {}{profile}", celld::build_metadata::current().id);
             return Ok(());
         }
         Action::Diagnose {
@@ -4722,16 +4723,21 @@ async fn async_main() -> anyhow::Result<()> {
         let peer_key = peer_auth::load_or_create(&client).await?;
         let mut deployment = fleet::load_current_worker(&client, node.clone()).await?;
         let primary_script = deployment.script_name.clone();
+        let primary_artifact_id = deployment.artifact_id.clone();
         queue_namespace = celld::queue::configured_namespace();
         queue_bindings_configured = !deployment.options.queue_bindings.is_empty();
         queue_policies.append(&mut deployment.queue_policies);
         queue_consumers.extend(
             std::mem::take(&mut deployment.queue_consumers)
                 .into_iter()
-                .map(|config| celld::queue::QueueConsumerRegistration {
-                    script: primary_script.clone(),
-                    config,
-                }),
+                .map(|config| {
+                    celld::queue::QueueConsumerRegistration::new(
+                        primary_script.clone(),
+                        primary_artifact_id.clone(),
+                        config,
+                    )
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?,
         );
         let mut asset_resolvers = HashMap::new();
         if let Some(resolver) = deployment.assets.take() {
@@ -4768,12 +4774,19 @@ async fn async_main() -> anyhow::Result<()> {
             }
             queue_bindings_configured |= !loaded.options.queue_bindings.is_empty();
             queue_policies.append(&mut loaded.queue_policies);
-            queue_consumers.extend(std::mem::take(&mut loaded.queue_consumers).into_iter().map(
-                |config| celld::queue::QueueConsumerRegistration {
-                    script: target.clone(),
-                    config,
-                },
-            ));
+            let artifact_id = loaded.artifact_id.clone();
+            queue_consumers.extend(
+                std::mem::take(&mut loaded.queue_consumers)
+                    .into_iter()
+                    .map(|config| {
+                        celld::queue::QueueConsumerRegistration::new(
+                            target.clone(),
+                            artifact_id.clone(),
+                            config,
+                        )
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?,
+            );
             queue.extend(loaded.services.iter().map(|(_, script, _)| script.clone()));
             if let Some(resolver) = loaded.assets.take() {
                 asset_resolvers.insert(target, resolver);
@@ -4855,6 +4868,16 @@ async fn async_main() -> anyhow::Result<()> {
         )
     } else if let Ok(script_path) = std::env::var("CELLD_TEST_SCRIPT_PATH") {
         let source = std::fs::read_to_string(&script_path)?;
+        let local_artifact_id = std::env::var("CELLD_TEST_QUEUE_ARTIFACT_ID")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| {
+                celld::protocol::deployment_version(
+                    &[("index.js".to_string(), source.as_bytes().to_vec())],
+                    b"{}",
+                    None,
+                )
+            });
         let do_classes = std::env::var("CELLD_TEST_DO_CLASSES")
             .unwrap_or_default()
             .split(',')
@@ -4906,12 +4929,18 @@ async fn async_main() -> anyhow::Result<()> {
                 .collect(),
         };
         queue_policies.extend(local_queue_policies);
-        queue_consumers.extend(local_queue_consumers.into_iter().map(|config| {
-            celld::queue::QueueConsumerRegistration {
-                script: "celld-local".to_string(),
-                config,
-            }
-        }));
+        queue_consumers.extend(
+            local_queue_consumers
+                .into_iter()
+                .map(|config| {
+                    celld::queue::QueueConsumerRegistration::new(
+                        "celld-local",
+                        local_artifact_id.clone(),
+                        config,
+                    )
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?,
+        );
         let options = WorkerConfigOptions {
             src: source,
             script_name: "celld-local".to_string(),
@@ -4920,6 +4949,7 @@ async fn async_main() -> anyhow::Result<()> {
             r2_bindings: Vec::new(),
             ai_binding: fleet::configured_ai_binding(None),
             queue_bindings,
+            version_metadata_binding: None,
             vars: Vec::new(),
             node: node.clone(),
             text: Vec::new(),
@@ -5064,6 +5094,17 @@ async fn async_main() -> anyhow::Result<()> {
     )
     .await?;
     let ownership_name = actor.ownership.name();
+    let queue_runtime_identity = match &actor.ownership {
+        Ownership::S3(store) => Some(celld::queue::QueueRuntimeIdentity {
+            node_id: node.clone(),
+            process_generation: actor.lease_spec.generation.clone(),
+            probe_public_key: probe_public_key.clone(),
+            lease_ttl_ms: actor.lease_spec.ttl_ms,
+            continuous_node_lease: actor.lease_spec.mode == NodeLeaseMode::Continuous,
+            lease_store: store.clone(),
+        }),
+        Ownership::Memory(_) => None,
+    };
     let explorer_replication = runtime.as_ref().and_then(RuntimeManager::replication);
     let local_cache_replication = explorer_replication.clone();
     let (websocket_tx, mut websocket_rx) = mpsc::unbounded_channel();
@@ -5112,6 +5153,9 @@ async fn async_main() -> anyhow::Result<()> {
     celld::js::set_asset_call_tx(asset_call_tx);
     let (outbound_ws_tx, mut outbound_ws_rx) = mpsc::unbounded_channel();
     celld::js::set_outbound_ws_tx(outbound_ws_tx);
+    // Queue membership is anchored in the actor-owned node lease.  Start the
+    // actor before the queue observer waits for that first lease publication.
+    tokio::spawn(actor.run(rx));
     let mut queue_manager = None;
     let mut queue_fatal_rx = None;
     if queue_bindings_configured || !queue_consumers.is_empty() {
@@ -5129,14 +5173,13 @@ async fn async_main() -> anyhow::Result<()> {
             queue_policies,
             queue_consumers,
             settings.load_deployment,
+            queue_runtime_identity,
         )
         .await?;
         app.queue_health = Some(manager.health());
         queue_fatal_rx = Some(manager.take_fatal_receiver());
         queue_manager = Some(manager);
     }
-    tokio::spawn(actor.run(rx));
-
     // The sampler is a plain ticker: it measures and posts, and decides
     // nothing. Everything downstream of the numbers -- the latch, the target,
     // which cell goes -- is in the core, so a sample sequence replays.

@@ -98,7 +98,12 @@ pub struct QueuePublishReq {
     pub id: String,
     pub queue: String,
     pub messages: Vec<Vec<u8>>,
-    pub message_ids: Option<Vec<String>>,
+    /// Final NATS message IDs, derived once at the binding boundary and kept
+    /// unchanged through materialization waits and ambiguous publish retries.
+    pub event_ids: Vec<String>,
+    /// One absolute deadline inherited by admission, persistence, retries,
+    /// and any backend-specific materialization barrier.
+    pub deadline: tokio::time::Instant,
     pub reply: tokio::sync::oneshot::Sender<Result<(), QueuePublishError>>,
     pub(crate) metrics: crate::queue::QueueRequestMetricGuard,
     /// Holds the publisher's byte budget until persistence or failure settles.
@@ -191,6 +196,7 @@ struct QueuePublisher {
     tx: tokio::sync::mpsc::Sender<QueuePublishReq>,
     pending: Arc<tokio::sync::Semaphore>,
     id_prefix: Arc<str>,
+    request_timeout: Duration,
     status: crate::queue::QueueRuntimeStatus,
 }
 
@@ -220,6 +226,7 @@ pub fn set_queue_publisher(
     tx: tokio::sync::mpsc::Sender<QueuePublishReq>,
     pending: Arc<tokio::sync::Semaphore>,
     id_prefix: Arc<str>,
+    request_timeout: Duration,
     status: crate::queue::QueueRuntimeStatus,
 ) -> bool {
     QUEUE_PUBLISHER
@@ -227,6 +234,7 @@ pub fn set_queue_publisher(
             tx,
             pending,
             id_prefix,
+            request_timeout,
             status,
         })
         .is_ok()
@@ -1094,6 +1102,7 @@ enum RunLoopOutcome<T> {
 ///
 /// Every exit path drops the region and purges unresolved host promises. A
 /// panicked/aborted op is rejected into JS rather than hanging the isolate.
+#[allow(clippy::too_many_arguments)]
 fn run_loop_then<'s, T, F>(
     tc: &mut v8::PinScope<'s, '_>,
     promise: v8::Local<v8::Promise>,
@@ -2033,6 +2042,7 @@ pub struct WorkerConfig {
     r2_bindings: Vec<String>,
     ai_binding: Option<String>,
     queue_bindings: Vec<(String, String)>,
+    version_metadata_binding: Option<String>,
     vars: Vec<(String, String)>,
     node: String,
     text: Vec<(String, String)>,
@@ -2066,6 +2076,8 @@ pub struct WorkerConfigOptions {
     pub ai_binding: Option<String>,
     /// Queue producer bindings as (`env` binding name, logical queue name).
     pub queue_bindings: Vec<(String, String)>,
+    /// Optional Cloudflare-shaped alias for celld's implicit build metadata.
+    pub version_metadata_binding: Option<String>,
     pub vars: Vec<(String, String)>,
     pub node: String,
     pub text: Vec<(String, String)>,
@@ -2082,6 +2094,7 @@ impl WorkerConfig {
             r2_bindings,
             ai_binding,
             queue_bindings,
+            version_metadata_binding,
             vars,
             node,
             text,
@@ -2095,6 +2108,7 @@ impl WorkerConfig {
             r2_bindings,
             ai_binding,
             queue_bindings,
+            version_metadata_binding,
             vars,
             node,
             text,
@@ -2372,6 +2386,11 @@ impl Worker {
             // read Cloudflare.compatibilityFlags at module scope.
             inject_compatibility_flags(scope, compat)?;
             inject_storage_compatibility(scope, compat)?;
+            // `cloudflare:workers` exports the existing `__cell.env` object.
+            // Populate it in place before evaluating user code so module-scope
+            // `import { env }` reads every binding, including version metadata.
+            inject_namespace_keys(scope, script_name, do_classes)?;
+            build_env(scope, &config)?;
 
             let module = match compile_module(scope, "worker.js", src) {
                 Some(m) => m,
@@ -2428,11 +2447,8 @@ impl Worker {
                     .ok_or_else(|| anyhow!("DO class {cn} not exported"))?;
                 register_class(scope, cn, cls)?;
             }
-            inject_namespace_keys(scope, script_name, do_classes)?;
             populate_cf_exports(scope, ns, do_classes)?;
             register_entrypoints(scope, ns)?;
-            // build env from bindings and stash it in the harness
-            build_env(scope, &config)?;
             // tell the harness which cells are local (route the rest cross-node)
             inject_routing(scope, owned.as_ref(), node)?;
 
@@ -3556,6 +3572,7 @@ fn op_loader_load(
             r2_bindings: Vec::new(),
             ai_binding: None,
             queue_bindings: Vec::new(),
+            version_metadata_binding: None,
             vars: Vec::new(),
             node: String::new(),
             text: Vec::new(),
@@ -4110,7 +4127,6 @@ fn op_queue_dispatch(
 pub(crate) const MAX_QUEUE_MESSAGE_BYTES: usize = 128 * 1024;
 const MAX_QUEUE_SEND_BATCH: usize = 100;
 const QUEUE_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(5);
-const QUEUE_RESULT_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// `__queue_send(queue, bodiesJson)` -> Promise<null>. The JS binding sends a
 /// JSON array of message bodies. Keeping the wire contract JSON-only is an
@@ -4177,6 +4193,7 @@ fn op_queue_send(
                     .to_string()
                 })?;
                 let status = publisher.status.clone();
+                let deadline = started + publisher.request_timeout;
                 let mut submitted = false;
                 let result = async {
                     let message_ids = message_ids.map_err(|error| {
@@ -4208,10 +4225,21 @@ fn op_queue_send(
                         })?;
                     let sequence = QUEUE_PUBLISH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
                     let id = format!("{}-{sequence}", publisher.id_prefix);
+                    let event_ids = (0..messages.len())
+                        .map(|index| {
+                            crate::queue::queue_event_id(
+                                &id,
+                                index,
+                                message_ids.as_ref().map(|ids| ids[index].as_str()),
+                            )
+                        })
+                        .collect();
                     let metrics = status.begin_publish_request(id.clone(), pending_bytes as usize);
                     let (tx, rx) = tokio::sync::oneshot::channel();
-                    let enqueue = tokio::time::timeout(
-                        QUEUE_ENQUEUE_TIMEOUT,
+                    let enqueue_deadline =
+                        deadline.min(tokio::time::Instant::now() + QUEUE_ENQUEUE_TIMEOUT);
+                    let enqueue = tokio::time::timeout_at(
+                        enqueue_deadline,
                         publisher.tx.clone().reserve_owned(),
                     )
                     .await
@@ -4235,20 +4263,29 @@ fn op_queue_send(
                         id,
                         queue: queue.clone(),
                         messages,
-                        message_ids,
+                        event_ids,
+                        deadline,
                         reply: tx,
                         pending_bytes: permit,
                         metrics,
                     });
                     submitted = true;
-                    match tokio::time::timeout(QUEUE_RESULT_TIMEOUT, rx).await {
+                    match tokio::time::timeout_at(deadline, rx).await {
                         Err(_) => Err(QueuePublishError::new(
                             "QUEUE_TIMEOUT",
-                            "queue publish result deadline expired; delivery outcome is ambiguous",
+                            "queue publish deadline expired; persistence outcome may be ambiguous",
                             true,
                         )
                         .to_string()),
-                        Ok(Ok(Ok(()))) => Ok("null".to_string()),
+                        Ok(Ok(Ok(()))) if tokio::time::Instant::now() < deadline => {
+                            Ok("null".to_string())
+                        }
+                        Ok(Ok(Ok(()))) => Err(QueuePublishError::new(
+                            "QUEUE_TIMEOUT",
+                            "queue publish completed after its request deadline",
+                            true,
+                        )
+                        .to_string()),
                         Ok(Ok(Err(error))) => Err(error.to_string()),
                         Ok(Err(error)) => Err(QueuePublishError::new(
                             "QUEUE_UNAVAILABLE",
@@ -7407,6 +7444,25 @@ fn build_env(scope: &mut v8::PinScope, config: &WorkerConfig) -> Result<()> {
         if let Some(env) = config.loader_env.as_deref() {
             lines.push_str(&format!("Object.assign(e, {});\n", env));
         }
+        // This object describes the celld executable, not the Worker artifact.
+        // Install it after caller-provided Loader env so the reserved implicit
+        // name and configured alias cannot be shadowed.
+        let metadata = crate::build_metadata::current();
+        let metadata = serde_json::to_string(&serde_json::json!({
+            "id": metadata.id,
+            "tag": metadata.tag,
+            "timestamp": metadata.timestamp,
+        }))?;
+        let implicit = serde_json::to_string(crate::build_metadata::IMPLICIT_BINDING)?;
+        lines.push_str(&format!(
+            "const m = Object.freeze({metadata}); e[{implicit}] = m;\n"
+        ));
+        if let Some(alias) = config.version_metadata_binding.as_deref() {
+            if alias != crate::build_metadata::IMPLICIT_BINDING {
+                let alias = serde_json::to_string(alias)?;
+                lines.push_str(&format!("e[{alias}] = m;\n"));
+            }
+        }
         lines.push_str("})();");
         lines
     };
@@ -8355,13 +8411,187 @@ fn read_response(
     })
 }
 
-#[cfg(all(test, celld_internal_tests))]
+#[cfg(test)]
 fn init_engine_for_tests() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
         v8::V8::set_flags_from_string("--expose-gc");
         Engine::init();
     });
+}
+
+#[cfg(test)]
+mod version_metadata_runtime_tests {
+    use super::*;
+
+    fn options(src: &str, alias: Option<&str>) -> WorkerConfigOptions {
+        WorkerConfigOptions {
+            src: src.to_string(),
+            script_name: "version-metadata-test".to_string(),
+            do_classes: vec!["MetadataObject".to_string()],
+            bindings: vec![("OBJECTS".to_string(), "MetadataObject".to_string())],
+            r2_bindings: Vec::new(),
+            ai_binding: None,
+            queue_bindings: Vec::new(),
+            version_metadata_binding: alias.map(str::to_string),
+            vars: Vec::new(),
+            node: "test-node".to_string(),
+            text: Vec::new(),
+            compat: Compat::default(),
+        }
+    }
+
+    fn fetch_json(worker: &mut Worker) -> serde_json::Value {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        worker
+            .fetch_and_reply_id("https://example.test/", "GET", &[], &[], None, tx)
+            .unwrap();
+        let response = rx.blocking_recv().unwrap().unwrap();
+        assert_eq!(response.status, 200);
+        serde_json::from_slice(&response.body).unwrap()
+    }
+
+    #[test]
+    fn version_metadata_is_frozen_identical_and_available_at_module_scope() {
+        init_engine_for_tests();
+        let src = r#"
+import { DurableObject, env as importedEnv } from "cloudflare:workers";
+
+export class MetadataObject extends DurableObject {
+  metadataState() {
+    return {
+      sameObject: Object.is(this.env.CELLD_VERSION_METADATA, implicit),
+      frozen: Object.isFrozen(this.env.CELLD_VERSION_METADATA),
+      id: this.env.CELLD_VERSION_METADATA.id,
+    };
+  }
+}
+
+const implicit = importedEnv.CELLD_VERSION_METADATA;
+const alias = importedEnv.CF_VERSION_METADATA;
+const moduleState = {
+  implicitPresent: implicit !== undefined,
+  aliasPresent: alias !== undefined,
+  aliasesIdentical: Object.is(implicit, alias),
+  frozen: Object.isFrozen(implicit),
+  keys: Object.keys(implicit).sort(),
+  stringFields: [implicit.id, implicit.tag, implicit.timestamp]
+    .every((value) => typeof value === "string"),
+  timestampFormat: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/.test(
+    implicit.timestamp,
+  ),
+  durableObjectReady: typeof importedEnv.OBJECTS.idFromName === "function",
+};
+
+export default {
+  fetch(_request, handlerEnv) {
+    const originalId = implicit.id;
+    let mutationThrew = false;
+    try {
+      implicit.id = "tampered";
+    } catch (_error) {
+      mutationThrew = true;
+    }
+    return Response.json({
+      ...moduleState,
+      handlerAndImportedEnvIdentical: Object.is(handlerEnv, importedEnv),
+      handlerAndModuleMetadataIdentical: Object.is(
+        handlerEnv.CELLD_VERSION_METADATA,
+        implicit,
+      ),
+      handlerAliasIdentical: Object.is(handlerEnv.CF_VERSION_METADATA, implicit),
+      mutationThrew,
+      mutationDidNotChangeValue: implicit.id === originalId,
+      metadata: implicit,
+    });
+  },
+};
+"#;
+        let mut worker = Worker::load(options(src, Some("CF_VERSION_METADATA")), &[]).unwrap();
+        let body = fetch_json(&mut worker);
+        let metadata = crate::build_metadata::current();
+
+        for key in [
+            "implicitPresent",
+            "aliasPresent",
+            "aliasesIdentical",
+            "frozen",
+            "stringFields",
+            "timestampFormat",
+            "durableObjectReady",
+            "handlerAndImportedEnvIdentical",
+            "handlerAndModuleMetadataIdentical",
+            "handlerAliasIdentical",
+            "mutationThrew",
+            "mutationDidNotChangeValue",
+        ] {
+            assert_eq!(body[key], true, "runtime assertion {key} failed: {body}");
+        }
+        assert_eq!(body["keys"], serde_json::json!(["id", "tag", "timestamp"]));
+        assert_eq!(body["metadata"]["id"], metadata.id);
+        assert_eq!(body["metadata"]["tag"], metadata.tag);
+        assert_eq!(body["metadata"]["timestamp"], metadata.timestamp);
+
+        let (_cell_tx, cell_rx) = std::sync::mpsc::channel();
+        let object_body: serde_json::Value = serde_json::from_str(
+            &worker
+                .dispatch_rpc(
+                    "MetadataObject:test-instance",
+                    "metadataState",
+                    "[]",
+                    &cell_rx,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(object_body["sameObject"], true);
+        assert_eq!(object_body["frozen"], true);
+        assert_eq!(object_body["id"], metadata.id);
+    }
+
+    #[test]
+    fn loaded_worker_env_cannot_shadow_implicit_metadata() {
+        init_engine_for_tests();
+        let src = r#"
+import { env as importedEnv } from "cloudflare:workers";
+
+const moduleId = importedEnv.CELLD_VERSION_METADATA.id;
+const moduleUserValue = importedEnv.USER_CONFIG.enabled;
+
+export default {
+  fetch(_request, handlerEnv) {
+    return Response.json({
+      moduleId,
+      handlerId: handlerEnv.CELLD_VERSION_METADATA.id,
+      sameObject: Object.is(
+        importedEnv.CELLD_VERSION_METADATA,
+        handlerEnv.CELLD_VERSION_METADATA,
+      ),
+      frozen: Object.isFrozen(importedEnv.CELLD_VERSION_METADATA),
+      moduleUserValue,
+      configuredAliasAbsent: importedEnv.CF_VERSION_METADATA === undefined,
+    });
+  },
+};
+"#;
+        let config = WorkerConfig::new(options(src, None)).with_loader_env(Some(
+            r#"{
+              "CELLD_VERSION_METADATA": { "id": "shadow" },
+              "USER_CONFIG": { "enabled": true }
+            }"#
+            .to_string(),
+        ));
+        let mut worker = Worker::load_config(Arc::new(config), &[]).unwrap();
+        let body = fetch_json(&mut worker);
+        let expected_id = &crate::build_metadata::current().id;
+
+        assert_eq!(body["moduleId"], expected_id.as_str());
+        assert_eq!(body["handlerId"], expected_id.as_str());
+        assert_eq!(body["sameObject"], true);
+        assert_eq!(body["frozen"], true);
+        assert_eq!(body["moduleUserValue"], true);
+        assert_eq!(body["configuredAliasAbsent"], true);
+    }
 }
 
 /// Externally injected Web-platform tests.

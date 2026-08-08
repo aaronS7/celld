@@ -39,6 +39,7 @@ const SUPPORTED_KEYS: &[&str] = &[
     "queues",
     "celld",
     "vars",
+    "version_metadata",
 ];
 
 const MAX_ASSET_FILES: usize = 20_000;
@@ -64,7 +65,8 @@ directory, where celld looks for wrangler.jsonc or wrangler.json.\n\n\
 OPTIONS:\n  --config PATH          Same as passing PROJECT positionally\n  --bucket s3://NAME     Fleet bucket; defaults to CELLD_BUCKET\n  --endpoint URL         S3-compatible endpoint; defaults to S3_ENDPOINT\n  --region REGION        Storage region; defaults to AWS_REGION\n  --dry-run              Bundle and print the version without writing\n  -h, --help             Show this help\n\n\
 Credentials come from the standard AWS credential chain.\n\n\
 Worker projects require `esbuild` on PATH; asset-only projects do not. Static\n\
-assets, service bindings, NATS queue bindings, and string vars are supported.\n\
+    assets, service bindings, NATS queue bindings, string vars, and celld build\n\
+    version metadata are supported.\n\
 Routes are not; use\n\
 Wrangler for route configuration.\n\
 Nodes load a deployment at startup, so an existing node keeps serving the old\n\
@@ -124,6 +126,7 @@ struct Project {
     do_classes: Vec<String>,
     sqlite_classes: Vec<String>,
     has_queues: bool,
+    has_version_metadata: bool,
 }
 
 struct ProjectAssets {
@@ -159,7 +162,7 @@ impl Built {
     /// cannot stand behind: no URL, because celld routes nothing, and no
     /// startup time, because deploying does not start an isolate.
     pub fn report(&self) {
-        println!(" celld {}", env!("CARGO_PKG_VERSION"));
+        println!(" celld {}", crate::build_metadata::current().id);
         println!("{}", "─".repeat(47));
         println!(
             "Total Upload: {} / gzip: {}",
@@ -244,6 +247,10 @@ impl Built {
                         format!("env.{name} (Text)"),
                         "Environment Variable".to_string(),
                     )),
+                    Some("version_metadata") => Some((
+                        format!("env.{name} (Version Metadata)"),
+                        "celld Build Metadata".to_string(),
+                    )),
                     _ => None,
                 }
             })
@@ -304,13 +311,11 @@ pub fn build(options: &Options) -> anyhow::Result<Built> {
         file_count: assets.file_count,
         total_bytes: assets.total_bytes,
     });
-    let mut required_features = Vec::new();
-    if built_assets.is_some() {
-        required_features.push("assets-v1".to_string());
-    }
-    if project.has_queues {
-        required_features.push(crate::queue::REQUIRED_FEATURE.to_string());
-    }
+    let required_features = deployment_required_features(
+        built_assets.is_some(),
+        project.has_queues,
+        project.has_version_metadata,
+    );
     let manifest = Manifest {
         schema_version: if asset_reference.is_some() { 2 } else { 1 },
         version: version.clone(),
@@ -597,12 +602,21 @@ fn read_project(path: &Path, root: &Path) -> anyhow::Result<Project> {
         }));
         var_count += 1;
     }
+    let version_metadata_binding = read_version_metadata(object)?;
+    if let Some(binding) = version_metadata_binding {
+        bindings.push(json!({
+            "type": "version_metadata",
+            "name": binding,
+        }));
+    }
+    let has_version_metadata = version_metadata_binding.is_some();
     if main.is_none()
         && (!do_classes.is_empty()
             || !sqlite_classes.is_empty()
             || service_count > 0
             || has_queues
-            || var_count > 0)
+            || var_count > 0
+            || has_version_metadata)
     {
         bail!("an asset-only project cannot declare Worker bindings");
     }
@@ -620,6 +634,13 @@ fn read_project(path: &Path, root: &Path) -> anyhow::Result<Project> {
         let Some(name) = binding.get("name").and_then(Value::as_str) else {
             continue;
         };
+        let kind = binding.get("type").and_then(Value::as_str);
+        if name == crate::build_metadata::IMPLICIT_BINDING && kind != Some("version_metadata") {
+            bail!(
+                "Worker binding name {:?} is reserved for celld build metadata",
+                crate::build_metadata::IMPLICIT_BINDING
+            );
+        }
         if !binding_names.insert(name.to_string()) {
             bail!("Worker binding name {name:?} is declared more than once");
         }
@@ -662,7 +683,26 @@ fn read_project(path: &Path, root: &Path) -> anyhow::Result<Project> {
         do_classes,
         sqlite_classes,
         has_queues,
+        has_version_metadata,
     })
+}
+
+fn deployment_required_features(
+    has_assets: bool,
+    has_queues: bool,
+    has_version_metadata: bool,
+) -> Vec<String> {
+    let mut required = Vec::new();
+    if has_assets {
+        required.push("assets-v1".to_string());
+    }
+    if has_queues {
+        required.push(crate::queue::REQUIRED_FEATURE.to_string());
+    }
+    if has_version_metadata {
+        required.push(crate::build_metadata::REQUIRED_FEATURE.to_string());
+    }
+    required
 }
 
 fn read_queues(
@@ -828,7 +868,7 @@ fn read_queue_policies(
                 .filter(|key| {
                     !matches!(
                         key.as_str(),
-                        "max_bytes" | "max_messages" | "max_age_seconds"
+                        "max_bytes" | "max_messages" | "max_age_seconds" | "lifecycle"
                     )
                 })
                 .cloned()
@@ -868,9 +908,124 @@ fn read_queue_policies(
                     )
                 })
                 .transpose()?;
+            policy.lifecycle = read_queue_lifecycle_policy(object, queue)?;
             Ok(policy)
         })
         .collect()
+}
+
+fn read_queue_lifecycle_policy(
+    queue: &Map<String, Value>,
+    queue_name: &str,
+) -> anyhow::Result<crate::queue::QueueLifecyclePolicy> {
+    let Some(value) = queue.get("lifecycle") else {
+        return Ok(crate::queue::QueueLifecyclePolicy::default());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| anyhow!("config `celld.queues.{queue_name}.lifecycle` must be an object"))?;
+    let unsupported = object
+        .keys()
+        .filter(|key| {
+            !matches!(
+                key.as_str(),
+                "dormancy_enabled"
+                    | "idle_after_seconds"
+                    | "observation_window_seconds"
+                    | "stable_observations"
+                    | "archive_enabled"
+                    | "archive_after_seconds"
+            )
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if !unsupported.is_empty() {
+        bail!(
+            "unsupported config keys in `celld.queues.{queue_name}.lifecycle`: {}",
+            unsupported.join(", ")
+        );
+    }
+    let defaults = crate::queue::QueueLifecyclePolicy::default();
+    let dormancy_enabled = match object.get("dormancy_enabled") {
+        Some(Value::Bool(value)) => *value,
+        Some(_) => {
+            bail!("config `celld.queues.{queue_name}.lifecycle.dormancy_enabled` must be a boolean")
+        }
+        None => defaults.dormancy_enabled,
+    };
+    let idle_after_seconds = queue_lifecycle_integer(
+        object,
+        queue_name,
+        "idle_after_seconds",
+        defaults.idle_after_seconds,
+        crate::queue::lifecycle::MIN_IDLE_AFTER_SECONDS,
+        crate::queue::lifecycle::MAX_IDLE_AFTER_SECONDS,
+    )?;
+    let observation_window_seconds = queue_lifecycle_integer(
+        object,
+        queue_name,
+        "observation_window_seconds",
+        defaults.observation_window_seconds,
+        1,
+        24 * 60 * 60,
+    )?;
+    let stable_observations = queue_lifecycle_integer(
+        object,
+        queue_name,
+        "stable_observations",
+        u64::from(defaults.stable_observations),
+        2,
+        100,
+    )?
+    .try_into()
+    .expect("stable observation parser limits values to u16");
+    let archive_enabled = match object.get("archive_enabled") {
+        Some(Value::Bool(value)) => *value,
+        Some(_) => {
+            bail!("config `celld.queues.{queue_name}.lifecycle.archive_enabled` must be a boolean")
+        }
+        None => defaults.archive_enabled,
+    };
+    let archive_after_seconds = queue_lifecycle_integer(
+        object,
+        queue_name,
+        "archive_after_seconds",
+        defaults.archive_after_seconds,
+        idle_after_seconds,
+        crate::queue::lifecycle::MAX_ARCHIVE_AFTER_SECONDS,
+    )?;
+    let policy = crate::queue::QueueLifecyclePolicy {
+        dormancy_enabled,
+        idle_after_seconds,
+        observation_window_seconds,
+        stable_observations,
+        archive_enabled,
+        archive_after_seconds,
+    };
+    policy
+        .validate()
+        .with_context(|| format!("config `celld.queues.{queue_name}.lifecycle` is invalid"))?;
+    Ok(policy)
+}
+
+fn queue_lifecycle_integer(
+    value: &Map<String, Value>,
+    queue: &str,
+    key: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> anyhow::Result<u64> {
+    let value = match value.get(key) {
+        Some(value) => value.as_u64().ok_or_else(|| {
+            anyhow!("config `celld.queues.{queue}.lifecycle.{key}` must be an integer")
+        })?,
+        None => default,
+    };
+    if !(min..=max).contains(&value) {
+        bail!("config `celld.queues.{queue}.lifecycle.{key}` must be between {min} and {max}");
+    }
+    Ok(value)
 }
 
 fn queue_policy_integer(
@@ -1187,7 +1342,35 @@ fn optional_asset_mode(
     Ok(value.to_string())
 }
 
-fn valid_binding(binding: &str) -> bool {
+fn read_version_metadata(project: &Map<String, Value>) -> anyhow::Result<Option<&str>> {
+    let Some(value) = project.get("version_metadata") else {
+        return Ok(None);
+    };
+    let metadata = value
+        .as_object()
+        .ok_or_else(|| anyhow!("config `version_metadata` must be an object"))?;
+    let unsupported = metadata
+        .keys()
+        .filter(|key| key.as_str() != "binding")
+        .cloned()
+        .collect::<Vec<_>>();
+    if !unsupported.is_empty() {
+        bail!(
+            "unsupported version_metadata keys: {}",
+            unsupported.join(", ")
+        );
+    }
+    let binding = metadata
+        .get("binding")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("config `version_metadata.binding` must be a string"))?;
+    if !valid_binding(binding) {
+        bail!("invalid version metadata binding name: {binding:?}");
+    }
+    Ok(Some(binding))
+}
+
+pub(crate) fn valid_binding(binding: &str) -> bool {
     binding.len() <= 128
         && binding
             .chars()
@@ -1493,6 +1676,46 @@ fn strip_jsonc(source: &str) -> String {
 mod tests {
     use super::*;
 
+    struct TestProject {
+        root: PathBuf,
+    }
+
+    impl TestProject {
+        fn new(config: &Value) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "celld-version-metadata-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(root.join("public")).unwrap();
+            std::fs::write(
+                root.join("index.js"),
+                "export default { fetch() { return new Response('ok'); } };",
+            )
+            .unwrap();
+            std::fs::write(root.join("public/index.html"), "ok").unwrap();
+            std::fs::write(
+                root.join("wrangler.json"),
+                serde_json::to_vec_pretty(config).unwrap(),
+            )
+            .unwrap();
+            Self { root }
+        }
+
+        fn read(&self) -> anyhow::Result<Project> {
+            read_project(&self.root.join("wrangler.json"), &self.root)
+        }
+    }
+
+    impl Drop for TestProject {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
     #[test]
     fn queue_config_is_normalized_into_bindings_and_consumers() {
         let project = json!({
@@ -1546,7 +1769,15 @@ mod tests {
                     "jobs": {
                         "max_bytes": 2 * 1024 * 1024,
                         "max_messages": 500,
-                        "max_age_seconds": 3600
+                        "max_age_seconds": 3600,
+                        "lifecycle": {
+                            "dormancy_enabled": true,
+                            "idle_after_seconds": 600,
+                            "observation_window_seconds": 30,
+                            "stable_observations": 4,
+                            "archive_enabled": true,
+                            "archive_after_seconds": 86400
+                        }
                     }
                 }
             }
@@ -1559,6 +1790,14 @@ mod tests {
                 max_bytes: 2 * 1024 * 1024,
                 max_messages: 500,
                 max_age_seconds: Some(3600),
+                lifecycle: crate::queue::QueueLifecyclePolicy {
+                    dormancy_enabled: true,
+                    idle_after_seconds: 600,
+                    observation_window_seconds: 30,
+                    stable_observations: 4,
+                    archive_enabled: true,
+                    archive_after_seconds: 86_400,
+                },
             }]
         );
     }
@@ -1596,5 +1835,139 @@ mod tests {
         });
         let error = read_queues(project.as_object().unwrap(), &mut Vec::new()).unwrap_err();
         assert!(error.to_string().contains("between 1 and 100"));
+    }
+
+    #[test]
+    fn version_metadata_alias_is_normalized() {
+        let fixture = TestProject::new(&json!({
+            "name": "metadata-test",
+            "main": "index.js",
+            "version_metadata": { "binding": "CF_VERSION_METADATA" }
+        }));
+        let project = fixture.read().unwrap();
+
+        assert!(project.has_version_metadata);
+        assert_eq!(
+            project.metadata["bindings"],
+            json!([{
+                "type": "version_metadata",
+                "name": "CF_VERSION_METADATA"
+            }])
+        );
+    }
+
+    #[test]
+    fn implicit_version_metadata_name_is_an_idempotent_alias() {
+        let fixture = TestProject::new(&json!({
+            "name": "metadata-test",
+            "main": "index.js",
+            "version_metadata": {
+                "binding": crate::build_metadata::IMPLICIT_BINDING
+            }
+        }));
+        let project = fixture.read().unwrap();
+
+        assert_eq!(
+            project.metadata["bindings"],
+            json!([{
+                "type": "version_metadata",
+                "name": crate::build_metadata::IMPLICIT_BINDING
+            }])
+        );
+    }
+
+    #[test]
+    fn invalid_version_metadata_config_is_rejected() {
+        let cases = [
+            (json!(true), "must be an object"),
+            (json!({}), "binding` must be a string"),
+            (json!({ "binding": 7 }), "binding` must be a string"),
+            (
+                json!({ "binding": "CF_VERSION_METADATA", "extra": true }),
+                "unsupported version_metadata keys",
+            ),
+            (json!({ "binding": "" }), "invalid version metadata binding"),
+            (
+                json!({ "binding": "not-a-binding" }),
+                "invalid version metadata binding",
+            ),
+        ];
+
+        for (metadata, expected) in cases {
+            let project = json!({ "version_metadata": metadata });
+            let error = read_version_metadata(project.as_object().unwrap()).unwrap_err();
+            assert!(
+                error.to_string().contains(expected),
+                "unexpected error for {project}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn version_metadata_alias_cannot_collide_with_other_bindings() {
+        let cases = [
+            json!({
+                "name": "metadata-test",
+                "main": "index.js",
+                "vars": { "CF_VERSION_METADATA": "shadow" },
+                "version_metadata": { "binding": "CF_VERSION_METADATA" }
+            }),
+            json!({
+                "name": "metadata-test",
+                "main": "index.js",
+                "services": [{
+                    "binding": "CF_VERSION_METADATA",
+                    "service": "upstream"
+                }],
+                "version_metadata": { "binding": "CF_VERSION_METADATA" }
+            }),
+        ];
+
+        for config in cases {
+            let fixture = TestProject::new(&config);
+            let error = fixture.read().err().expect("collision must fail");
+            assert!(
+                error.to_string().contains("is declared more than once"),
+                "unexpected error: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn implicit_version_metadata_name_is_reserved() {
+        let fixture = TestProject::new(&json!({
+            "name": "metadata-test",
+            "main": "index.js",
+            "vars": { crate::build_metadata::IMPLICIT_BINDING: "shadow" }
+        }));
+        let error = fixture.read().err().expect("reserved name must fail");
+        assert!(error
+            .to_string()
+            .contains("is reserved for celld build metadata"));
+    }
+
+    #[test]
+    fn asset_only_project_cannot_request_version_metadata() {
+        let fixture = TestProject::new(&json!({
+            "name": "metadata-test",
+            "assets": { "directory": "public" },
+            "version_metadata": { "binding": "CF_VERSION_METADATA" }
+        }));
+        let error = fixture
+            .read()
+            .err()
+            .expect("asset-only metadata binding must fail");
+        assert!(error
+            .to_string()
+            .contains("asset-only project cannot declare Worker bindings"));
+    }
+
+    #[test]
+    fn version_metadata_alias_requires_feature_marker() {
+        assert_eq!(
+            deployment_required_features(false, false, true),
+            vec![crate::build_metadata::REQUIRED_FEATURE.to_string()]
+        );
+        assert!(deployment_required_features(false, false, false).is_empty());
     }
 }
