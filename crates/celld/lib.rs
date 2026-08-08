@@ -27,6 +27,7 @@ pub mod ownership_store;
 pub mod peer_auth;
 pub mod peer_probe;
 pub mod protocol;
+pub mod queue;
 pub mod replication;
 pub mod runtime;
 pub mod startup;
@@ -71,6 +72,10 @@ pub enum WorkerJob {
         headers: Vec<(String, String)>,
         request_id: Option<js::RequestId>,
         reply: tokio::sync::oneshot::Sender<anyhow::Result<js::HttpResponse>>,
+    },
+    Queue {
+        input: js::QueueEventInput,
+        reply: tokio::sync::oneshot::Sender<anyhow::Result<js::QueueEventResult>>,
     },
     Rpc {
         entrypoint: String,

@@ -36,6 +36,8 @@ const SUPPORTED_KEYS: &[&str] = &[
     "migrations",
     "assets",
     "services",
+    "queues",
+    "celld",
     "vars",
 ];
 
@@ -62,7 +64,8 @@ directory, where celld looks for wrangler.jsonc or wrangler.json.\n\n\
 OPTIONS:\n  --config PATH          Same as passing PROJECT positionally\n  --bucket s3://NAME     Fleet bucket; defaults to CELLD_BUCKET\n  --endpoint URL         S3-compatible endpoint; defaults to S3_ENDPOINT\n  --region REGION        Storage region; defaults to AWS_REGION\n  --dry-run              Bundle and print the version without writing\n  -h, --help             Show this help\n\n\
 Credentials come from the standard AWS credential chain.\n\n\
 Worker projects require `esbuild` on PATH; asset-only projects do not. Static\n\
-assets, service bindings, and string vars are supported. Routes are not; use\n\
+assets, service bindings, NATS queue bindings, and string vars are supported.\n\
+Routes are not; use\n\
 Wrangler for route configuration.\n\
 Nodes load a deployment at startup, so an existing node keeps serving the old\n\
 version until it restarts."
@@ -120,6 +123,7 @@ struct Project {
     metadata: Value,
     do_classes: Vec<String>,
     sqlite_classes: Vec<String>,
+    has_queues: bool,
 }
 
 struct ProjectAssets {
@@ -232,6 +236,10 @@ impl Built {
                             );
                         Some((format!("env.{name} (Service)"), target))
                     }
+                    Some("queue") => {
+                        let queue = binding.get("queue_name").and_then(Value::as_str)?;
+                        Some((format!("env.{name} (Queue)"), queue.to_string()))
+                    }
                     Some("plain_text") => Some((
                         format!("env.{name} (Text)"),
                         "Environment Variable".to_string(),
@@ -296,6 +304,13 @@ pub fn build(options: &Options) -> anyhow::Result<Built> {
         file_count: assets.file_count,
         total_bytes: assets.total_bytes,
     });
+    let mut required_features = Vec::new();
+    if built_assets.is_some() {
+        required_features.push("assets-v1".to_string());
+    }
+    if project.has_queues {
+        required_features.push(crate::queue::REQUIRED_FEATURE.to_string());
+    }
     let manifest = Manifest {
         schema_version: if asset_reference.is_some() { 2 } else { 1 },
         version: version.clone(),
@@ -312,11 +327,7 @@ pub fn build(options: &Options) -> anyhow::Result<Built> {
             })
             .collect(),
         assets: asset_reference,
-        required_features: if built_assets.is_some() {
-            vec!["assets-v1".to_string()]
-        } else {
-            Vec::new()
-        },
+        required_features,
         raw_metadata: project.metadata,
     };
     Ok(Built {
@@ -563,6 +574,9 @@ fn read_project(path: &Path, root: &Path) -> anyhow::Result<Project> {
         bindings.push(encoded);
         service_count += 1;
     }
+    let (_queue_producer_count, queue_consumers, queue_policies) =
+        read_queues(object, &mut bindings)?;
+    let has_queues = !queue_policies.is_empty();
     let vars = match object.get("vars") {
         None => None,
         Some(Value::Object(vars)) => Some(vars),
@@ -587,6 +601,7 @@ fn read_project(path: &Path, root: &Path) -> anyhow::Result<Project> {
         && (!do_classes.is_empty()
             || !sqlite_classes.is_empty()
             || service_count > 0
+            || has_queues
             || var_count > 0)
     {
         bail!("an asset-only project cannot declare Worker bindings");
@@ -600,6 +615,15 @@ fn read_project(path: &Path, root: &Path) -> anyhow::Result<Project> {
             "name": binding,
         }));
     }
+    let mut binding_names = BTreeSet::new();
+    for binding in &bindings {
+        let Some(name) = binding.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if !binding_names.insert(name.to_string()) {
+            bail!("Worker binding name {name:?} is declared more than once");
+        }
+    }
     let mut metadata = Map::new();
     if main.is_some() {
         metadata.insert("main_module".into(), json!("index.js"));
@@ -612,6 +636,15 @@ fn read_project(path: &Path, root: &Path) -> anyhow::Result<Project> {
     }
     if let Some(flags) = object.get("compatibility_flags") {
         metadata.insert("compatibility_flags".into(), flags.clone());
+    }
+    if has_queues {
+        metadata.insert(
+            "queues".into(),
+            json!({
+                "consumers": queue_consumers,
+                "policies": queue_policies,
+            }),
+        );
     }
     metadata.insert("bindings".into(), Value::Array(bindings));
     if !sqlite_classes.is_empty() {
@@ -628,7 +661,299 @@ fn read_project(path: &Path, root: &Path) -> anyhow::Result<Project> {
         metadata: Value::Object(metadata),
         do_classes,
         sqlite_classes,
+        has_queues,
     })
+}
+
+fn read_queues(
+    project: &Map<String, Value>,
+    bindings: &mut Vec<Value>,
+) -> anyhow::Result<(
+    usize,
+    Vec<crate::queue::QueueConsumerConfig>,
+    Vec<crate::queue::QueuePolicy>,
+)> {
+    let Some(value) = project.get("queues") else {
+        let policies = read_queue_policies(project, &BTreeSet::new())?;
+        return Ok((0, Vec::new(), policies));
+    };
+    let queues = value
+        .as_object()
+        .ok_or_else(|| anyhow!("config `queues` must be an object"))?;
+    let unsupported = queues
+        .keys()
+        .filter(|key| !matches!(key.as_str(), "producers" | "consumers"))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !unsupported.is_empty() {
+        bail!(
+            "`celld deploy` does not support these queues keys: {}",
+            unsupported.join(", ")
+        );
+    }
+
+    let mut queue_names = BTreeSet::new();
+    let producers = queue_entries(queues, "producers")?;
+    for (index, producer) in producers.iter().enumerate() {
+        reject_unknown_queue_keys(producer, "producers", index, &["binding", "queue"])?;
+        let binding = producer
+            .get("binding")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                anyhow!("config `queues.producers[{index}].binding` must be a string")
+            })?;
+        if !valid_binding(binding) {
+            bail!("invalid queue producer binding name: {binding:?}");
+        }
+        let queue = producer
+            .get("queue")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("config `queues.producers[{index}].queue` must be a string"))?;
+        validate_queue_name(queue, &format!("queues.producers[{index}].queue"))?;
+        queue_names.insert(queue.to_string());
+        bindings.push(json!({
+            "type": "queue",
+            "name": binding,
+            "queue_name": queue,
+        }));
+    }
+
+    let consumers = queue_entries(queues, "consumers")?;
+    let mut names = BTreeSet::new();
+    let mut normalized = Vec::with_capacity(consumers.len());
+    for (index, consumer) in consumers.iter().enumerate() {
+        reject_unknown_queue_keys(
+            consumer,
+            "consumers",
+            index,
+            &[
+                "queue",
+                "max_batch_size",
+                "max_batch_timeout",
+                "max_retries",
+            ],
+        )?;
+        let queue = consumer
+            .get("queue")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("config `queues.consumers[{index}].queue` must be a string"))?;
+        validate_queue_name(queue, &format!("queues.consumers[{index}].queue"))?;
+        if !names.insert(queue.to_string()) {
+            bail!("queue {queue:?} is declared as a consumer more than once");
+        }
+        queue_names.insert(queue.to_string());
+        let max_batch_size = queue_integer(
+            consumer,
+            index,
+            "max_batch_size",
+            crate::queue::DEFAULT_MAX_BATCH_SIZE as u64,
+            1,
+            100,
+        )? as usize;
+        let max_batch_timeout = queue_integer(
+            consumer,
+            index,
+            "max_batch_timeout",
+            crate::queue::DEFAULT_MAX_BATCH_TIMEOUT,
+            0,
+            60,
+        )?;
+        let max_retries = queue_integer(
+            consumer,
+            index,
+            "max_retries",
+            u64::from(crate::queue::DEFAULT_MAX_RETRIES),
+            0,
+            100,
+        )? as u32;
+        normalized.push(crate::queue::QueueConsumerConfig {
+            queue: queue.to_string(),
+            max_batch_size,
+            max_batch_timeout,
+            max_retries,
+        });
+    }
+    let policies = read_queue_policies(project, &queue_names)?;
+    Ok((producers.len(), normalized, policies))
+}
+
+fn read_queue_policies(
+    project: &Map<String, Value>,
+    queue_names: &BTreeSet<String>,
+) -> anyhow::Result<Vec<crate::queue::QueuePolicy>> {
+    let overrides = match project.get("celld") {
+        None => None,
+        Some(Value::Object(celld)) => {
+            let unsupported = celld
+                .keys()
+                .filter(|key| key.as_str() != "queues")
+                .cloned()
+                .collect::<Vec<_>>();
+            if !unsupported.is_empty() {
+                bail!(
+                    "unsupported config keys in `celld`: {}",
+                    unsupported.join(", ")
+                );
+            }
+            match celld.get("queues") {
+                None => None,
+                Some(Value::Object(queues)) => Some(queues),
+                Some(_) => bail!("config `celld.queues` must be an object"),
+            }
+        }
+        Some(_) => bail!("config `celld` must be an object"),
+    };
+
+    if let Some(overrides) = overrides {
+        for queue in overrides.keys() {
+            validate_queue_name(queue, &format!("celld.queues.{queue}"))?;
+            if !queue_names.contains(queue) {
+                bail!("queue policy {queue:?} does not match a declared producer or consumer");
+            }
+        }
+    }
+
+    queue_names
+        .iter()
+        .map(|queue| {
+            let mut policy = crate::queue::QueuePolicy::defaults(queue.clone());
+            let Some(value) = overrides.and_then(|overrides| overrides.get(queue)) else {
+                return Ok(policy);
+            };
+            let object = value
+                .as_object()
+                .ok_or_else(|| anyhow!("config `celld.queues.{queue}` must be an object"))?;
+            let unsupported = object
+                .keys()
+                .filter(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "max_bytes" | "max_messages" | "max_age_seconds"
+                    )
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if !unsupported.is_empty() {
+                bail!(
+                    "unsupported config keys in `celld.queues.{queue}`: {}",
+                    unsupported.join(", ")
+                );
+            }
+            policy.max_bytes = queue_policy_integer(
+                object,
+                queue,
+                "max_bytes",
+                policy.max_bytes,
+                crate::queue::MIN_MAX_BYTES,
+                crate::queue::MAX_MAX_BYTES,
+            )?;
+            policy.max_messages = queue_policy_integer(
+                object,
+                queue,
+                "max_messages",
+                policy.max_messages,
+                1,
+                crate::queue::MAX_MAX_MESSAGES,
+            )?;
+            policy.max_age_seconds = object
+                .get("max_age_seconds")
+                .map(|_| {
+                    queue_policy_integer(
+                        object,
+                        queue,
+                        "max_age_seconds",
+                        0,
+                        crate::queue::MIN_MAX_AGE_SECONDS,
+                        crate::queue::MAX_MAX_AGE_SECONDS,
+                    )
+                })
+                .transpose()?;
+            Ok(policy)
+        })
+        .collect()
+}
+
+fn queue_policy_integer(
+    value: &Map<String, Value>,
+    queue: &str,
+    key: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> anyhow::Result<u64> {
+    let value = match value.get(key) {
+        Some(value) => value
+            .as_u64()
+            .ok_or_else(|| anyhow!("config `celld.queues.{queue}.{key}` must be an integer"))?,
+        None => default,
+    };
+    if !(min..=max).contains(&value) {
+        bail!("config `celld.queues.{queue}.{key}` must be between {min} and {max}");
+    }
+    Ok(value)
+}
+
+fn queue_entries<'a>(queues: &'a Map<String, Value>, key: &str) -> anyhow::Result<&'a [Value]> {
+    match queues.get(key) {
+        None => Ok(&[]),
+        Some(Value::Array(entries)) => Ok(entries),
+        Some(_) => bail!("config `queues.{key}` must be an array"),
+    }
+}
+
+fn reject_unknown_queue_keys(
+    value: &Value,
+    kind: &str,
+    index: usize,
+    supported: &[&str],
+) -> anyhow::Result<()> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| anyhow!("config `queues.{kind}[{index}]` must be an object"))?;
+    let unsupported = object
+        .keys()
+        .filter(|key| !supported.contains(&key.as_str()))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !unsupported.is_empty() {
+        bail!(
+            "unsupported config keys in `queues.{kind}[{index}]`: {}",
+            unsupported.join(", ")
+        );
+    }
+    Ok(())
+}
+
+fn queue_integer(
+    value: &Value,
+    index: usize,
+    key: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> anyhow::Result<u64> {
+    let value = match value.get(key) {
+        Some(value) => value.as_u64().ok_or_else(|| {
+            anyhow!("config `queues.consumers[{index}].{key}` must be an integer")
+        })?,
+        None => default,
+    };
+    if !(min..=max).contains(&value) {
+        bail!("config `queues.consumers[{index}].{key}` must be between {min} and {max}");
+    }
+    Ok(value)
+}
+
+fn validate_queue_name(queue: &str, key: &str) -> anyhow::Result<()> {
+    if queue.is_empty()
+        || queue.len() > 128
+        || !queue
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        bail!("config `{key}` must contain 1-128 ASCII letters, digits, hyphens, or underscores");
+    }
+    Ok(())
 }
 
 fn read_sqlite_classes(project: &Map<String, Value>) -> anyhow::Result<Vec<String>> {
@@ -1162,4 +1487,114 @@ fn strip_jsonc(source: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_config_is_normalized_into_bindings_and_consumers() {
+        let project = json!({
+            "queues": {
+                "producers": [{
+                    "binding": "TASKS",
+                    "queue": "invoice-analysis-v3"
+                }],
+                "consumers": [{
+                    "queue": "invoice-analysis-v3",
+                    "max_batch_size": 25
+                }]
+            }
+        });
+        let mut bindings = Vec::new();
+        let (producer_count, consumers, policies) =
+            read_queues(project.as_object().unwrap(), &mut bindings).unwrap();
+
+        assert_eq!(producer_count, 1);
+        assert_eq!(
+            bindings,
+            vec![json!({
+                "type": "queue",
+                "name": "TASKS",
+                "queue_name": "invoice-analysis-v3"
+            })]
+        );
+        assert_eq!(
+            consumers,
+            vec![crate::queue::QueueConsumerConfig {
+                queue: "invoice-analysis-v3".to_string(),
+                max_batch_size: 25,
+                max_batch_timeout: crate::queue::DEFAULT_MAX_BATCH_TIMEOUT,
+                max_retries: crate::queue::DEFAULT_MAX_RETRIES,
+            }]
+        );
+        assert_eq!(
+            policies,
+            vec![crate::queue::QueuePolicy::defaults("invoice-analysis-v3")]
+        );
+    }
+
+    #[test]
+    fn celld_queue_policy_overrides_are_normalized() {
+        let project = json!({
+            "queues": {
+                "producers": [{ "binding": "TASKS", "queue": "jobs" }]
+            },
+            "celld": {
+                "queues": {
+                    "jobs": {
+                        "max_bytes": 2 * 1024 * 1024,
+                        "max_messages": 500,
+                        "max_age_seconds": 3600
+                    }
+                }
+            }
+        });
+        let (_, _, policies) = read_queues(project.as_object().unwrap(), &mut Vec::new()).unwrap();
+        assert_eq!(
+            policies,
+            vec![crate::queue::QueuePolicy {
+                queue: "jobs".to_string(),
+                max_bytes: 2 * 1024 * 1024,
+                max_messages: 500,
+                max_age_seconds: Some(3600),
+            }]
+        );
+    }
+
+    #[test]
+    fn celld_queue_policy_rejects_undeclared_queue() {
+        let project = json!({
+            "celld": {
+                "queues": {
+                    "typo": { "max_bytes": 2 * 1024 * 1024 }
+                }
+            }
+        });
+        let error = read_queues(project.as_object().unwrap(), &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains("does not match a declared"));
+    }
+
+    #[test]
+    fn queue_names_reject_nats_wildcards() {
+        let project = json!({
+            "queues": {
+                "producers": [{ "binding": "TASKS", "queue": "jobs.*" }]
+            }
+        });
+        let error = read_queues(project.as_object().unwrap(), &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains("letters, digits"));
+    }
+
+    #[test]
+    fn queue_consumer_limits_are_checked() {
+        let project = json!({
+            "queues": {
+                "consumers": [{ "queue": "jobs", "max_batch_size": 101 }]
+            }
+        });
+        let error = read_queues(project.as_object().unwrap(), &mut Vec::new()).unwrap_err();
+        assert!(error.to_string().contains("between 1 and 100"));
+    }
 }

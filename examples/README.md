@@ -12,6 +12,20 @@ Durable Object surface supported by `celld`:
 - `wsecho/` — WebSocket echo with hibernation
 - `wsclient/` — outbound WebSocket client from a Durable Object
 - `alarm/` — a Durable Object alarm handler
+- [`nats-queue/`](nats-queue/) — bounded JSON queue bindings over NATS
+  JetStream, including retry, DLQ, multi-worker handoff, and R3 failover demos
+- [`nats-queue-workflow/`](nats-queue-workflow/) — Durable Object outbox,
+  inbox leases, fencing, reconciliation, and NATS-loss reconstruction
+- [`nats-queue-failure-domain/`](nats-queue-failure-domain/) — deterministic
+  TLS/mTLS R3 faults, correctness oracles, and signed result artifacts
+- [`embedded-queue/`](embedded-queue/) — opt-in Durable Object SQLite queue
+  shards with bucket-backed durability, conformance tests, and benchmarks
+- [`queue-consumer-compat/`](queue-consumer-compat/) — the same native
+  `queue(batch, env, ctx)` lifecycle and per-message settlement suite against
+  both NATS and embedded backends
+- [`llm-queue-jsonl/`](llm-queue-jsonl/) — `/work` summarizes JSON through the
+  exe.dev Luna integration, queues the enriched record, and appends it through
+  an idempotent loopback JSONL sink
 
 Deploy an example from its directory to the same bucket the nodes use:
 

@@ -102,6 +102,17 @@ Wrangler config subset—including co-deployed or asset-only static
 assets—and writes those objects directly. Every node discovers owners and
 peers from bucket leases; there is no account or join service.
 
+Experimental JSON queue bindings use NATS JetStream as the recommended
+throughput backend. Production NATS queues require a stable namespace, TLS
+credentials, and an independently operated JetStream cluster; arbitrary NATS
+payload and DLQ state are not stored in the fleet bucket. An opt-in embedded
+backend reuses Durable Object SQLite and the bucket for low-volume pilots.
+Both deliver native module-Worker `queue(batch, env, ctx)` events with
+per-message ACK and retry behavior.
+See the [production NATS queue runbook](docs/nats-queues-production.md) and
+[queue implementation audit](docs/queues/IMPLEMENTATION-AUDIT.md), plus the
+[consumer compatibility matrix](docs/queues/07-cloudflare-consumer-compatibility.md).
+
 Peer HTTP does not terminate TLS. Put every advertised address on a trusted
 private network or an encrypted overlay such as WireGuard or Tailscale; do not
 publish the peer port directly. A literal public IP is rejected unless

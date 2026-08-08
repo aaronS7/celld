@@ -12,8 +12,8 @@ use base64::Engine as _;
 use celld::assets::AssetResolver;
 use celld::fleet;
 use celld::js::{
-    ArmGate, AssetCallReq, Compat, DoCallReq, HttpResponse, RpcCallReq, SvcCallReq, SvcRpcReq,
-    WorkerConfigOptions, WsOut,
+    ArmGate, AssetCallReq, Compat, DoCallReq, HttpResponse, QueueDispatchReq, RpcCallReq,
+    SvcCallReq, SvcRpcReq, WorkerConfigOptions, WsOut,
 };
 use celld::ownership_store::{now_ms, S3Ownership};
 use celld::peer_auth::{self, PeerAuth};
@@ -516,6 +516,7 @@ struct AppHandle {
     /// Concurrent outbound WebSockets one cell may hold, for the refusal
     /// message; the core enforces it.
     max_outbound_websockets: usize,
+    queue_health: Option<celld::queue::QueueHealth>,
 }
 
 impl AppHandle {
@@ -714,11 +715,54 @@ impl AppHandle {
     }
 
     async fn healthy(&self) -> bool {
+        if self
+            .queue_health
+            .as_ref()
+            .is_some_and(|health| !health.healthy())
+        {
+            return false;
+        }
         let (reply, receive) = oneshot::channel();
         if self.tx.send(Message::Health { reply }).is_err() {
             return false;
         }
         receive.await.unwrap_or(false)
+    }
+
+    async fn live(&self) -> bool {
+        if self
+            .queue_health
+            .as_ref()
+            .is_some_and(|health| !health.live())
+        {
+            return false;
+        }
+        self.core_healthy().await
+    }
+
+    async fn core_healthy(&self) -> bool {
+        let (reply, receive) = oneshot::channel();
+        if self.tx.send(Message::Health { reply }).is_err() {
+            return false;
+        }
+        receive.await.unwrap_or(false)
+    }
+
+    async fn queue_status(&self) -> String {
+        match &self.queue_health {
+            Some(health) => health
+                .json_with_runtime(self.runtime.as_ref())
+                .await
+                .to_string(),
+            None => "{\"ok\":true,\"live\":true,\"ready\":true,\"queues\":null}".to_string(),
+        }
+    }
+
+    async fn queue_metrics(&self) -> String {
+        match &self.queue_health {
+            Some(health) => health.openmetrics_with_runtime(self.runtime.as_ref()).await,
+            None => String::new(),
+        }
     }
 
     async fn presence(&self) -> Option<celld_logic::PresenceSnapshot> {
@@ -1965,6 +2009,22 @@ fn response(status: StatusCode, body: impl Into<Bytes>) -> HttpReply {
         .expect("static HTTP response")
 }
 
+fn text_response(
+    status: StatusCode,
+    content_type: &'static str,
+    body: impl Into<Bytes>,
+) -> HttpReply {
+    Response::builder()
+        .status(status)
+        .header("content-type", content_type)
+        .body(
+            Full::new(body.into())
+                .map_err(|never| match never {})
+                .boxed_unsync(),
+        )
+        .expect("static HTTP response")
+}
+
 fn asset_response(response: axum::response::Response) -> HttpReply {
     response.map(|body| body.map_err(std::io::Error::other).boxed_unsync())
 }
@@ -2552,6 +2612,7 @@ async fn request_payload(
     request: Request<Incoming>,
 ) -> Result<(String, String, Vec<u8>, Vec<(String, String)>), HttpReply> {
     let (parts, body) = request.into_parts();
+    let url = request_url(&parts);
     let body = body.collect().await.map_err(|error| {
         response(
             StatusCode::BAD_REQUEST,
@@ -2569,7 +2630,7 @@ async fn request_payload(
         })
         .collect();
     Ok((
-        request_url(&parts),
+        url,
         parts.method.to_string(),
         body.to_bytes().to_vec(),
         headers,
@@ -3879,6 +3940,14 @@ async fn dispatch_service_call(app: AppHandle, call: SvcCallReq) {
     let _ = call.reply.send(response);
 }
 
+async fn dispatch_queue_call(app: AppHandle, call: QueueDispatchReq) {
+    let response = match &app.runtime {
+        Some(runtime) => runtime.queue_service(&call.script, call.input).await,
+        None => Err(anyhow::anyhow!("no Worker runtime")),
+    };
+    let _ = call.reply.send(response);
+}
+
 async fn dispatch_service_rpc(app: AppHandle, call: SvcRpcReq) {
     let response = match &app.runtime {
         Some(runtime) => {
@@ -3967,8 +4036,18 @@ async fn handle(
                 ),
             }
         }
+        "/__celld/live" if app.live().await => response(StatusCode::OK, "{\"ok\":true}"),
+        "/__celld/live" => response(StatusCode::SERVICE_UNAVAILABLE, "{\"ok\":false}"),
+        "/__celld/ready" if app.healthy().await => response(StatusCode::OK, "{\"ok\":true}"),
+        "/__celld/ready" => response(StatusCode::SERVICE_UNAVAILABLE, "{\"ok\":false}"),
         "/__celld/health" if app.healthy().await => response(StatusCode::OK, "{\"ok\":true}"),
         "/__celld/health" => response(StatusCode::SERVICE_UNAVAILABLE, "{\"ok\":false}"),
+        "/__celld/queues/status" => response(StatusCode::OK, app.queue_status().await),
+        "/__celld/metrics" => text_response(
+            StatusCode::OK,
+            "application/openmetrics-text; version=1.0.0; charset=utf-8",
+            app.queue_metrics().await,
+        ),
         "/__celld/probe" => internal_probe(request, app).await,
         "/health" if app.runtime.is_none() && app.healthy().await => {
             response(StatusCode::OK, "{\"ok\":true}")
@@ -4120,6 +4199,7 @@ enum Action {
     Credentials(Vec<String>),
     Token(Vec<String>),
     Disconnect(Vec<String>),
+    Queues(Vec<String>),
     Help,
     Version,
 }
@@ -4134,6 +4214,7 @@ fn action_from_process() -> anyhow::Result<Action> {
             "credentials" => return Ok(Action::Credentials(arguments)),
             "token" => return Ok(Action::Token(arguments)),
             "disconnect" => return Ok(Action::Disconnect(arguments)),
+            "queues" => return Ok(Action::Queues(arguments)),
             _ => {}
         }
     }
@@ -4276,6 +4357,7 @@ USAGE:
   celld --bucket s3://NAME [OPTIONS]
   celld deploy [PROJECT] --bucket s3://NAME [OPTIONS]
   celld diagnose --bucket s3://NAME [OPTIONS] [--peer NODE_ID]...
+  celld queues COMMAND [OPTIONS]
 
 Production install: celld --bucket s3://NAME [OPTIONS]
 
@@ -4312,6 +4394,25 @@ ENVIRONMENT:
   CELLD_ASSET_CACHE_DIR           Downloaded static-asset cache directory
   CELLD_ASSET_CACHE_BYTES         Asset cache limit
 
+NATS QUEUES (EXPERIMENTAL):
+  CELLD_NATS_URLS                 Comma-separated NATS seed URLs (required in production)
+  CELLD_NATS_URL                  Single-server local compatibility alias
+  CELLD_NATS_NAMESPACE            Stable fleet namespace (required in production)
+  CELLD_NATS_REPLICAS             JetStream replicas per stream (default: 3)
+  CELLD_NATS_CREDS_FILE           NATS credentials file
+  CELLD_NATS_CA_FILE              Private TLS CA certificate bundle
+  CELLD_NATS_CLIENT_CERT_FILE     mTLS client certificate; requires client key
+  CELLD_NATS_CLIENT_KEY_FILE      mTLS client key; requires client certificate
+  CELLD_NATS_ALLOW_INSECURE       `on` permits non-TLS NATS in production
+  CELLD_NATS_PENDING_BYTES        Per-process pending publish bytes (default: 64 MiB)
+  CELLD_NATS_PUBLISH_CONCURRENCY  Concurrent persistence ACKs (default: 32)
+  CELLD_NATS_ACK_WAIT_S           Consumer ACK deadline (default: 60)
+  CELLD_QUEUE_HANDLER_BUDGET_S    Native queue event budget (default: 900)
+  CELLD_NATS_SHUTDOWN_GRACE_S     Queue shutdown grace period (default: 30)
+  CELLD_NATS_POLICY_MAX_BYTES     Operator ceiling for a queue's max_bytes
+  CELLD_NATS_POLICY_MAX_MESSAGES  Operator ceiling for a queue's max_messages
+  CELLD_NATS_POLICY_MAX_AGE_S     Operator ceiling for max_age_seconds
+
 TUNING:
   CELLD_TTL_MS                    Node lease lifetime (default: 10000)
   CELLD_IDLE_EVICT_S              Idle-cell eviction age (default: 300)
@@ -4335,6 +4436,26 @@ EXPERIMENTAL:
 
 Documentation: https://celld.dev/docs"#
     );
+}
+
+async fn shutdown_signal() -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .context("install SIGTERM handler")?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result.context("install Ctrl-C handler")?,
+            _ = terminate.recv() => {}
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c()
+            .await
+            .context("install Ctrl-C handler")
+    }
 }
 
 fn worker_loader_binding() -> Option<String> {
@@ -4380,6 +4501,7 @@ fn main() -> anyhow::Result<()> {
 async fn async_main() -> anyhow::Result<()> {
     celld::asyncrt::set_host_handle(tokio::runtime::Handle::current());
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
@@ -4398,6 +4520,7 @@ async fn async_main() -> anyhow::Result<()> {
         Action::Disconnect(arguments) => {
             return celld::control_plane::handle_disconnect_command(arguments).await
         }
+        Action::Queues(arguments) => return celld::queue::handle_queue_command(arguments).await,
         Action::Help => {
             print_help();
             return Ok(());
@@ -4461,7 +4584,16 @@ async fn async_main() -> anyhow::Result<()> {
                 &settings.region,
                 managed_storage.as_ref(),
             )?;
-            return fleet::diagnose(&client, peers, settings.unsafe_public_advertise).await;
+            let fleet_result =
+                fleet::diagnose(&client, peers, settings.unsafe_public_advertise).await;
+            let queue_result = celld::queue::diagnose(true).await;
+            return match (fleet_result, queue_result) {
+                (Ok(()), Ok(())) => Ok(()),
+                (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+                (Err(fleet_error), Err(queue_error)) => Err(anyhow::anyhow!(
+                    "fleet diagnostics failed: {fleet_error:#}; NATS diagnostics failed: {queue_error:#}"
+                )),
+            };
         }
         Action::Run(settings) => settings,
     };
@@ -4558,253 +4690,360 @@ async fn async_main() -> anyhow::Result<()> {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join(format!("celld-{}", std::process::id())));
     let mut deploy_agent = None;
-    let (runtime, ownership, peer_key, wake_scan, assets, asset_script) =
-        if let Some(bucket) = settings.bucket.clone().filter(|_| settings.load_deployment) {
-            let client = fleet::s3_client_with_credentials(
-                &bucket,
-                settings.endpoint.as_deref(),
-                &settings.region,
-                managed_storage.as_ref(),
-            )?;
-            if settings.control_plane {
-                fleet::validate_managed_bucket(&client).await?;
-            } else {
-                fleet::validate_bucket(&client).await?;
+    let queue_backend = celld::queue::QueueBackend::from_environment()?;
+    let mut queue_bindings_configured = false;
+    let mut queue_consumers = Vec::<celld::queue::QueueConsumerRegistration>::new();
+    let mut queue_policies = Vec::<celld::queue::QueuePolicy>::new();
+    let mut queue_namespace = None::<String>;
+    let (runtime, ownership, peer_key, wake_scan, assets, asset_script) = if let Some(bucket) =
+        settings.bucket.clone().filter(|_| settings.load_deployment)
+    {
+        let client = fleet::s3_client_with_credentials(
+            &bucket,
+            settings.endpoint.as_deref(),
+            &settings.region,
+            managed_storage.as_ref(),
+        )?;
+        if settings.control_plane {
+            fleet::validate_managed_bucket(&client).await?;
+        } else {
+            fleet::validate_bucket(&client).await?;
+        }
+        let lease_client = fleet::s3_lease_client_with_credentials(
+            &bucket,
+            settings.endpoint.as_deref(),
+            &settings.region,
+            managed_storage.as_ref(),
+        )?;
+        if settings.control_plane {
+            celld::control_plane::wait_for_initial_deployment(&client).await?;
+            deploy_agent = Some(client.clone());
+        }
+        let peer_key = peer_auth::load_or_create(&client).await?;
+        let mut deployment = fleet::load_current_worker(&client, node.clone()).await?;
+        let primary_script = deployment.script_name.clone();
+        queue_namespace = celld::queue::configured_namespace();
+        queue_bindings_configured = !deployment.options.queue_bindings.is_empty();
+        queue_policies.append(&mut deployment.queue_policies);
+        queue_consumers.extend(
+            std::mem::take(&mut deployment.queue_consumers)
+                .into_iter()
+                .map(|config| celld::queue::QueueConsumerRegistration {
+                    script: primary_script.clone(),
+                    config,
+                }),
+        );
+        let mut asset_resolvers = HashMap::new();
+        if let Some(resolver) = deployment.assets.take() {
+            asset_resolvers.insert(primary_script.clone(), resolver);
+        }
+        let max_cohosted = std::env::var("CELLD_MAX_COHOSTED")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(8);
+        let mut visited = BTreeSet::from([primary_script.clone()]);
+        let mut queue = deployment
+            .services
+            .iter()
+            .map(|(_, script, _)| script.clone())
+            .collect::<VecDeque<_>>();
+        let mut cohosted = Vec::new();
+        while let Some(target) = queue.pop_front() {
+            if target == primary_script || !visited.insert(target.clone()) {
+                continue;
             }
-            let lease_client = fleet::s3_lease_client_with_credentials(
-                &bucket,
-                settings.endpoint.as_deref(),
-                &settings.region,
-                managed_storage.as_ref(),
-            )?;
-            if settings.control_plane {
-                celld::control_plane::wait_for_initial_deployment(&client).await?;
-                deploy_agent = Some(client.clone());
-            }
-            let peer_key = peer_auth::load_or_create(&client).await?;
-            let mut deployment = fleet::load_current_worker(&client, node.clone()).await?;
-            let primary_script = deployment.script_name.clone();
-            let mut asset_resolvers = HashMap::new();
-            if let Some(resolver) = deployment.assets.take() {
-                asset_resolvers.insert(primary_script.clone(), resolver);
-            }
-            let max_cohosted = std::env::var("CELLD_MAX_COHOSTED")
-                .ok()
-                .and_then(|value| value.parse::<usize>().ok())
-                .unwrap_or(8);
-            let mut visited = BTreeSet::from([primary_script.clone()]);
-            let mut queue = deployment
-                .services
-                .iter()
-                .map(|(_, script, _)| script.clone())
-                .collect::<VecDeque<_>>();
-            let mut cohosted = Vec::new();
-            while let Some(target) = queue.pop_front() {
-                if target == primary_script || !visited.insert(target.clone()) {
-                    continue;
-                }
-                if cohosted.len() >= max_cohosted {
-                    anyhow::bail!(
+            if cohosted.len() >= max_cohosted {
+                anyhow::bail!(
                     "service binding graph exceeds CELLD_MAX_COHOSTED={max_cohosted} at {target}"
                 );
-                }
-                let mut loaded = fleet::load_named_worker(&client, &target, node.clone())
-                    .await
-                    .with_context(|| format!("load service binding target {target}"))?;
-                if loaded.script_name != target {
-                    anyhow::bail!(
-                        "service pointer {target} resolved script {}",
-                        loaded.script_name
-                    );
-                }
-                queue.extend(loaded.services.iter().map(|(_, script, _)| script.clone()));
-                if let Some(resolver) = loaded.assets.take() {
-                    asset_resolvers.insert(target, resolver);
-                }
-                cohosted.push(CohostedWorker {
-                    options: loaded.options,
-                    services: loaded.services,
-                    asset_binding: loaded.asset_binding,
-                    workers: 2,
-                });
             }
-            let wake = Arc::new(celld::wake::WakeFlusher::new());
-            celld::js::set_arm_gate(ArmGate {
-                bucket: client.clone(),
-                flusher: wake.clone(),
+            let mut loaded = fleet::load_named_worker(&client, &target, node.clone())
+                .await
+                .with_context(|| format!("load service binding target {target}"))?;
+            if loaded.script_name != target {
+                anyhow::bail!(
+                    "service pointer {target} resolved script {}",
+                    loaded.script_name
+                );
+            }
+            queue_bindings_configured |= !loaded.options.queue_bindings.is_empty();
+            queue_policies.append(&mut loaded.queue_policies);
+            queue_consumers.extend(std::mem::take(&mut loaded.queue_consumers).into_iter().map(
+                |config| celld::queue::QueueConsumerRegistration {
+                    script: target.clone(),
+                    config,
+                },
+            ));
+            queue.extend(loaded.services.iter().map(|(_, script, _)| script.clone()));
+            if let Some(resolver) = loaded.assets.take() {
+                asset_resolvers.insert(target, resolver);
+            }
+            cohosted.push(CohostedWorker {
+                options: loaded.options,
+                services: loaded.services,
+                internal_queue_bindings: Vec::new(),
+                asset_binding: loaded.asset_binding,
+                workers: 2,
             });
-            // celld treats replication as a node service, not as a property
-            // of today's manifest. Start it even for a stateless deployment
-            // so a later deployment can introduce cells without changing the
-            // durability contract underneath the node.
-            let replication = Some(Replication::start(
-                client.clone(),
-                &data_dir,
-                settings.endpoint.clone(),
-                settings.region.clone(),
-                storage_credentials.clone(),
-            )?);
-            let asset_script = Some(Arc::<str>::from(primary_script));
-            let assets = Arc::new(asset_resolvers);
-            let runtime = RuntimeManager::start(RuntimeOptions {
-                worker: deployment.options,
-                services: deployment.services,
-                asset_binding: deployment.asset_binding,
+        }
+        if queue_bindings_configured || !queue_consumers.is_empty() {
+            let namespace = queue_namespace
+                .as_deref()
+                .context("queue bindings require CELLD_QUEUE_NAMESPACE or CELLD_NATS_NAMESPACE")?;
+            if let Some(worker) = celld::queue::internal_worker(
+                queue_backend,
+                namespace,
+                &queue_policies,
+                &queue_consumers,
+                &node,
+            )? {
+                cohosted.push(worker);
+            }
+        }
+        let wake = Arc::new(celld::wake::WakeFlusher::new());
+        celld::js::set_arm_gate(ArmGate {
+            bucket: client.clone(),
+            flusher: wake.clone(),
+        });
+        // celld treats replication as a node service, not as a property
+        // of today's manifest. Start it even for a stateless deployment
+        // so a later deployment can introduce cells without changing the
+        // durability contract underneath the node.
+        let replication = Some(Replication::start(
+            client.clone(),
+            &data_dir,
+            settings.endpoint.clone(),
+            settings.region.clone(),
+            storage_credentials.clone(),
+        )?);
+        let asset_script = Some(Arc::<str>::from(primary_script));
+        let assets = Arc::new(asset_resolvers);
+        deployment
+            .services
+            .extend(embedded_test_services(queue_backend));
+        let runtime = RuntimeManager::start(RuntimeOptions {
+            worker: deployment.options,
+            services: deployment.services,
+            asset_binding: deployment.asset_binding,
+            loader_binding: worker_loader_binding(),
+            cohosted,
+            workers,
+            data_dir,
+            replication,
+            wake: Some(wake.clone()),
+            alarm_observer: alarm_observer.clone(),
+            node: node.clone(),
+            region: settings.region.clone(),
+        })?;
+        let wake_scan = Some((client.clone(), wake.clone()));
+        let ownership = Ownership::S3(Arc::new(
+            S3Ownership::with_probe_public_key(
+                client,
+                lease_client,
+                node.clone(),
+                probe_public_key.clone(),
+            )
+            .with_lease_ttl_ms(lease_ttl_ms_from_environment()),
+        ));
+        (
+            Some(runtime),
+            Some(ownership),
+            peer_key,
+            wake_scan,
+            assets,
+            asset_script,
+        )
+    } else if let Ok(script_path) = std::env::var("CELLD_TEST_SCRIPT_PATH") {
+        let source = std::fs::read_to_string(&script_path)?;
+        let do_classes = std::env::var("CELLD_TEST_DO_CLASSES")
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .collect();
+        let bindings = std::env::var("CELLD_TEST_DO_BINDINGS")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|value| value.split_once('='))
+            .map(|(name, class)| (name.trim().to_string(), class.trim().to_string()))
+            .filter(|(name, class)| !name.is_empty() && !class.is_empty())
+            .collect();
+        let queue_bindings = std::env::var("CELLD_TEST_QUEUE_BINDINGS")
+            .unwrap_or_default()
+            .split(',')
+            .filter_map(|value| value.split_once('='))
+            .map(|(name, queue)| (name.trim().to_string(), queue.trim().to_string()))
+            .filter(|(name, queue)| !name.is_empty() && !queue.is_empty())
+            .collect::<Vec<_>>();
+        let local_queue_consumers = match std::env::var("CELLD_TEST_QUEUE_CONSUMERS") {
+            Ok(value) if !value.trim().is_empty() => {
+                serde_json::from_str::<Vec<celld::queue::QueueConsumerConfig>>(&value)
+                    .context("decode CELLD_TEST_QUEUE_CONSUMERS")?
+            }
+            _ => Vec::new(),
+        };
+        queue_namespace =
+            Some(celld::queue::configured_namespace().unwrap_or_else(|| "celld-local".to_string()));
+        queue_bindings_configured = !queue_bindings.is_empty();
+        let mut local_queue_names = queue_bindings
+            .iter()
+            .map(|(_, queue)| queue.clone())
+            .collect::<BTreeSet<_>>();
+        local_queue_names.extend(
+            local_queue_consumers
+                .iter()
+                .map(|consumer| consumer.queue.clone()),
+        );
+        let local_queue_policies = match std::env::var("CELLD_TEST_QUEUE_POLICIES") {
+            Ok(value) if !value.trim().is_empty() => {
+                serde_json::from_str::<Vec<celld::queue::QueuePolicy>>(&value)
+                    .context("decode CELLD_TEST_QUEUE_POLICIES")?
+            }
+            _ => local_queue_names
+                .into_iter()
+                .map(celld::queue::QueuePolicy::defaults)
+                .collect(),
+        };
+        queue_policies.extend(local_queue_policies);
+        queue_consumers.extend(local_queue_consumers.into_iter().map(|config| {
+            celld::queue::QueueConsumerRegistration {
+                script: "celld-local".to_string(),
+                config,
+            }
+        }));
+        let options = WorkerConfigOptions {
+            src: source,
+            script_name: "celld-local".to_string(),
+            do_classes,
+            bindings,
+            r2_bindings: Vec::new(),
+            ai_binding: fleet::configured_ai_binding(None),
+            queue_bindings,
+            vars: Vec::new(),
+            node: node.clone(),
+            text: Vec::new(),
+            compat: Compat::default(),
+        };
+        let mut cohosted = Vec::new();
+        if queue_bindings_configured || !queue_consumers.is_empty() {
+            if let Some(worker) = celld::queue::internal_worker(
+                queue_backend,
+                queue_namespace.as_deref().expect("local queue namespace"),
+                &queue_policies,
+                &queue_consumers,
+                &node,
+            )? {
+                cohosted.push(worker);
+            }
+        }
+        let (ownership, peer_key, replication, wake, wake_scan) = match settings.bucket.clone() {
+            Some(bucket) => {
+                let client = fleet::s3_client_with_credentials(
+                    &bucket,
+                    settings.endpoint.as_deref(),
+                    &settings.region,
+                    managed_storage.as_ref(),
+                )?;
+                let lease_client = fleet::s3_lease_client_with_credentials(
+                    &bucket,
+                    settings.endpoint.as_deref(),
+                    &settings.region,
+                    managed_storage.as_ref(),
+                )?;
+                let peer_key = peer_auth::load_or_create(&client).await?;
+                let wake = Arc::new(celld::wake::WakeFlusher::new());
+                celld::js::set_arm_gate(ArmGate {
+                    bucket: client.clone(),
+                    flusher: wake.clone(),
+                });
+                let wake_scan = Some((client.clone(), wake.clone()));
+                let replication = Some(Replication::start(
+                    client.clone(),
+                    &data_dir,
+                    settings.endpoint.clone(),
+                    settings.region.clone(),
+                    storage_credentials.clone(),
+                )?);
+                (
+                    Some(Ownership::S3(Arc::new(
+                        S3Ownership::with_probe_public_key(
+                            client,
+                            lease_client,
+                            node.clone(),
+                            probe_public_key.clone(),
+                        )
+                        .with_lease_ttl_ms(lease_ttl_ms_from_environment()),
+                    ))),
+                    peer_key,
+                    replication,
+                    Some(wake),
+                    wake_scan,
+                )
+            }
+            None => (None, random_peer_key(), None, None, None),
+        };
+        (
+            Some(RuntimeManager::start(RuntimeOptions {
+                worker: options,
+                services: embedded_test_services(queue_backend),
+                asset_binding: None,
                 loader_binding: worker_loader_binding(),
                 cohosted,
                 workers,
                 data_dir,
                 replication,
-                wake: Some(wake.clone()),
+                wake: wake.clone(),
                 alarm_observer: alarm_observer.clone(),
                 node: node.clone(),
                 region: settings.region.clone(),
-            })?;
-            let wake_scan = Some((client.clone(), wake.clone()));
-            let ownership = Ownership::S3(Arc::new(
-                S3Ownership::with_probe_public_key(
-                    client,
-                    lease_client,
-                    node.clone(),
-                    probe_public_key.clone(),
+            })?),
+            ownership,
+            peer_key,
+            wake_scan,
+            Arc::new(HashMap::new()),
+            None,
+        )
+    } else {
+        let (ownership, peer_key) = match settings.bucket.clone() {
+            Some(bucket) => {
+                let client = fleet::s3_client_with_credentials(
+                    &bucket,
+                    settings.endpoint.as_deref(),
+                    &settings.region,
+                    managed_storage.as_ref(),
+                )?;
+                let lease_client = fleet::s3_lease_client_with_credentials(
+                    &bucket,
+                    settings.endpoint.as_deref(),
+                    &settings.region,
+                    managed_storage.as_ref(),
+                )?;
+                let peer_key = peer_auth::load_or_create(&client).await?;
+                (
+                    Some(Ownership::S3(Arc::new(
+                        S3Ownership::with_probe_public_key(
+                            client,
+                            lease_client,
+                            node.clone(),
+                            probe_public_key.clone(),
+                        )
+                        .with_lease_ttl_ms(lease_ttl_ms_from_environment()),
+                    ))),
+                    peer_key,
                 )
-                .with_lease_ttl_ms(lease_ttl_ms_from_environment()),
-            ));
-            (
-                Some(runtime),
-                Some(ownership),
-                peer_key,
-                wake_scan,
-                assets,
-                asset_script,
-            )
-        } else if let Ok(script_path) = std::env::var("CELLD_TEST_SCRIPT_PATH") {
-            let source = std::fs::read_to_string(&script_path)?;
-            let do_classes = std::env::var("CELLD_TEST_DO_CLASSES")
-                .unwrap_or_default()
-                .split(',')
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .collect();
-            let bindings = std::env::var("CELLD_TEST_DO_BINDINGS")
-                .unwrap_or_default()
-                .split(',')
-                .filter_map(|value| value.split_once('='))
-                .map(|(name, class)| (name.trim().to_string(), class.trim().to_string()))
-                .filter(|(name, class)| !name.is_empty() && !class.is_empty())
-                .collect();
-            let options = WorkerConfigOptions {
-                src: source,
-                script_name: "celld-local".to_string(),
-                do_classes,
-                bindings,
-                r2_bindings: Vec::new(),
-                ai_binding: fleet::configured_ai_binding(None),
-                vars: Vec::new(),
-                node: node.clone(),
-                text: Vec::new(),
-                compat: Compat::default(),
-            };
-            let (ownership, peer_key, wake, wake_scan) = match settings.bucket.clone() {
-                Some(bucket) => {
-                    let client = fleet::s3_client_with_credentials(
-                        &bucket,
-                        settings.endpoint.as_deref(),
-                        &settings.region,
-                        managed_storage.as_ref(),
-                    )?;
-                    let lease_client = fleet::s3_lease_client_with_credentials(
-                        &bucket,
-                        settings.endpoint.as_deref(),
-                        &settings.region,
-                        managed_storage.as_ref(),
-                    )?;
-                    let peer_key = peer_auth::load_or_create(&client).await?;
-                    let wake = Arc::new(celld::wake::WakeFlusher::new());
-                    celld::js::set_arm_gate(ArmGate {
-                        bucket: client.clone(),
-                        flusher: wake.clone(),
-                    });
-                    let wake_scan = Some((client.clone(), wake.clone()));
-                    (
-                        Some(Ownership::S3(Arc::new(
-                            S3Ownership::with_probe_public_key(
-                                client,
-                                lease_client,
-                                node.clone(),
-                                probe_public_key.clone(),
-                            )
-                            .with_lease_ttl_ms(lease_ttl_ms_from_environment()),
-                        ))),
-                        peer_key,
-                        Some(wake),
-                        wake_scan,
-                    )
-                }
-                None => (None, random_peer_key(), None, None),
-            };
-            (
-                Some(RuntimeManager::start(RuntimeOptions {
-                    worker: options,
-                    services: Vec::new(),
-                    asset_binding: None,
-                    loader_binding: worker_loader_binding(),
-                    cohosted: Vec::new(),
-                    workers,
-                    data_dir,
-                    replication: None,
-                    wake: wake.clone(),
-                    alarm_observer: alarm_observer.clone(),
-                    node: node.clone(),
-                    region: settings.region.clone(),
-                })?),
-                ownership,
-                peer_key,
-                wake_scan,
-                Arc::new(HashMap::new()),
-                None,
-            )
-        } else {
-            let (ownership, peer_key) = match settings.bucket.clone() {
-                Some(bucket) => {
-                    let client = fleet::s3_client_with_credentials(
-                        &bucket,
-                        settings.endpoint.as_deref(),
-                        &settings.region,
-                        managed_storage.as_ref(),
-                    )?;
-                    let lease_client = fleet::s3_lease_client_with_credentials(
-                        &bucket,
-                        settings.endpoint.as_deref(),
-                        &settings.region,
-                        managed_storage.as_ref(),
-                    )?;
-                    let peer_key = peer_auth::load_or_create(&client).await?;
-                    (
-                        Some(Ownership::S3(Arc::new(
-                            S3Ownership::with_probe_public_key(
-                                client,
-                                lease_client,
-                                node.clone(),
-                                probe_public_key.clone(),
-                            )
-                            .with_lease_ttl_ms(lease_ttl_ms_from_environment()),
-                        ))),
-                        peer_key,
-                    )
-                }
-                None => (None, random_peer_key()),
-            };
-            (
-                None,
-                ownership,
-                peer_key,
-                None,
-                Arc::new(HashMap::new()),
-                None,
-            )
+            }
+            None => (None, random_peer_key()),
         };
+        (
+            None,
+            ownership,
+            peer_key,
+            None,
+            Arc::new(HashMap::new()),
+            None,
+        )
+    };
     let peer_auth = Arc::new(PeerAuth::new(peer_key, node.clone())?);
     let actor = Actor::from_environment(
         AdmissionLimits {
@@ -4828,7 +5067,7 @@ async fn async_main() -> anyhow::Result<()> {
     let explorer_replication = runtime.as_ref().and_then(RuntimeManager::replication);
     let local_cache_replication = explorer_replication.clone();
     let (websocket_tx, mut websocket_rx) = mpsc::unbounded_channel();
-    let app = AppHandle {
+    let mut app = AppHandle {
         tx,
         runtime,
         assets,
@@ -4855,6 +5094,7 @@ async fn async_main() -> anyhow::Result<()> {
             .ok()
             .and_then(|value| value.parse().ok())
             .unwrap_or(DEFAULT_MAX_OUTBOUND_WEBSOCKETS),
+        queue_health: None,
     };
     let (do_call_tx, mut do_call_rx) = mpsc::unbounded_channel();
     celld::js::set_do_call_tx(do_call_tx);
@@ -4864,12 +5104,37 @@ async fn async_main() -> anyhow::Result<()> {
     celld::js::set_rpc_call_tx(rpc_call_tx);
     let (service_call_tx, mut service_call_rx) = mpsc::unbounded_channel();
     celld::js::set_svc_call_tx(service_call_tx);
+    let (queue_dispatch_tx, mut queue_dispatch_rx) = mpsc::unbounded_channel();
+    celld::js::set_queue_dispatch_tx(queue_dispatch_tx);
     let (service_rpc_tx, mut service_rpc_rx) = mpsc::unbounded_channel();
     celld::js::set_svc_rpc_tx(service_rpc_tx);
     let (asset_call_tx, mut asset_call_rx) = mpsc::unbounded_channel();
     celld::js::set_asset_call_tx(asset_call_tx);
     let (outbound_ws_tx, mut outbound_ws_rx) = mpsc::unbounded_channel();
     celld::js::set_outbound_ws_tx(outbound_ws_tx);
+    let mut queue_manager = None;
+    let mut queue_fatal_rx = None;
+    if queue_bindings_configured || !queue_consumers.is_empty() {
+        let queue_runtime = app
+            .runtime
+            .clone()
+            .context("queue bindings require a Worker runtime")?;
+        let namespace = queue_namespace
+            .as_deref()
+            .context("queue bindings have no fleet namespace")?;
+        let mut manager = celld::queue::start(
+            queue_backend,
+            queue_runtime,
+            namespace,
+            queue_policies,
+            queue_consumers,
+            settings.load_deployment,
+        )
+        .await?;
+        app.queue_health = Some(manager.health());
+        queue_fatal_rx = Some(manager.take_fatal_receiver());
+        queue_manager = Some(manager);
+    }
     tokio::spawn(actor.run(rx));
 
     // The sampler is a plain ticker: it measures and posts, and decides
@@ -4896,7 +5161,7 @@ async fn async_main() -> anyhow::Result<()> {
 
     if let Some((client, wake)) = wake_scan {
         let deadline = Instant::now() + std::time::Duration::from_secs(10);
-        while !app.healthy().await {
+        while !app.core_healthy().await {
             if Instant::now() >= deadline {
                 anyhow::bail!("node authority was not established before wake scan");
             }
@@ -4980,6 +5245,10 @@ async fn async_main() -> anyhow::Result<()> {
         LOCAL_CACHE_PRUNE_PERIOD,
     );
     local_cache_prune.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let shutdown_signal = shutdown_signal();
+    tokio::pin!(shutdown_signal);
+    let mut queue_failure = None;
+    let mut queue_fatal_exit = None::<Pin<Box<tokio::time::Sleep>>>;
     loop {
         tokio::select! {
             connection = listener.accept() => {
@@ -5019,6 +5288,12 @@ async fn async_main() -> anyhow::Result<()> {
                     anyhow::bail!("service call channel closed");
                 };
                 service_calls.push(Box::pin(dispatch_service_call(app.clone(), call)));
+            }
+            call = queue_dispatch_rx.recv() => {
+                let Some(call) = call else {
+                    anyhow::bail!("queue dispatch channel closed");
+                };
+                service_calls.push(Box::pin(dispatch_queue_call(app.clone(), call)));
             }
             call = service_rpc_rx.recv() => {
                 let Some(call) = call else {
@@ -5088,8 +5363,35 @@ async fn async_main() -> anyhow::Result<()> {
                 }));
             }
             _ = shutdown_rx.recv() => break,
+            result = &mut shutdown_signal => {
+                result?;
+                tracing::info!(event = "shutdown_signal", "celld received a shutdown signal");
+                break;
+            }
             code = fence_rx.recv() => {
                 std::process::exit(code.unwrap_or(3));
+            }
+            fatal = async {
+                match queue_fatal_rx.as_mut() {
+                    Some(receiver) => receiver.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if queue_failure.is_none() => {
+                queue_failure = Some(fatal.unwrap_or(celld::queue::QueueFatal {
+                    component: "supervisor".to_string(),
+                    reason: "queue supervisor stopped without a terminal event".to_string(),
+                }));
+                queue_fatal_exit = Some(Box::pin(tokio::time::sleep(
+                    std::time::Duration::from_millis(250),
+                )));
+            }
+            _ = async {
+                match queue_fatal_exit.as_mut() {
+                    Some(deadline) => deadline.as_mut().await,
+                    None => std::future::pending().await,
+                }
+            }, if queue_fatal_exit.is_some() => {
+                break;
             }
             _ = replication_health.tick() => {
                 if let Some(runtime) = &app.runtime {
@@ -5107,6 +5409,19 @@ async fn async_main() -> anyhow::Result<()> {
                 }
             }
         }
+    }
+    if let Some(manager) = queue_manager {
+        let grace = positive_environment::<u64>("CELLD_NATS_SHUTDOWN_GRACE_S")?.unwrap_or(30);
+        manager
+            .shutdown(std::time::Duration::from_secs(grace))
+            .await;
+    }
+    if let Some(failure) = queue_failure {
+        anyhow::bail!(
+            "queue component {} failed: {}",
+            failure.component,
+            failure.reason
+        );
     }
     Ok(())
 }
@@ -5221,7 +5536,11 @@ fn resident_memory_bytes() -> u64 {
             size,
         )
     };
-    if got == size { info.pti_resident_size } else { 0 }
+    if got == size {
+        info.pti_resident_size
+    } else {
+        0
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -5257,6 +5576,25 @@ fn lease_ttl_ms_from_environment() -> u64 {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(10_000)
+}
+
+fn embedded_test_services(
+    backend: celld::queue::QueueBackend,
+) -> Vec<(String, String, Option<String>)> {
+    if backend != celld::queue::QueueBackend::Embedded {
+        return Vec::new();
+    }
+    std::env::var("CELLD_TEST_EMBEDDED_CONTROL_BINDING")
+        .ok()
+        .filter(|binding| !binding.trim().is_empty())
+        .map(|binding| {
+            vec![(
+                binding,
+                celld::queue::embedded_service_script().to_string(),
+                None,
+            )]
+        })
+        .unwrap_or_default()
 }
 
 fn ownership_on_evict_from_environment() -> anyhow::Result<OwnershipOnEvict> {
@@ -5339,7 +5677,9 @@ fn pressure_config_from_environment() -> anyhow::Result<celld_logic::pressure::P
             Ok(0) => None,
             Ok(megabytes) => Some(megabytes.saturating_mul(1024 * 1024)),
             Err(error) => {
-                return Err(anyhow::anyhow!("CELLD_MAX_RSS_MB must be a number: {error}"));
+                return Err(anyhow::anyhow!(
+                    "CELLD_MAX_RSS_MB must be a number: {error}"
+                ));
             }
         },
     };

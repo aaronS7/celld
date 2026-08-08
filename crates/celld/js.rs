@@ -10,7 +10,7 @@
 //! `async` by the JS harness.
 use crate::asyncrt;
 use crate::storage;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -92,6 +92,111 @@ pub struct AssetCallReq {
 }
 static ASSET_CALL_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<AssetCallReq>> = OnceLock::new();
 
+/// A queue producer call from `env.NAME.send()` or `sendBatch()`. Payloads are
+/// JSON-encoded and size-checked before the selected backend persists them.
+pub struct QueuePublishReq {
+    pub id: String,
+    pub queue: String,
+    pub messages: Vec<Vec<u8>>,
+    pub message_ids: Option<Vec<String>>,
+    pub reply: tokio::sync::oneshot::Sender<Result<(), QueuePublishError>>,
+    pub(crate) metrics: crate::queue::QueueRequestMetricGuard,
+    /// Holds the publisher's byte budget until persistence or failure settles.
+    pub pending_bytes: tokio::sync::OwnedSemaphorePermit,
+}
+
+/// A backend-neutral queue delivery passed to a Worker's native `queue()`
+/// handler. Bodies remain JSON-only until the producer binding grows
+/// structured-clone support.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueEventInput {
+    pub queue: String,
+    pub messages: Vec<QueueEventMessage>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueEventMessage {
+    pub id: String,
+    #[serde(rename = "timestamp")]
+    pub timestamp_ms: i64,
+    pub attempts: u32,
+    pub body: serde_json::Value,
+}
+
+/// Explicit decisions staged by the Worker plus the final handler outcome.
+/// Backends apply the handler outcome only to messages absent from both
+/// explicit lists.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueEventResult {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_detail: Option<String>,
+    #[serde(default)]
+    pub explicit_acks: Vec<String>,
+    #[serde(default)]
+    pub explicit_retries: Vec<QueueRetryDecision>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueRetryDecision {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_seconds: Option<u32>,
+}
+
+/// Trusted host dispatch used only by the embedded queue Worker's private
+/// binding. Ordinary Workers have no authorization entries for this op.
+pub struct QueueDispatchReq {
+    pub queue: String,
+    pub script: String,
+    pub input: QueueEventInput,
+    pub reply: tokio::sync::oneshot::Sender<Result<QueueEventResult>>,
+}
+
+static QUEUE_DISPATCH_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<QueueDispatchReq>> =
+    OnceLock::new();
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct QueuePublishError {
+    pub code: &'static str,
+    pub message: String,
+    pub retryable: bool,
+}
+
+impl QueuePublishError {
+    pub fn new(code: &'static str, message: impl Into<String>, retryable: bool) -> Self {
+        Self {
+            code,
+            message: message.into(),
+            retryable,
+        }
+    }
+}
+
+impl std::fmt::Display for QueuePublishError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let payload = serde_json::to_string(self).map_err(|_| std::fmt::Error)?;
+        write!(formatter, "__CELLD_QUEUE_ERROR__:{payload}")
+    }
+}
+
+#[derive(Clone)]
+struct QueuePublisher {
+    tx: tokio::sync::mpsc::Sender<QueuePublishReq>,
+    pending: Arc<tokio::sync::Semaphore>,
+    id_prefix: Arc<str>,
+    status: crate::queue::QueueRuntimeStatus,
+}
+
+static QUEUE_PUBLISHER: OnceLock<QueuePublisher> = OnceLock::new();
+static QUEUE_PUBLISH_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
 /// An RPC call on a named `WorkerEntrypoint` of another script. Arguments and
 /// the result cross as V8 structured-clone bytes.
 pub struct SvcRpcReq {
@@ -110,6 +215,24 @@ pub fn set_svc_call_tx(tx: tokio::sync::mpsc::UnboundedSender<SvcCallReq>) {
 }
 pub fn set_asset_call_tx(tx: tokio::sync::mpsc::UnboundedSender<AssetCallReq>) {
     let _ = ASSET_CALL_TX.set(tx);
+}
+pub fn set_queue_publisher(
+    tx: tokio::sync::mpsc::Sender<QueuePublishReq>,
+    pending: Arc<tokio::sync::Semaphore>,
+    id_prefix: Arc<str>,
+    status: crate::queue::QueueRuntimeStatus,
+) -> bool {
+    QUEUE_PUBLISHER
+        .set(QueuePublisher {
+            tx,
+            pending,
+            id_prefix,
+            status,
+        })
+        .is_ok()
+}
+pub fn set_queue_dispatch_tx(tx: tokio::sync::mpsc::UnboundedSender<QueueDispatchReq>) {
+    let _ = QUEUE_DISPATCH_TX.set(tx);
 }
 pub fn set_do_call_tx(tx: tokio::sync::mpsc::UnboundedSender<DoCallReq>) {
     let _ = DO_CALL_TX.set(tx);
@@ -900,6 +1023,19 @@ fn handler_budget() -> Duration {
     })
 }
 
+fn queue_handler_budget() -> Duration {
+    static BUDGET: OnceLock<Duration> = OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        Duration::from_secs(
+            std::env::var("CELLD_QUEUE_HANDLER_BUDGET_S")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .filter(|seconds| *seconds > 0)
+                .unwrap_or(15 * 60),
+        )
+    })
+}
+
 /// Aborts raised on another thread — an HTTP or service-binding caller
 /// disconnecting while the target runs in a worker pool. Durable Object aborts
 /// also arrive as a reentrant `CellJob::AbortFetch` when a cell thread can
@@ -965,6 +1101,7 @@ fn run_loop_then<'s, T, F>(
     actor_scope: Option<&str>,
     request_id: Option<RequestId>,
     drain_spawned_ops: bool,
+    budget: Duration,
     on_fulfilled: F,
 ) -> Result<RunLoopOutcome<T>>
 where
@@ -986,7 +1123,6 @@ where
     let _ws_region = WsRegionGuard;
     let mut idmap: HashMap<tokio::task::Id, u64> = HashMap::new();
     let started = Instant::now();
-    let budget = handler_budget();
     let mut on_fulfilled = Some(on_fulfilled);
     let mut output = None;
     let mut background = None;
@@ -1226,9 +1362,16 @@ fn run_loop<'s>(
     promise: v8::Local<v8::Promise>,
     cell_rx: Option<&std::sync::mpsc::Receiver<CellJob>>,
 ) -> Result<v8::Local<'s, v8::Value>> {
-    match run_loop_then(tc, promise, cell_rx, None, None, false, |_tc, value| {
-        Ok((value, None))
-    })? {
+    match run_loop_then(
+        tc,
+        promise,
+        cell_rx,
+        None,
+        None,
+        false,
+        handler_budget(),
+        |_tc, value| Ok((value, None)),
+    )? {
         RunLoopOutcome::Complete(value) => Ok(value),
         RunLoopOutcome::RequestCancelled => Err(anyhow!("The client has disconnected")),
     }
@@ -1273,6 +1416,7 @@ fn complete_fetch_event<'s>(
             critical_scope,
             request_id,
             false,
+            handler_budget(),
             |tc, value| {
                 if let Some(error) = critical_scope.and_then(storage::sql_critical_error) {
                     return Err(anyhow!(error));
@@ -1336,6 +1480,7 @@ fn run_event_value<'s>(
         actor_scope,
         request_id,
         true,
+        handler_budget(),
         |tc, value| Ok((value, end_event_context(tc)?)),
     );
     match result {
@@ -1590,6 +1735,7 @@ fn call_dispatch_to(
     request: FetchRequest<'_>,
     rx: &std::sync::mpsc::Receiver<CellJob>,
 ) -> Result<HttpResponse> {
+    let writes_before = storage::write_position(scope);
     let context = tc.get_current_context();
     let global = context.global(tc);
     let key = v8::String::new(tc, "__dispatchTo").unwrap();
@@ -1624,7 +1770,13 @@ fn call_dispatch_to(
         return Err(anyhow!(error));
     }
     let ret = ret?;
-    read_response(tc, ret, Some(rx))
+    let mut response = read_response(tc, ret, Some(rx))?;
+    let writes_after = storage::write_position(scope);
+    response.write_position = match (writes_before, writes_after) {
+        (Some(before), Some(after)) if after > before => Some(after),
+        _ => None,
+    };
+    Ok(response)
 }
 
 /// An `RpcData` payload as the JS argument `__dispatchRpc` expects: a string
@@ -1880,6 +2032,7 @@ pub struct WorkerConfig {
     bindings: Vec<(String, String)>,
     r2_bindings: Vec<String>,
     ai_binding: Option<String>,
+    queue_bindings: Vec<(String, String)>,
     vars: Vec<(String, String)>,
     node: String,
     text: Vec<(String, String)>,
@@ -1887,6 +2040,9 @@ pub struct WorkerConfig {
     /// `[[services]]`: (binding name, target script, optional entrypoint).
     /// The target runs in this process; see [[service-bindings]].
     services: Vec<(String, String, Option<String>)>,
+    /// Private queue-dispatch bindings as (env name, queue, target script).
+    /// Only celld's embedded queue Worker receives these capabilities.
+    internal_queue_bindings: Vec<(String, String, String)>,
     asset_binding: Option<String>,
     /// `env` name of the Worker Loader binding, if this Worker may spawn
     /// dynamic isolates.
@@ -1908,6 +2064,8 @@ pub struct WorkerConfigOptions {
     pub bindings: Vec<(String, String)>,
     pub r2_bindings: Vec<String>,
     pub ai_binding: Option<String>,
+    /// Queue producer bindings as (`env` binding name, logical queue name).
+    pub queue_bindings: Vec<(String, String)>,
     pub vars: Vec<(String, String)>,
     pub node: String,
     pub text: Vec<(String, String)>,
@@ -1923,6 +2081,7 @@ impl WorkerConfig {
             bindings,
             r2_bindings,
             ai_binding,
+            queue_bindings,
             vars,
             node,
             text,
@@ -1935,11 +2094,13 @@ impl WorkerConfig {
             bindings,
             r2_bindings,
             ai_binding,
+            queue_bindings,
             vars,
             node,
             text,
             compat,
             services: Vec::new(),
+            internal_queue_bindings: Vec::new(),
             asset_binding: None,
             loader_binding: None,
             egress: EgressPolicy::Allow,
@@ -1978,6 +2139,11 @@ impl WorkerConfig {
         self
     }
 
+    pub fn with_internal_queue_bindings(mut self, bindings: Vec<(String, String, String)>) -> Self {
+        self.internal_queue_bindings = bindings;
+        self
+    }
+
     pub fn with_asset_binding(mut self, binding: Option<String>) -> Self {
         self.asset_binding = binding;
         self
@@ -1993,7 +2159,8 @@ pub struct Worker {
 pub struct WorkerIsolate {
     isolate: v8::OwnedIsolate,
     context: v8::Global<v8::Context>,
-    fetch: v8::Global<v8::Function>,
+    fetch: Option<v8::Global<v8::Function>>,
+    queue: Option<v8::Global<v8::Function>>,
     original_heap_limit: usize,
     runtime_state: Arc<ActorRuntimeState>,
 }
@@ -2040,6 +2207,7 @@ struct ActorRuntimeState {
     pending_puts: std::sync::Mutex<PendingPuts>,
     worker_exit_requested: AtomicBool,
     egress: EgressPolicy,
+    queue_dispatch: HashSet<(String, String)>,
 }
 
 struct ExecutionTermination {
@@ -2177,6 +2345,11 @@ impl Worker {
         let heap_limit_state = Arc::new(HeapLimitState::default());
         let runtime_state = Arc::new(ActorRuntimeState {
             egress: config.egress,
+            queue_dispatch: config
+                .internal_queue_bindings
+                .iter()
+                .map(|(_, queue, script)| (queue.clone(), script.clone()))
+                .collect(),
             ..Default::default()
         });
         let heap_limit_state_ptr =
@@ -2184,7 +2357,7 @@ impl Worker {
         isolate.set_slot(heap_limit_state);
         isolate.set_slot(runtime_state.clone());
         isolate.add_near_heap_limit_callback(near_heap_limit, heap_limit_state_ptr);
-        let (context, fetch) = {
+        let (context, fetch, queue) = {
             v8::scope!(let hs, &mut isolate);
             let context = v8::Context::new(hs, Default::default());
             let cs = &mut v8::ContextScope::new(hs, context);
@@ -2263,7 +2436,8 @@ impl Worker {
             // tell the harness which cells are local (route the rest cross-node)
             inject_routing(scope, owned.as_ref(), node)?;
 
-            // entry fetch
+            // Default-export handlers are independent: a queue-only Worker is
+            // valid, while an HTTP request to it fails at dispatch time.
             let dk = v8::String::new(scope, "default").unwrap();
             let default = ns
                 .get(scope, dk.into())
@@ -2271,11 +2445,25 @@ impl Worker {
                 .to_object(scope)
                 .ok_or_else(|| anyhow!("default not object"))?;
             let fk = v8::String::new(scope, "fetch").unwrap();
-            let f: v8::Local<v8::Function> = default
-                .get(scope, fk.into())
-                .ok_or_else(|| anyhow!("no fetch"))?
-                .try_into()
-                .map_err(|_| anyhow!("fetch not fn"))?;
+            let fetch: Option<v8::Local<v8::Function>> = match default.get(scope, fk.into()) {
+                None => None,
+                Some(value) if value.is_null_or_undefined() => None,
+                Some(value) => Some(
+                    value
+                        .try_into()
+                        .map_err(|_| anyhow!("default export fetch is not a function"))?,
+                ),
+            };
+            let qk = v8::String::new(scope, "queue").unwrap();
+            let queue: Option<v8::Local<v8::Function>> = match default.get(scope, qk.into()) {
+                None => None,
+                Some(value) if value.is_null_or_undefined() => None,
+                Some(value) => Some(
+                    value
+                        .try_into()
+                        .map_err(|_| anyhow!("default export queue is not a function"))?,
+                ),
+            };
 
             // Lets a self-targeted service binding invoke the handler in
             // this isolate instead of crossing to a pool thread.
@@ -2286,8 +2474,10 @@ impl Worker {
                     .get(scope, cell_key.into())
                     .and_then(|value| value.to_object(scope))
                 {
-                    let key = v8::String::new(scope, "selfFetch").unwrap();
-                    cell.set(scope, key.into(), f.into());
+                    if let Some(fetch) = fetch {
+                        let key = v8::String::new(scope, "selfFetch").unwrap();
+                        cell.set(scope, key.into(), fetch.into());
+                    }
                     // Optional scheduled handler, reached by a self-targeted
                     // service binding's scheduled().
                     let sk = v8::String::new(scope, "scheduled").unwrap();
@@ -2299,13 +2489,18 @@ impl Worker {
                     }
                 }
             }
-            (v8::Global::new(scope, context), v8::Global::new(scope, f))
+            (
+                v8::Global::new(scope, context),
+                fetch.map(|handler| v8::Global::new(scope, handler)),
+                queue.map(|handler| v8::Global::new(scope, handler)),
+            )
         };
         Ok(Worker {
             inner: Some(WorkerIsolate {
                 isolate,
                 context,
                 fetch,
+                queue,
                 original_heap_limit,
                 runtime_state,
             }),
@@ -2322,13 +2517,21 @@ impl Worker {
         {
             return Ok(());
         }
+        self.reload_isolate()
+            .map_err(|error| anyhow!("reload after process.exit: {error:#}"))
+    }
+
+    fn reload_isolate(&mut self) -> Result<()> {
         let config = self.config.clone();
         let owned = self.owned.clone();
         drop(self.inner.take());
-        let replacement = Self::load_config_owned(config, owned)
-            .map_err(|error| anyhow!("reload after process.exit: {error:#}"))?;
+        let replacement = Self::load_config_owned(config, owned)?;
         self.inner = replacement.inner;
         Ok(())
+    }
+
+    pub fn has_queue_handler(&self) -> bool {
+        self.queue.is_some()
     }
 
     /// Restore an idFromName() actor's human-readable identity before its
@@ -2668,7 +2871,12 @@ impl Worker {
         reply: tokio::sync::oneshot::Sender<Result<HttpResponse>>,
     ) {
         let context_g = self.context.clone();
-        let fetch = self.fetch.clone();
+        let Some(fetch) = self.fetch.clone() else {
+            let _ = reply.send(Err(anyhow!(
+                "Worker default export has no callable fetch handler"
+            )));
+            return;
+        };
         v8::scope!(let hs, &mut self.isolate);
         let context = v8::Local::new(hs, context_g);
         let cs = &mut v8::ContextScope::new(hs, context);
@@ -2757,7 +2965,12 @@ impl Worker {
         reply: tokio::sync::oneshot::Sender<Result<HttpResponse>>,
     ) {
         let context_g = self.context.clone();
-        let fetch = self.fetch.clone();
+        let Some(fetch) = self.fetch.clone() else {
+            let _ = reply.send(Err(anyhow!(
+                "Worker default export has no callable fetch handler"
+            )));
+            return;
+        };
         v8::scope!(let hs, &mut self.isolate);
         let context = v8::Local::new(hs, context_g);
         let cs = &mut v8::ContextScope::new(hs, context);
@@ -2832,6 +3045,75 @@ impl Worker {
         complete_fetch_event(tc, ret, Some(rx), None, None, active_request_id, reply);
         if let Some(request_id) = active_request_id {
             finish_incoming_request(tc, request_id);
+        }
+    }
+
+    /// Dispatch Cloudflare's module-worker `queue(batch, env, ctx)` event.
+    /// User failures are encoded in `QueueEventResult`; an `Err` therefore
+    /// means the delivery was not safely committed and every message retries.
+    pub fn dispatch_queue(&mut self, input: QueueEventInput) -> Result<QueueEventResult> {
+        if self.queue.is_none() {
+            return Err(anyhow!(
+                "Worker default export has no callable queue handler"
+            ));
+        }
+        let result = self.dispatch_queue_inner(input);
+        if result.is_err() {
+            if let Err(reload) = self.reload_isolate() {
+                return Err(anyhow!(
+                    "queue dispatch failed and isolate reload failed: {reload:#}"
+                ));
+            }
+        }
+        result
+    }
+
+    fn dispatch_queue_inner(&mut self, input: QueueEventInput) -> Result<QueueEventResult> {
+        let context_g = self.context.clone();
+        let queue = self.queue.clone().context("Worker has no queue handler")?;
+        let encoded = serde_json::to_string(&input).context("encode queue event")?;
+        v8::scope!(let hs, &mut self.isolate);
+        let context = v8::Local::new(hs, context_g);
+        let cs = &mut v8::ContextScope::new(hs, context);
+        let tc = std::pin::pin!(v8::TryCatch::new(cs));
+        let tc = &mut tc.init();
+        let global = context.global(tc);
+        let key = v8::String::new(tc, "__dispatchQueue").unwrap();
+        let dispatch: v8::Local<v8::Function> = global
+            .get(tc, key.into())
+            .ok_or_else(|| anyhow!("no native queue dispatcher"))?
+            .try_into()
+            .map_err(|_| anyhow!("native queue dispatcher is not a function"))?;
+        let handler = v8::Local::new(tc, queue);
+        let input = v8::String::new(tc, &encoded).context("queue event is too large")?;
+        let env = harness_env(tc)?;
+        let recv = v8::undefined(tc).into();
+        let Some(value) = dispatch.call(tc, recv, &[handler.into(), input.into(), env]) else {
+            return Err(take_execution_termination(tc)
+                .unwrap_or_else(|| anyhow!("native queue dispatch threw: {}", exc!(tc))));
+        };
+        let promise = value
+            .try_cast::<v8::Promise>()
+            .map_err(|_| anyhow!("native queue dispatcher did not return a promise"))?;
+        match run_loop_then(
+            tc,
+            promise,
+            None,
+            None,
+            None,
+            false,
+            queue_handler_budget(),
+            |tc, value| {
+                let encoded = value.to_rust_string_lossy(tc);
+                let result =
+                    serde_json::from_str(&encoded).context("decode native queue disposition")?;
+                Ok((result, None))
+            },
+        )? {
+            RunLoopOutcome::Complete(result) => Ok(result),
+            RunLoopOutcome::RequestCancelled => {
+                Err(anyhow!("queue dispatch was unexpectedly cancelled"))
+            }
         }
     }
 }
@@ -2925,6 +3207,8 @@ fn install_ops(scope: &mut v8::PinScope, context: v8::Local<v8::Context>) {
         "__sc_decode" => op_sc_decode,
         "__op_fetch" => op_fetch,
         "__asset_fetch" => op_asset_fetch,
+        "__queue_send" => op_queue_send,
+        "__queue_dispatch" => op_queue_dispatch,
         "__http_stream_read" => op_http_stream_read,
         "__http_stream_cancel" => op_http_stream_cancel,
         "__http_stream_tee" => op_http_stream_tee,
@@ -3271,6 +3555,7 @@ fn op_loader_load(
             bindings: Vec::new(),
             r2_bindings: Vec::new(),
             ai_binding: None,
+            queue_bindings: Vec::new(),
             vars: Vec::new(),
             node: String::new(),
             text: Vec::new(),
@@ -3760,6 +4045,263 @@ fn op_asset_fetch(
         }
     });
     rv.set(promise_for(scope, id));
+}
+
+/// Private bridge from the embedded queue Durable Object to a target
+/// Worker's native queue handler. Authorization is attached to the caller's
+/// isolate rather than inferred from a forgeable header or URL.
+fn op_queue_dispatch(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue<v8::Value>,
+) {
+    let queue = args.get(0).to_rust_string_lossy(scope);
+    let script = args.get(1).to_rust_string_lossy(scope);
+    let encoded = args.get(2).to_rust_string_lossy(scope);
+    let authorized = scope
+        .get_slot::<Arc<ActorRuntimeState>>()
+        .is_some_and(|state| {
+            state
+                .queue_dispatch
+                .contains(&(queue.clone(), script.clone()))
+        });
+    let parsed = serde_json::from_str::<QueueEventInput>(&encoded)
+        .map_err(|error| format!("invalid queue event: {error}"))
+        .and_then(|input| {
+            if input.queue != queue {
+                Err("queue event does not match its authorized binding".to_string())
+            } else {
+                Ok(input)
+            }
+        });
+    let id = match (authorized, parsed) {
+        (false, _) => asyncrt::enqueue(async {
+            Err::<String, String>("queue dispatch capability is not authorized".to_string())
+        }),
+        (true, Err(error)) => asyncrt::enqueue(async move { Err::<String, String>(error) }),
+        (true, Ok(input)) => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let sent = QUEUE_DISPATCH_TX.get().is_some_and(|sender| {
+                sender
+                    .send(QueueDispatchReq {
+                        queue,
+                        script,
+                        input,
+                        reply: tx,
+                    })
+                    .is_ok()
+            });
+            asyncrt::enqueue(async move {
+                if !sent {
+                    return Err("no queue dispatch channel".to_string());
+                }
+                match rx.await {
+                    Ok(Ok(result)) => serde_json::to_string(&result)
+                        .map_err(|error| format!("encode queue result: {error}")),
+                    Ok(Err(error)) => Err(format!("queue dispatch: {error:#}")),
+                    Err(error) => Err(format!("queue dispatcher dropped: {error}")),
+                }
+            })
+        }
+    };
+    rv.set(promise_for(scope, id));
+}
+
+pub(crate) const MAX_QUEUE_MESSAGE_BYTES: usize = 128 * 1024;
+const MAX_QUEUE_SEND_BATCH: usize = 100;
+const QUEUE_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(5);
+const QUEUE_RESULT_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// `__queue_send(queue, bodiesJson)` -> Promise<null>. The JS binding sends a
+/// JSON array of message bodies. Keeping the wire contract JSON-only is an
+/// intentional MVP boundary; native V8 serialization can be added without
+/// changing the NATS-facing queue contract later.
+fn op_queue_send(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue<v8::Value>,
+) {
+    let queue = args.get(0).to_rust_string_lossy(scope);
+    let bodies = args.get(1).to_rust_string_lossy(scope);
+    let message_ids = if args.length() > 2 && !args.get(2).is_null_or_undefined() {
+        Some(args.get(2).to_rust_string_lossy(scope))
+    } else {
+        None
+    };
+    let parsed = (|| -> Result<Vec<Vec<u8>>, String> {
+        let values: Vec<serde_json::Value> = serde_json::from_str(&bodies)
+            .map_err(|error| format!("invalid queue batch: {error}"))?;
+        if values.is_empty() || values.len() > MAX_QUEUE_SEND_BATCH {
+            return Err(format!(
+                "queue sendBatch requires between 1 and {MAX_QUEUE_SEND_BATCH} messages"
+            ));
+        }
+        values
+            .into_iter()
+            .map(|value| {
+                let encoded = serde_json::to_vec(&value)
+                    .map_err(|error| format!("encode queue message: {error}"))?;
+                if encoded.len() > MAX_QUEUE_MESSAGE_BYTES {
+                    return Err(format!(
+                        "queue message is {} bytes; maximum is {MAX_QUEUE_MESSAGE_BYTES}",
+                        encoded.len()
+                    ));
+                }
+                Ok(encoded)
+            })
+            .collect()
+    })();
+    let publisher = QUEUE_PUBLISHER.get().cloned();
+    let id = match parsed {
+        Err(error) => asyncrt::enqueue(async move {
+            if let Some(publisher) = publisher {
+                publisher
+                    .status
+                    .record_publish_request(&queue, 0, "configuration", Duration::ZERO);
+            }
+            Err::<String, _>(error)
+        }),
+        Ok(messages) => {
+            let message_ids = message_ids
+                .map(|encoded| parse_queue_message_ids(&encoded, messages.len()))
+                .transpose();
+            asyncrt::enqueue(async move {
+                let started = tokio::time::Instant::now();
+                let message_count = messages.len();
+                let publisher = publisher.ok_or_else(|| {
+                    QueuePublishError::new(
+                        "QUEUE_CONFIGURATION",
+                        "no queue publisher is configured",
+                        false,
+                    )
+                    .to_string()
+                })?;
+                let status = publisher.status.clone();
+                let mut submitted = false;
+                let result = async {
+                    let message_ids = message_ids.map_err(|error| {
+                        QueuePublishError::new("QUEUE_CONFIGURATION", error, false).to_string()
+                    })?;
+                    let pending_bytes = messages
+                        .iter()
+                        .try_fold(0_usize, |total, message| total.checked_add(message.len()))
+                        .and_then(|total| u32::try_from(total).ok())
+                        .ok_or_else(|| {
+                            QueuePublishError::new(
+                                "QUEUE_CONFIGURATION",
+                                "queue batch is too large to reserve publisher memory",
+                                false,
+                            )
+                            .to_string()
+                        })?;
+                    let permit = publisher
+                        .pending
+                        .clone()
+                        .try_acquire_many_owned(pending_bytes)
+                        .map_err(|_| {
+                            QueuePublishError::new(
+                                "QUEUE_FULL",
+                                "celld queue publisher backlog is full",
+                                true,
+                            )
+                            .to_string()
+                        })?;
+                    let sequence = QUEUE_PUBLISH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                    let id = format!("{}-{sequence}", publisher.id_prefix);
+                    let metrics = status.begin_publish_request(id.clone(), pending_bytes as usize);
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let enqueue = tokio::time::timeout(
+                        QUEUE_ENQUEUE_TIMEOUT,
+                        publisher.tx.clone().reserve_owned(),
+                    )
+                    .await
+                    .map_err(|_| {
+                        QueuePublishError::new(
+                            "QUEUE_OVERLOADED",
+                            "celld queue publisher request backlog is saturated",
+                            true,
+                        )
+                        .to_string()
+                    })?
+                    .map_err(|_| {
+                        QueuePublishError::new(
+                            "QUEUE_UNAVAILABLE",
+                            "queue publisher is shutting down",
+                            true,
+                        )
+                        .to_string()
+                    })?;
+                    enqueue.send(QueuePublishReq {
+                        id,
+                        queue: queue.clone(),
+                        messages,
+                        message_ids,
+                        reply: tx,
+                        pending_bytes: permit,
+                        metrics,
+                    });
+                    submitted = true;
+                    match tokio::time::timeout(QUEUE_RESULT_TIMEOUT, rx).await {
+                        Err(_) => Err(QueuePublishError::new(
+                            "QUEUE_TIMEOUT",
+                            "queue publish result deadline expired; delivery outcome is ambiguous",
+                            true,
+                        )
+                        .to_string()),
+                        Ok(Ok(Ok(()))) => Ok("null".to_string()),
+                        Ok(Ok(Err(error))) => Err(error.to_string()),
+                        Ok(Err(error)) => Err(QueuePublishError::new(
+                            "QUEUE_UNAVAILABLE",
+                            format!("queue publisher dropped: {error}"),
+                            true,
+                        )
+                        .to_string()),
+                    }
+                }
+                .await;
+                let outcome = queue_metric_outcome(&result);
+                status.record_publish_request(&queue, message_count, outcome, started.elapsed());
+                if !submitted {
+                    status.record_publish_messages(&queue, message_count, outcome);
+                }
+                result
+            })
+        }
+    };
+    rv.set(promise_for(scope, id));
+}
+
+fn queue_metric_outcome(result: &Result<String, String>) -> &'static str {
+    let Err(error) = result else {
+        return "accepted";
+    };
+    for (code, outcome) in [
+        ("QUEUE_UNAVAILABLE", "unavailable"),
+        ("QUEUE_TIMEOUT", "timeout"),
+        ("QUEUE_FULL", "full"),
+        ("QUEUE_OVERLOADED", "overloaded"),
+        ("QUEUE_PAUSED", "paused"),
+        ("QUEUE_CONFIGURATION", "configuration"),
+    ] {
+        if error.contains(code) {
+            return outcome;
+        }
+    }
+    "internal"
+}
+
+fn parse_queue_message_ids(encoded: &str, count: usize) -> Result<Vec<String>, String> {
+    let ids: Vec<String> = serde_json::from_str(encoded)
+        .map_err(|error| format!("invalid queue message IDs: {error}"))?;
+    if ids.len() != count {
+        return Err("queue message ID count does not match the message count".to_string());
+    }
+    for id in &ids {
+        if id.is_empty() || id.len() > 128 || id.bytes().any(|byte| byte.is_ascii_control()) {
+            return Err("queue idempotencyKey must contain 1-128 non-control bytes".to_string());
+        }
+    }
+    Ok(ids)
 }
 
 async fn next_http_stream_chunk(source: &mut HttpStreamSource) -> Result<Option<Vec<u8>>, String> {
@@ -6806,8 +7348,10 @@ fn build_env(scope: &mut v8::PinScope, config: &WorkerConfig) -> Result<()> {
     let bindings = config.bindings.as_slice();
     let r2_bindings = config.r2_bindings.as_slice();
     let ai_binding = config.ai_binding.as_deref();
+    let queue_bindings = config.queue_bindings.as_slice();
     let vars = config.vars.as_slice();
     let services = config.services.as_slice();
+    let internal_queue_bindings = config.internal_queue_bindings.as_slice();
     let asset_binding = config.asset_binding.as_deref();
     // call the harness: for each binding, env[bindingName] = makeNamespace(className)
     let src = {
@@ -6824,6 +7368,12 @@ fn build_env(scope: &mut v8::PinScope, config: &WorkerConfig) -> Result<()> {
         if let (Some(name), Ok(url)) = (ai_binding, std::env::var("CELLD_AI_URL")) {
             lines.push_str(&format!("e[{:?}] = __makeAiBinding({:?});\n", name, url));
         }
+        for (binding, queue) in queue_bindings {
+            lines.push_str(&format!(
+                "e[{:?}] = __makeQueueBinding({:?}, {:?});\n",
+                binding, binding, queue
+            ));
+        }
         for (binding, script, entrypoint) in services {
             let entrypoint = match entrypoint {
                 Some(name) => format!("{name:?}"),
@@ -6832,6 +7382,12 @@ fn build_env(scope: &mut v8::PinScope, config: &WorkerConfig) -> Result<()> {
             lines.push_str(&format!(
                 "e[{:?}] = __makeServiceBinding({:?}, {});\n",
                 binding, script, entrypoint
+            ));
+        }
+        for (binding, queue, script) in internal_queue_bindings {
+            lines.push_str(&format!(
+                "e[{:?}] = __makeInternalQueueBinding({:?}, {:?});\n",
+                binding, queue, script
             ));
         }
         for (name, value) in vars {

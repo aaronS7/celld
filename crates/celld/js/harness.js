@@ -476,6 +476,83 @@ globalThis.__makeAiBinding = (url) => ({
     return response.json();
   },
 });
+globalThis.QueueError = class QueueError extends Error {
+  constructor(message, code = "QUEUE_UNAVAILABLE", retryable = true) {
+    super(message);
+    this.name = "QueueError";
+    this.code = String(code);
+    this.retryable = Boolean(retryable);
+  }
+};
+const __queueSend = async (queue, bodies, messageIds = undefined) => {
+  try {
+    return await __queue_send(queue, bodies,
+      messageIds === undefined ? undefined : JSON.stringify(messageIds));
+  } catch (error) {
+    const marker = "__CELLD_QUEUE_ERROR__:";
+    const message = String(error && error.message || error);
+    const offset = message.indexOf(marker);
+    if (offset < 0) throw error;
+    try {
+      const detail = JSON.parse(message.slice(offset + marker.length));
+      throw new QueueError(detail.message, detail.code, detail.retryable);
+    } catch (decoded) {
+      if (decoded instanceof QueueError) throw decoded;
+      throw error;
+    }
+  }
+};
+// Queue producer bindings are JSON-only. The host publishes each encoded body
+// as its own JetStream message; send()/sendBatch() resolve only after the
+// server acknowledges persistence.
+globalThis.__makeQueueBinding = (binding, queue) => {
+  const options = (value) => {
+    value ??= {};
+    if (typeof value !== "object")
+      throw new TypeError(`Queue binding ${binding} options must be an object`);
+    if (value.delaySeconds !== undefined && value.delaySeconds !== 0)
+      throw new Error("Delayed queue delivery is not implemented in celld yet");
+    if (value.contentType !== undefined && value.contentType !== "json")
+      throw new Error("celld queue bindings currently support JSON messages only");
+    if (value.idempotencyKey !== undefined &&
+        (typeof value.idempotencyKey !== "string" ||
+         value.idempotencyKey.length < 1 || value.idempotencyKey.length > 128 ||
+         /[\u0000-\u001f\u007f]/.test(value.idempotencyKey)))
+      throw new TypeError("Queue idempotencyKey must contain 1-128 non-control characters");
+  };
+  const encode = (bodies) => {
+    for (const body of bodies) {
+      if (body === undefined)
+        throw new TypeError("celld queue messages must be JSON values, not undefined");
+    }
+    // Cycles and BigInt fail here with the native JSON error instead of being
+    // silently changed on their way to NATS.
+    return JSON.stringify(bodies);
+  };
+  return {
+    async send(body, sendOptions = {}) {
+      options(sendOptions);
+      const ids = sendOptions.idempotencyKey === undefined
+        ? undefined : [sendOptions.idempotencyKey];
+      await __queueSend(queue, encode([body]), ids);
+    },
+    async sendBatch(messages) {
+      if (!Array.isArray(messages) || messages.length < 1 || messages.length > 100)
+        throw new TypeError("Queue sendBatch requires between 1 and 100 messages");
+      const bodies = messages.map((message, index) => {
+        if (message === null || typeof message !== "object" || !("body" in message))
+          throw new TypeError(`Queue sendBatch message ${index} has no body`);
+        options(message);
+        return message.body;
+      });
+      const hasIds = messages.some((message) => message.idempotencyKey !== undefined);
+      if (hasIds && messages.some((message) => message.idempotencyKey === undefined))
+        throw new TypeError("Every Queue batch message needs an idempotencyKey when any one has it");
+      await __queueSend(queue, encode(bodies),
+        hasIds ? messages.map((message) => message.idempotencyKey) : undefined);
+    },
+  };
+};
 const __timers = new Map();
 globalThis.setTimeout = (cb, ms, ...a) => {
   const id = __timer_alloc();
@@ -837,7 +914,9 @@ class DurableObjectStorage {
   }
   async sync() {
     await Promise.resolve();
-    this._flushPendingPuts();
+    if (!this._flushPendingPuts()) return;
+    const position = __writePosition(this._scope);
+    if (position !== null) await __gateWrite(this._scope, position);
   }
   async setAlarm(t) {
     await Promise.resolve();
@@ -4352,7 +4431,8 @@ if (!globalThis.global) globalThis.global = globalThis;
 const __eventStack = [];
 globalThis.__registerWaitUntil = (promise) => {
   const event = __eventStack[__eventStack.length - 1];
-  const tracked = Promise.resolve(promise).catch((error) => {
+  const tracked = Promise.resolve(promise);
+  tracked.catch((error) => {
     console.error("waitUntil rejected", error);
   });
   if (event) event.waitUntil.push(tracked);
@@ -4376,6 +4456,150 @@ globalThis.__endEvent = () => {
   if (!event || event.waitUntil.length === 0) return null;
   return Promise.allSettled(event.waitUntil);
 };
+globalThis.__endQueueEvent = () => {
+  const event = __eventStack.pop();
+  if (!event || event.waitUntil.length === 0) return null;
+  return Promise.all(event.waitUntil);
+};
+
+const __queueRetryDelay = (options) => {
+  if (options === undefined) return null;
+  if (options === null || typeof options !== "object")
+    throw new TypeError("Queue retry options must be an object.");
+  const delay = options.delaySeconds;
+  if (delay === undefined) return null;
+  if (!Number.isInteger(delay) || delay < 1 || delay > 86400)
+    throw new RangeError(
+      "Queue retry delaySeconds must be an integer from 1 through 86400.");
+  return delay;
+};
+
+const __makeQueueEvent = (encoded) => {
+  const input = JSON.parse(encoded);
+  if (!input || typeof input.queue !== "string" || !Array.isArray(input.messages))
+    throw new TypeError("Invalid native queue event.");
+  const perMessage = new Map();
+  let batchDecision = null;
+  const ignored = (operation) =>
+    console.warn(`Ignoring conflicting queue disposition ${operation}.`);
+  const decideMessage = (id, kind, delaySeconds) => {
+    if (perMessage.has(id)) return ignored(`${kind}(${id})`);
+    if (kind === "retry" && batchDecision?.kind === "ack")
+      return ignored(`retry(${id})`);
+    if (kind === "ack" && batchDecision !== null)
+      return ignored(`ack(${id})`);
+    perMessage.set(id, { kind, delaySeconds });
+  };
+  const decideBatch = (kind, delaySeconds) => {
+    if (batchDecision !== null) {
+      if (batchDecision.kind !== kind) ignored(`${kind}All()`);
+      return;
+    }
+    batchDecision = { kind, delaySeconds };
+  };
+  const seen = new Set();
+  const messages = input.messages.map((source) => {
+    const id = String(source.id);
+    if (seen.has(id)) throw new TypeError(`Duplicate queue message id ${id}.`);
+    seen.add(id);
+    const message = {};
+    Object.defineProperties(message, {
+      id: { value: id, enumerable: true },
+      timestamp: { value: new Date(Number(source.timestamp)), enumerable: true },
+      body: { value: source.body, enumerable: true },
+      attempts: { value: Number(source.attempts), enumerable: true },
+      ack: { value: () => decideMessage(id, "ack", null), enumerable: true },
+      retry: {
+        value: (options) =>
+          decideMessage(id, "retry", __queueRetryDelay(options)),
+        enumerable: true,
+      },
+    });
+    return Object.freeze(message);
+  });
+  Object.freeze(messages);
+  const batch = {};
+  Object.defineProperties(batch, {
+    queue: { value: input.queue, enumerable: true },
+    messages: { value: messages, enumerable: true },
+    ackAll: {
+      value: () => decideBatch("ack", null),
+      enumerable: true,
+    },
+    retryAll: {
+      value: (options) =>
+        decideBatch("retry", __queueRetryDelay(options)),
+      enumerable: true,
+    },
+  });
+  Object.freeze(batch);
+  return {
+    batch,
+    result(ok, failureKind, failureDetail) {
+      const explicitAcks = [];
+      const explicitRetries = [];
+      for (const message of messages) {
+        const decision = perMessage.get(message.id) ?? batchDecision;
+        if (decision?.kind === "ack") explicitAcks.push(message.id);
+        else if (decision?.kind === "retry") {
+          const retry = { id: message.id };
+          if (decision.delaySeconds !== null)
+            retry.delaySeconds = decision.delaySeconds;
+          explicitRetries.push(retry);
+        }
+      }
+      return JSON.stringify({
+        ok,
+        ...(failureKind === null ? {} : { failureKind }),
+        ...(failureDetail === null ? {} : { failureDetail }),
+        explicitAcks,
+        explicitRetries,
+      });
+    },
+  };
+};
+
+globalThis.__dispatchQueue = async (handler, encoded, env) => {
+  const event = __makeQueueEvent(encoded);
+  const ctx = __beginEvent();
+  let ok = true;
+  let failureKind = null;
+  let failureDetail = null;
+  let returned;
+  try {
+    returned = handler(event.batch, env, ctx);
+  } catch (error) {
+    ok = false;
+    failureKind = "handler_throw";
+    failureDetail = String(error?.stack || error);
+  }
+  if (ok) {
+    try {
+      await returned;
+    } catch (error) {
+      ok = false;
+      failureKind = "handler_rejection";
+      failureDetail = String(error?.stack || error);
+    }
+  }
+  try {
+    const waitUntil = __endQueueEvent();
+    if (waitUntil !== null) await waitUntil;
+  } catch (error) {
+    if (ok) {
+      ok = false;
+      failureKind = "wait_until_rejection";
+      failureDetail = String(error?.stack || error);
+    }
+  }
+  return event.result(ok, failureKind, failureDetail);
+};
+
+globalThis.__makeInternalQueueBinding = (queue, script) => Object.freeze({
+  dispatch(input) {
+    return __queue_dispatch(queue, script, JSON.stringify(input)).then(JSON.parse);
+  },
+});
 // fs stub that behaves like a no-filesystem env: reads throw ENOENT and
 // existsSync is false, so the common `try { readFileSync } catch (ENOENT)`
 // fallbacks in real deps (e.g. pi-agent config) take their default path.

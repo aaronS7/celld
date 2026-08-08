@@ -415,9 +415,11 @@ pub async fn restore<C: ReplicaClient>(
     // Build the restore plan (replica.go:611).
     let infos = calc_restore_plan(client, txid).await?;
 
-    // Download every planned file's bytes, in plan order (replica.go:627-642).
-    // Validate each is at least header-sized first (replica.go:628-632).
-    let mut files: Vec<Vec<u8>> = Vec::with_capacity(infos.len());
+    if infos.is_empty() {
+        return Err(Error::Other("no matching backup files available".into()));
+    }
+
+    let mut restore = RestorePages::default();
     for info in &infos {
         if info.size < ltx::HEADER_SIZE as i64 {
             return Err(Error::Other(
@@ -436,15 +438,8 @@ pub async fn restore<C: ReplicaClient>(
             .open_ltx_file(info.level, info.min_txid, info.max_txid, 0, 0)
             .await
             .map_err(|e| Error::Other(format!("open ltx file: {e}").into()))?;
-        files.push(data);
+        restore.apply(&data)?;
     }
-
-    if files.is_empty() {
-        return Err(Error::Other("no matching backup files available".into()));
-    }
-
-    // Merge the files (compactor) and reconstruct the SQLite database image.
-    let image = build_database_image(&files)?;
 
     // Create the parent directory if needed (replica.go:649-655).
     if let Some(parent) = output_path.parent() {
@@ -455,7 +450,7 @@ pub async fn restore<C: ReplicaClient>(
 
     // Output to a temp file & atomically rename (replica.go:657-694).
     let tmp_output_path = append_ext(output_path, "tmp");
-    write_file_atomic(&tmp_output_path, output_path, &image)?;
+    restore.write_atomic(&tmp_output_path, output_path)?;
 
     Ok(())
 }
@@ -701,71 +696,100 @@ fn slice_max_txid(infos: &[FileInfo]) -> TXID {
 /// `DecodeDatabaseTo` then writes pages `1..=Commit`, zero-filling the lock page
 /// (decoder.go:236-254). Every input is fully decoded + checksum-verified first
 /// (`decode_file`), so a corrupt download is caught here.
-fn build_database_image(files: &[Vec<u8>]) -> Result<Vec<u8>> {
-    // Decode + verify each input, gathering its header and pages.
-    let mut headers: Vec<ltx::Header> = Vec::with_capacity(files.len());
-    let mut page_sets: Vec<Vec<(u32, Vec<u8>)>> = Vec::with_capacity(files.len());
-    for data in files {
-        let decoded = ltx::decode_file(data)?;
-        let pages = ltx::decode_file_pages(data)?;
-        headers.push(decoded.header);
-        page_sets.push(pages);
-    }
+#[derive(Default)]
+struct RestorePages {
+    page_size: Option<u32>,
+    commit: u32,
+    pages: HashMap<u32, Vec<u8>>,
+}
 
-    // Validate page sizes match across inputs (compactor.go:95-97).
-    let page_size = headers[0].page_size;
-    for h in &headers {
-        if h.page_size != page_size {
+impl RestorePages {
+    fn apply(&mut self, data: &[u8]) -> Result<()> {
+        let header = ltx::decode_file(data)?.header;
+        if self
+            .page_size
+            .is_some_and(|page_size| page_size != header.page_size)
+        {
             return Err(Error::Other(
                 format!(
                     "input files have mismatched page sizes: {} != {}",
-                    page_size, h.page_size
+                    self.page_size.unwrap(),
+                    header.page_size
                 )
                 .into(),
             ));
         }
+        self.page_size = Some(header.page_size);
+        self.commit = header.commit;
+        for (pgno, page) in ltx::decode_file_pages(data)? {
+            self.pages.insert(pgno, page);
+        }
+        Ok(())
     }
 
-    // The final database size is the last input's Commit (compactor.go:108-118).
-    let commit = headers[headers.len() - 1].commit;
-    let page_size_usize = page_size as usize;
-    let lock = ltx::lock_pgno(page_size);
-
-    // Merge: for each page number, the latest input that carries it wins. Iterate
-    // inputs in order, overwriting — the last write for a pgno is the newest
-    // input's, matching the compactor's newest-first selection (compactor.go:203-224).
-    // Pages beyond the final Commit are skipped (compactor.go:217).
-    let mut merged: HashMap<u32, Vec<u8>> = HashMap::new();
-    for pages in &page_sets {
-        for (pgno, data) in pages {
-            if *pgno > commit {
-                continue; // out of range of the final database size
-            }
-            merged.insert(*pgno, data.clone());
-        }
-    }
-
-    // Reconstruct the database image: pages 1..=commit, lock page zero-filled
-    // (decoder.go:236-254). A non-lock page missing from the merge means the
-    // backup chain is incomplete.
-    let mut image = Vec::with_capacity(commit as usize * page_size_usize);
-    let zero_page = vec![0u8; page_size_usize];
-    for pgno in 1..=commit {
-        if pgno == lock {
-            image.extend_from_slice(&zero_page);
-            continue;
-        }
-        match merged.get(&pgno) {
-            Some(data) => image.extend_from_slice(data),
-            None => {
+    fn layout(&self) -> Result<(usize, u32)> {
+        let page_size = self
+            .page_size
+            .ok_or_else(|| Error::Other("no matching backup files available".into()))?;
+        let lock = ltx::lock_pgno(page_size);
+        for pgno in 1..=self.commit {
+            if pgno != lock && !self.pages.contains_key(&pgno) {
                 return Err(Error::Other(
                     format!("missing page {pgno} in restore plan (incomplete backup)").into(),
                 ));
             }
         }
+        Ok((page_size as usize, lock))
     }
 
-    Ok(image)
+    fn write_atomic(&self, tmp_path: &Path, final_path: &Path) -> Result<()> {
+        use std::io::Write;
+
+        let (page_size, lock) = self.layout()?;
+        let zero_page = vec![0_u8; page_size];
+        let result = (|| -> Result<()> {
+            let mut file = std::fs::File::create(tmp_path)?;
+            for pgno in 1..=self.commit {
+                if pgno == lock {
+                    file.write_all(&zero_page)?;
+                } else {
+                    file.write_all(&self.pages[&pgno])?;
+                }
+            }
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(tmp_path, final_path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(tmp_path);
+        }
+        result
+    }
+
+    #[cfg(test)]
+    fn image(&self) -> Result<Vec<u8>> {
+        let (page_size, lock) = self.layout()?;
+        let zero_page = vec![0_u8; page_size];
+        let mut image = Vec::with_capacity(self.commit as usize * page_size);
+        for pgno in 1..=self.commit {
+            if pgno == lock {
+                image.extend_from_slice(&zero_page);
+            } else {
+                image.extend_from_slice(&self.pages[&pgno]);
+            }
+        }
+        Ok(image)
+    }
+}
+
+#[cfg(test)]
+fn build_database_image(files: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let mut restore = RestorePages::default();
+    for data in files {
+        restore.apply(data)?;
+    }
+    restore.image()
 }
 
 /// Appends `ext` to `path` as a literal suffix (`p` → `p.tmp`), the way Go's
@@ -776,25 +800,6 @@ fn append_ext(path: &Path, ext: &str) -> PathBuf {
     s.push(".");
     s.push(ext);
     PathBuf::from(s)
-}
-
-/// Writes `data` to `tmp_path`, fsyncs, then renames onto `final_path` — the
-/// crash-consistent atomic-write idiom (replica.go:661-694). On any failure the
-/// temp file is removed.
-fn write_file_atomic(tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<()> {
-    use std::io::Write;
-    let result = (|| -> Result<()> {
-        let mut f = std::fs::File::create(tmp_path)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(tmp_path, final_path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(tmp_path);
-    }
-    result
 }
 
 #[cfg(test)]
@@ -994,6 +999,27 @@ mod tests {
             2 * page_size as usize,
             "shrunk to commit=2; pages 3-5 dropped"
         );
+    }
+
+    #[test]
+    fn restore_pages_memory_tracks_database_not_chain_length() {
+        let page_size = 512_u32;
+        let mut restore = RestorePages::default();
+        restore
+            .apply(&build_snapshot_ltx(TXID(1), page_size, 4))
+            .unwrap();
+        for txid in 2..=1_002 {
+            restore
+                .apply(&build_incremental_ltx(
+                    TXID(txid),
+                    TXID(txid),
+                    page_size,
+                    2,
+                    (txid % 251) as u8,
+                ))
+                .unwrap();
+        }
+        assert_eq!(restore.pages.len(), 4);
     }
 
     // restore() reconstructs a DB byte-image equal to decoding the snapshot alone

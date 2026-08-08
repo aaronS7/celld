@@ -22,11 +22,12 @@ gaps have marks below.
 | **Workers** | Module Workers: `fetch`, JS RPC, service bindings, Durable Object bindings, `vars`. |
 | **Durable Objects** | The stateful core. SQLite storage, alarms, inbound hibernatable WebSockets, outbound `ws:`/`wss:` WebSocket clients (constructor and `fetch()` upgrade), one writer for each cell, names as addresses, RPC methods on stubs. |
 | **Static assets** | Immutable files, served from the fleet bucket: `assets.directory`, `binding`, `html_handling`, `not_found_handling`, `run_worker_first`, plus `_headers` and `_redirects`. An asset-only project deploys without a Worker. |
+| **Queues (experimental)** | JSON producer bindings and native module-Worker `queue(batch, env, ctx)` consumers over NATS JetStream, plus an opt-in embedded Durable Object backend for low-volume pilots. See [NATS queue bindings](#nats-queue-bindings). |
 | **Worker Loader (Code Mode)** | Experimental. Bind a loader with `CELLD_WORKER_LOADER`. A Worker can then start sandboxed isolates at runtime. See [Dynamic Worker loading](#dynamic-worker-loading-code-mode). |
 
 Planned: **D1** (a D1 database is a Durable Object with a SQL API; celld
-already has the hard part), **Workflows** (durable execution over cells
-and alarms), **Queues** (a Durable Object shape; if demand appears).
+already has the hard part) and **Workflows** (durable execution over cells
+and alarms).
 
 Not planned: **KV** (a different consistency model), **R2** (celld runs
 *on* blob storage; celld does not provide blob storage; declared
@@ -46,9 +47,9 @@ by category:
 | API | status |
 | --- | --- |
 | Fetch, Request, Response, Headers | **Yes.** Gaps: `Response.redirect()`, `Response.error()`, and the `cache` request option are missing. |
-| Bindings (`env`) | **Yes** for Durable Objects, service bindings, `vars`, assets. Other binding types are out of scope (see Services). |
+| Bindings (`env`) | **Yes** for Durable Objects, service bindings, `vars`, assets, and experimental JSON queue producers. Other binding types are out of scope (see Services). |
 | Context (`ctx`) | **Yes**: `waitUntil`, `props`, `exports`. `passThroughOnException()` is accepted but has no effect. There is no CDN behind it. |
-| Handlers | `fetch`, `alarm`, `webSocketMessage`/`Close`/`Error`, RPC methods. **No** `scheduled` (cron), `queue`, `tail`, or `email` handlers. |
+| Handlers | `fetch`, experimental `queue`, `alarm`, `webSocketMessage`/`Close`/`Error`, RPC methods. **No** `scheduled` (cron), `tail`, or `email` handlers. |
 | RPC | **Yes**, for most of the surface. See [RPC](#rpc). |
 | Streams | **Yes.** This includes byte streams, BYOB readers, `tee`/`pipeTo`/`pipeThrough`, `IdentityTransformStream`, `FixedLengthStream`, and `CompressionStream`/`DecompressionStream`. Gap: `ReadableStream.from()`. |
 | Encoding | **Yes**: `TextEncoder`/`TextDecoder` (legacy encodings included), encoder and decoder streams, `atob`/`btoa`. |
@@ -63,6 +64,147 @@ by category:
 | HTMLRewriter | **No.** |
 | TCP sockets (`cloudflare:sockets`) | **No.** Known silent gap: `connect()` currently gives an inert stub. It does not throw. |
 | EventSource, MessageChannel, BroadcastChannel | **No.** The classes exist so that bundles load, but they do nothing. |
+
+## NATS queue bindings
+
+Queue bindings require NATS with JetStream enabled. JetStream, not the celld
+fleet bucket, is the source of truth for queued messages. Production nodes
+need the same comma-separated `CELLD_NATS_URLS` seed list and the same stable
+`CELLD_NATS_NAMESPACE`. The namespace separates fleets sharing a NATS account;
+changing it creates an empty, separate set of streams. Production connections
+require TLS unless `CELLD_NATS_ALLOW_INSECURE=on` is explicitly set. Local mode
+defaults to `nats://127.0.0.1:4222`, namespace `celld-local`, and can use
+`CELLD_NATS_URL` as a single-server compatibility alias.
+
+The supported Wrangler shape declares producers and consumers in `queues`,
+and durable capacity in the celld extension:
+
+```json
+{
+  "queues": {
+    "producers": [
+      { "binding": "TASKS", "queue": "invoice-analysis-v3" }
+    ],
+    "consumers": [
+      {
+        "queue": "invoice-analysis-v3",
+        "max_batch_size": 10,
+        "max_batch_timeout": 2,
+        "max_retries": 3
+      }
+    ]
+  },
+  "celld": {
+    "queues": {
+      "invoice-analysis-v3": {
+        "max_bytes": 10737418240,
+        "max_messages": 1000000,
+        "max_age_seconds": 604800
+      }
+    }
+  }
+}
+```
+
+Every producer or consumer gets a normalized policy in deployment metadata.
+The defaults are 10 GiB, 1,000,000 messages, and no age expiry. A policy can
+set `max_bytes` from 1 MiB–1 TiB, `max_messages` from 1–100,000,000, and
+`max_age_seconds` from 60 seconds through 365 days. Operator ceilings in
+`CELLD_NATS_POLICY_MAX_BYTES`, `CELLD_NATS_POLICY_MAX_MESSAGES`, and
+`CELLD_NATS_POLICY_MAX_AGE_S` can make deployment policy stricter on every
+node. Conflicting policies or more than one consumer for a logical queue in a
+fleet stop startup.
+
+celld provisions one file-backed WorkQueue stream and one file-backed DLQ
+stream for each logical queue. Their names and subjects are hashes of the
+namespace and queue name, so queue names cannot inject NATS wildcards and two
+namespaces cannot share work accidentally. `CELLD_NATS_REPLICAS` defaults to
+three. Both streams reject new messages at their byte or message limit rather
+than evicting old work. The primary stream accepts messages up to 128 KiB; the
+DLQ envelope accepts up to 256 KiB. `max_age_seconds` applies to the primary
+backlog; the DLQ has no automatic age expiry so failed work remains available
+for incident handling. A producer-only queue is provisioned even when no
+consumer exists.
+
+Producers expose `await env.TASKS.send(jsonValue)` and
+`await env.TASKS.sendBatch([{ body: jsonValue }])`. A caller can supply a
+stable logical identifier with `send(body, { idempotencyKey })` or an
+`idempotencyKey` on every batch item. Each promise resolves only after
+JetStream acknowledges persistence. celld bounds pending publisher data and
+concurrent ACKs, maps the optional stable key to `Nats-Msg-Id`, and retries an
+ambiguous persistence result. Batches contain at most 100 messages and are not
+atomic: an error can follow an already persisted prefix. Only JSON content is
+implemented; delayed delivery, non-JSON content types, and native V8
+serialization fail explicitly. Rejections use a JavaScript `QueueError` with
+one of these codes:
+
+| code | meaning |
+| --- | --- |
+| `QUEUE_FULL` | The durable stream limit rejected new work |
+| `QUEUE_OVERLOADED` | celld's bounded pending-publish bridge is saturated |
+| `QUEUE_PAUSED` | Lifecycle policy has paused queue ingress |
+| `QUEUE_UNAVAILABLE` | NATS or JetStream rejected the publish for another reason |
+| `QUEUE_TIMEOUT` | celld did not receive a persistence ACK before its deadline |
+| `QUEUE_CONFIGURATION` | The binding has no provisioned logical queue |
+
+All queue errors expose `retryable`; configuration errors are not retryable.
+Applications should still use bounded retries because a full queue needs
+capacity or consumer progress, not a tight publish loop.
+
+Every node pulls from the same durable consumer for a logical queue, so a
+message is delivered to one node, with at-least-once semantics. A consumer is
+a normal module Worker handler:
+
+```js
+export default {
+  async queue(batch, env, ctx) {
+    for (const message of batch.messages) {
+      try {
+        await env.JOBS.getByName(message.body.jobId).run(message.body);
+        message.ack();
+      } catch {
+        message.retry({ delaySeconds: 5 });
+      }
+    }
+    ctx.waitUntil(reportBatch(batch.queue));
+  },
+};
+```
+
+`batch.queue`, `batch.messages`, message `id`, `body`, `attempts`, and
+`timestamp` (`Date`) match the Cloudflare consumer shape. Messages expose
+`ack()` and `retry()`, and the batch exposes `ackAll()` and `retryAll()`.
+Retry delays are optional integers from 1 through 86,400 seconds. These
+methods synchronously stage intent; they do not perform transport I/O.
+
+A successful handler plus successful `ctx.waitUntil()` work implicitly ACKs
+untouched messages. A throw, rejected handler promise, or rejected
+`waitUntil()` retries untouched messages. Explicit per-message or batch
+decisions survive a later ordinary JavaScript failure. Process exit, isolate
+failure, shutdown, or an internal dispatch failure leaves uncommitted work for
+redelivery. While a NATS handler runs, celld sends progress ACKs. Successful
+NATS settlement uses server-confirmed per-message ACKs with at most 32
+confirmations in flight; confirmation failure is ambiguous and can redeliver.
+The embedded backend applies the same visible decisions in one queue-shard
+transaction.
+
+After `max_retries`, celld first publishes a versioned envelope to the queue's
+DLQ with an idempotent message ID and then ACKs the source. If the DLQ publish
+fails or the DLQ is full, celld keeps and NAKs the source instead of losing it.
+There is not yet a Worker DLQ binding; operators can inspect or consume the
+DLQ through JetStream. Job code must be idempotent and must finish its
+authoritative durable writes before its handler and tracked work resolve.
+
+Queue deployments require manifest feature `queues-nats-v2`, so
+an older daemon fails closed rather than loading a deployment with different
+stream semantics. See the [production NATS runbook](nats-queues-production.md)
+for TLS, credentials, sizing, monitoring, backup, and rolling maintenance.
+Set `CELLD_QUEUE_BACKEND=embedded` only for an explicitly approved low-volume
+profile. It keeps queue-shard state in Durable Object SQLite and the fleet
+bucket, but has different throughput, cost, and recovery characteristics. The
+[consumer compatibility matrix](queues/07-cloudflare-consumer-compatibility.md)
+lists the remaining producer and platform divergences; see also the
+[embedded backend design](queues/06-embedded-backend.md).
 
 ## RPC
 
@@ -130,7 +272,7 @@ rather than reported as enabled, and celld accepts it without effect.
 and accepts `wrangler.jsonc` or `wrangler.json`, not `wrangler.toml`.
 The available config keys are `name`, `main`,
 `compatibility_date`, `compatibility_flags`, `durable_objects`,
-`migrations`, `assets`, `services`, and `vars`. An asset-only project can
+`migrations`, `assets`, `services`, `queues`, `celld`, and `vars`. An asset-only project can
 omit `main`. celld refuses symlinks and special files in the asset
 directory, and `.assetsignore` still needs Wrangler. Each other key —
 `routes`, `kv_namespaces`, `triggers`, and the rest — stops the deploy

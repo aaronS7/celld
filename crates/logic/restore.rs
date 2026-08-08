@@ -27,4 +27,3 @@ pub type Epoch = u64;
 pub fn previous_epoch_reusable(epoch: Epoch, took_over: bool) -> bool {
     epoch > 1 && !took_over
 }
-

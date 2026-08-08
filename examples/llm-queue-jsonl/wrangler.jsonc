@@ -1,0 +1,33 @@
+{
+  "name": "llm-queue-jsonl",
+  "main": "index.js",
+  "compatibility_date": "2026-08-07",
+  "vars": {
+    "LLM_GATEWAY_URL": "https://llm.int.exe.xyz/v1/responses",
+    "LLM_MODEL": "gpt-5.6-luna",
+    "JSONL_SINK_URL": "http://127.0.0.1:19688/append",
+    "JSONL_SINK_TOKEN": "local-demo-only"
+  },
+  "queues": {
+    "producers": [
+      { "binding": "SUMMARIZED_WORK", "queue": "llm-summaries" }
+    ],
+    "consumers": [
+      {
+        "queue": "llm-summaries",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 5
+      }
+    ]
+  },
+  "celld": {
+    "queues": {
+      "llm-summaries": {
+        "max_bytes": 67108864,
+        "max_messages": 10000,
+        "max_age_seconds": 604800
+      }
+    }
+  }
+}

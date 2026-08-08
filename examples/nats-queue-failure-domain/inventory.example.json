@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "topology": {
+    "id": "replace-with-operator-topology-id",
+    "failureDomainEvidence": "Replace with a ticket or document that establishes independent placement.",
+    "natsReplicas": 3,
+    "tls": true,
+    "mutualTls": true
+  },
+  "nodes": [
+    {
+      "name": "queue-a",
+      "natsServerName": "nats-1",
+      "failureDomain": "replace-domain-a",
+      "sshTarget": "queue-a.example.invalid",
+      "jetstreamDevice": "replace-device-a",
+      "endpoints": {
+        "natsClient": "tls://queue-a.example.invalid:4222",
+        "natsMonitor": "https://queue-a.example.invalid:8222",
+        "celld": "https://queue-a.example.invalid"
+      },
+      "commands": {
+        "probe": ["sudo", "systemctl", "is-active", "nats-server", "celld"],
+        "versions": ["/usr/local/bin/celld-queue-versions"],
+        "stopNats": ["sudo", "systemctl", "stop", "nats-server"],
+        "startNats": ["sudo", "systemctl", "start", "nats-server"],
+        "stopCelld": ["sudo", "systemctl", "stop", "celld"],
+        "startCelld": ["sudo", "systemctl", "start", "celld"]
+      }
+    },
+    {
+      "name": "queue-b",
+      "natsServerName": "nats-2",
+      "failureDomain": "replace-domain-b",
+      "sshTarget": "queue-b.example.invalid",
+      "jetstreamDevice": "replace-device-b",
+      "endpoints": {
+        "natsClient": "tls://queue-b.example.invalid:4222",
+        "natsMonitor": "https://queue-b.example.invalid:8222",
+        "celld": "https://queue-b.example.invalid"
+      },
+      "commands": {
+        "probe": ["sudo", "systemctl", "is-active", "nats-server", "celld"],
+        "versions": ["/usr/local/bin/celld-queue-versions"],
+        "stopNats": ["sudo", "systemctl", "stop", "nats-server"],
+        "startNats": ["sudo", "systemctl", "start", "nats-server"],
+        "stopCelld": ["sudo", "systemctl", "stop", "celld"],
+        "startCelld": ["sudo", "systemctl", "start", "celld"]
+      }
+    },
+    {
+      "name": "queue-c",
+      "natsServerName": "nats-3",
+      "failureDomain": "replace-domain-c",
+      "sshTarget": "queue-c.example.invalid",
+      "jetstreamDevice": "replace-device-c",
+      "endpoints": {
+        "natsClient": "tls://queue-c.example.invalid:4222",
+        "natsMonitor": "https://queue-c.example.invalid:8222",
+        "celld": "https://queue-c.example.invalid"
+      },
+      "commands": {
+        "probe": ["sudo", "systemctl", "is-active", "nats-server", "celld"],
+        "versions": ["/usr/local/bin/celld-queue-versions"],
+        "stopNats": ["sudo", "systemctl", "stop", "nats-server"],
+        "startNats": ["sudo", "systemctl", "start", "nats-server"],
+        "stopCelld": ["sudo", "systemctl", "stop", "celld"],
+        "startCelld": ["sudo", "systemctl", "start", "celld"]
+      }
+    }
+  ],
+  "workload": {
+    "publishUrl": "https://queue-ingress.example.invalid/enqueue",
+    "oracleUrl": "https://queue-oracle.example.invalid",
+    "messages": 100,
+    "payload": {}
+  },
+  "httpTls": {
+    "caFile": "/run/secrets/queue-test-ca.pem",
+    "certificateFile": "/run/secrets/queue-test-client.pem",
+    "keyFile": "/run/secrets/queue-test-client-key.pem"
+  },
+  "slos": {
+    "publishAckP95Ms": 250,
+    "singleMemberFailoverMs": 10000,
+    "recoveryMs": 30000,
+    "oldestMessageAgeMs": 60000,
+    "restoreRtoMs": 300000
+  }
+}

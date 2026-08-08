@@ -372,6 +372,7 @@ async fn load_worker_from_pointer(
         &get_string(bucket, &format!("{}/manifest.json", pointer.prefix)).await?,
     )
     .context("decode deployment manifest")?;
+    validate_required_features(&manifest)?;
     let src = match manifest.main_module.as_deref() {
         Some(main) => get_string(bucket, &format!("{}/{main}", pointer.prefix)).await?,
         None if manifest.assets.is_some() => {
@@ -406,6 +407,16 @@ async fn load_worker_from_pointer(
         bindings(&manifest, "ai")
             .find_map(|binding| binding.get("name")?.as_str().map(str::to_string)),
     );
+    let queue_bindings = bindings(&manifest, "queue")
+        .filter_map(|binding| {
+            Some((
+                binding.get("name")?.as_str()?.to_string(),
+                binding.get("queue_name")?.as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    let queue_consumers = queue_consumers(&manifest)?;
+    let queue_policies = queue_policies(&manifest)?;
     let services = service_bindings(&manifest);
     let vars = worker_vars(&manifest)?;
     let compat = crate::worker_compat(&manifest.raw_metadata);
@@ -434,6 +445,7 @@ async fn load_worker_from_pointer(
             bindings: do_bindings,
             r2_bindings,
             ai_binding,
+            queue_bindings,
             vars,
             node,
             text,
@@ -443,7 +455,18 @@ async fn load_worker_from_pointer(
         asset_binding,
         assets,
         services,
+        queue_consumers,
+        queue_policies,
     })
+}
+
+fn validate_required_features(manifest: &Manifest) -> anyhow::Result<()> {
+    for feature in &manifest.required_features {
+        if feature != "assets-v1" && feature != crate::queue::REQUIRED_FEATURE {
+            bail!("unsupported deployment feature: {feature}");
+        }
+    }
+    Ok(())
 }
 
 /// Apply celld's manifest-first precedence for the optional AI binding.
@@ -459,6 +482,8 @@ pub struct LoadedDeployment {
     pub asset_binding: Option<String>,
     pub assets: Option<crate::assets::AssetResolver>,
     pub services: Vec<(String, String, Option<String>)>,
+    pub queue_consumers: Vec<crate::queue::QueueConsumerConfig>,
+    pub queue_policies: Vec<crate::queue::QueuePolicy>,
 }
 
 fn bindings<'a>(
@@ -489,6 +514,28 @@ fn service_bindings(manifest: &Manifest) -> Vec<(String, String, Option<String>)
             ))
         })
         .collect()
+}
+
+fn queue_consumers(manifest: &Manifest) -> anyhow::Result<Vec<crate::queue::QueueConsumerConfig>> {
+    let Some(value) = manifest
+        .raw_metadata
+        .get("queues")
+        .and_then(|queues| queues.get("consumers"))
+    else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_value(value.clone()).context("decode queue consumer metadata")
+}
+
+fn queue_policies(manifest: &Manifest) -> anyhow::Result<Vec<crate::queue::QueuePolicy>> {
+    let Some(value) = manifest
+        .raw_metadata
+        .get("queues")
+        .and_then(|queues| queues.get("policies"))
+    else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_value(value.clone()).context("decode queue policy metadata")
 }
 
 fn worker_vars(manifest: &Manifest) -> anyhow::Result<Vec<(String, String)>> {

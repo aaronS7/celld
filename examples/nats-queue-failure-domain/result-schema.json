@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://celld.dev/schemas/queue-failure-domain-result-v1.json",
+  "title": "celld queue failure-domain result",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schemaVersion",
+    "runId",
+    "startedAtMs",
+    "finishedAtMs",
+    "durationMs",
+    "outcome",
+    "topology",
+    "versions",
+    "cases",
+    "faultTimeline",
+    "workload",
+    "artifacts",
+    "signature"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "runId": { "type": "string", "minLength": 1 },
+    "startedAtMs": { "type": "integer", "minimum": 0 },
+    "finishedAtMs": { "type": "integer", "minimum": 0 },
+    "durationMs": { "type": "integer", "minimum": 0 },
+    "outcome": { "enum": ["passed", "failed"] },
+    "topology": {
+      "type": "object",
+      "required": ["kind", "natsReplicas", "tls", "mutualTls"],
+      "properties": {
+        "kind": { "type": "string", "minLength": 1 },
+        "natsReplicas": { "const": 3 },
+        "tls": { "const": true },
+        "mutualTls": { "const": true }
+      }
+    },
+    "versions": { "type": "object" },
+    "cases": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["name", "startedAtMs", "finishedAtMs", "status"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["passed", "failed"] }
+        }
+      }
+    },
+    "faultTimeline": { "type": "array" },
+    "workload": {
+      "type": "object",
+      "required": ["accepted", "rejected", "ambiguous"]
+    },
+    "reconciliation": {
+      "type": "object",
+      "required": [
+        "accepted",
+        "completed",
+        "pending",
+        "deadLettered",
+        "unaccounted",
+        "duplicateDeliveries",
+        "duplicateApplicationEffects"
+      ]
+    },
+    "artifacts": { "type": "array" },
+    "signature": {
+      "type": "object",
+      "required": ["algorithm", "trust", "publicKey", "file"],
+      "properties": {
+        "algorithm": { "const": "rsa-sha256" },
+        "trust": { "enum": ["operator", "ephemeral-test-key"] },
+        "publicKey": { "const": "result-public-key.pem" },
+        "file": { "const": "result.sig" }
+      }
+    }
+  }
+}

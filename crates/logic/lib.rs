@@ -2070,7 +2070,6 @@ impl State {
         }
     }
 
-
     /// An activation effect outlived its deadline.
     ///
     /// Expiry deliberately reuses each stage's own failure handling rather

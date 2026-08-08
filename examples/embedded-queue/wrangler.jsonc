@@ -1,0 +1,45 @@
+{
+  "name": "embedded-queue-example",
+  "main": "index.js",
+  "compatibility_date": "2026-08-01",
+  "queues": {
+    "producers": [
+      { "binding": "TASKS", "queue": "tasks" },
+      { "binding": "BACKLOG", "queue": "backlog" },
+      { "binding": "TINY", "queue": "tiny" }
+    ],
+    "consumers": [
+      {
+        "queue": "tasks",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 2
+      },
+      {
+        "queue": "tiny",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 2
+      }
+    ]
+  },
+  "celld": {
+    "queues": {
+      "tasks": {
+        "max_bytes": 10485760,
+        "max_messages": 1000,
+        "max_age_seconds": 86400
+      },
+      "backlog": {
+        "max_bytes": 1048576,
+        "max_messages": 2,
+        "max_age_seconds": 86400
+      },
+      "tiny": {
+        "max_bytes": 1048576,
+        "max_messages": 4,
+        "max_age_seconds": 86400
+      }
+    }
+  }
+}

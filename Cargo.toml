@@ -4,13 +4,13 @@
 resolver = "2"
 members = ["crates/*"]
 
-# Size-tuned: fat LTO prunes unused dependency code, panic=abort drops
-# unwind tables. opt-level "s" (not "z") — measure RPS before trading further.
+# Size-tuned, while retaining unwinding so supervised task panics can be
+# classified and drained before the process exits.
 [profile.release]
 lto = "fat"
 codegen-units = 1
 opt-level = "s"
-panic = "abort"
+panic = "unwind"
 strip = true
 
 # The lab fast loop: release optimization minus the fat-LTO relink that
@@ -28,6 +28,7 @@ incremental = true
 aes-gcm = "0.10"
 anyhow = "1"
 async-trait = "0.1"
+async-nats = { version = "0.50", default-features = false, features = ["jetstream", "kv", "nkeys", "ring", "server_2_10", "server_2_11"] }
 axum = { version = "0.7", features = ["multipart"] }
 base64 = "0.22"
 bytes = "1"

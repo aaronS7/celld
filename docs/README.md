@@ -38,6 +38,10 @@ the bucket.
 - [Add nodes](#add-nodes)
 - [Diagnose a fleet](#diagnose-a-fleet)
 - [Environment variables](#environment-variables)
+- [Production NATS queues](nats-queues-production.md)
+- [Queue production-readiness status](queues/README.md)
+- [Queue implementation audit](queues/IMPLEMENTATION-AUDIT.md)
+- [Cloudflare queue consumer compatibility](queues/07-cloudflare-consumer-compatibility.md)
 - [Cloudflare compatibility](cloudflare-compat.md)
 - [limitations](limitations.md)
 - [Security](security.md)
@@ -156,6 +160,12 @@ report identifies expired records, unsafe or incorrect advertised
 addresses, peers that it cannot reach, authentication failures, and
 protocol versions that do not agree.
 
+When `CELLD_NATS_URLS` is configured, the same command also checks NATS
+connectivity, authentication/TLS, JetStream account access, cluster size, and
+the leader and replicas of every queue stream and durable consumer in
+`CELLD_NATS_NAMESPACE`. See the
+[production queue runbook](nats-queues-production.md).
+
 ## Environment variables
 
 For the full list, run `celld -h`. This table shows the primary settings:
@@ -180,6 +190,14 @@ For the full list, run `celld -h`. This table shows the primary settings:
 | `CELLD_MAX_RSS_MB` | The memory threshold for pressure shedding (default: 80% of the available memory; 0 disables it) |
 | `CELLD_MAX_CPU_PERCENT` | The CPU threshold for pressure shedding (off unless set) |
 | `CELLD_VAR_*`, `CELLD_VARS_FILE` | Worker variable overrides |
+| `CELLD_NATS_URLS` | Comma-separated NATS seed URLs for queue bindings |
+| `CELLD_NATS_NAMESPACE` | Stable isolation namespace shared by every queue node |
+| `CELLD_NATS_REPLICAS` | JetStream stream replicas (default: 3) |
+| `CELLD_NATS_CREDS_FILE`, `CELLD_NATS_CA_FILE` | NATS credentials and private TLS CA files |
+| `CELLD_NATS_MODE` | `runtime` for read-only production validation or explicit development auto-provisioning |
+| `CELLD_QUEUE_BACKEND` | Queue backend: `nats` (default) or experimental `embedded` |
+| `CELLD_QUEUE_NAMESPACE` | Stable queue namespace; falls back to `CELLD_NATS_NAMESPACE` for NATS compatibility |
+| `CELLD_QUEUE_HANDLER_BUDGET_S` | Native queue handler wall budget in seconds (default: 900) |
 | `RUST_LOG` | The runtime log filter |
 
 The help output also shows the advanced tuning switches and their

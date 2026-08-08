@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://celld.dev/schemas/queue-failure-domain-inventory-v1.json",
+  "title": "celld queue failure-domain inventory",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "topology", "nodes", "workload", "slos"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "topology": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "failureDomainEvidence",
+        "natsReplicas",
+        "tls",
+        "mutualTls"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "failureDomainEvidence": { "type": "string", "minLength": 1 },
+        "natsReplicas": { "const": 3 },
+        "tls": { "const": true },
+        "mutualTls": { "const": true }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "natsServerName",
+          "failureDomain",
+          "sshTarget",
+          "jetstreamDevice",
+          "endpoints",
+          "commands"
+        ],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "natsServerName": { "type": "string", "minLength": 1 },
+          "failureDomain": { "type": "string", "minLength": 1 },
+          "sshTarget": { "type": "string", "minLength": 1 },
+          "jetstreamDevice": { "type": "string", "minLength": 1 },
+          "endpoints": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["natsClient", "natsMonitor", "celld"],
+            "properties": {
+              "natsClient": { "type": "string", "pattern": "^tls://" },
+              "natsMonitor": { "type": "string", "pattern": "^https?://" },
+              "celld": { "type": "string", "pattern": "^https://" }
+            }
+          },
+          "commands": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "probe",
+              "versions",
+              "stopNats",
+              "startNats",
+              "stopCelld",
+              "startCelld"
+            ],
+            "properties": {
+              "probe": { "$ref": "#/$defs/command" },
+              "versions": { "$ref": "#/$defs/command" },
+              "stopNats": { "$ref": "#/$defs/command" },
+              "startNats": { "$ref": "#/$defs/command" },
+              "stopCelld": { "$ref": "#/$defs/command" },
+              "startCelld": { "$ref": "#/$defs/command" }
+            }
+          }
+        }
+      }
+    },
+    "workload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["publishUrl", "oracleUrl", "messages"],
+      "properties": {
+        "publishUrl": { "type": "string", "pattern": "^https://" },
+        "oracleUrl": { "type": "string", "pattern": "^https://" },
+        "messages": { "type": "integer", "minimum": 1, "maximum": 100000 },
+        "payload": { "type": "object" }
+      }
+    },
+    "httpTls": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["caFile"],
+      "properties": {
+        "caFile": { "type": "string", "minLength": 1 },
+        "certificateFile": { "type": "string", "minLength": 1 },
+        "keyFile": { "type": "string", "minLength": 1 }
+      }
+    },
+    "slos": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "publishAckP95Ms",
+        "singleMemberFailoverMs",
+        "recoveryMs",
+        "oldestMessageAgeMs",
+        "restoreRtoMs"
+      ],
+      "properties": {
+        "publishAckP95Ms": { "type": "integer", "minimum": 1 },
+        "singleMemberFailoverMs": { "type": "integer", "minimum": 1 },
+        "recoveryMs": { "type": "integer", "minimum": 1 },
+        "oldestMessageAgeMs": { "type": "integer", "minimum": 1 },
+        "restoreRtoMs": { "type": "integer", "minimum": 1 }
+      }
+    }
+  },
+  "$defs": {
+    "command": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    }
+  }
+}

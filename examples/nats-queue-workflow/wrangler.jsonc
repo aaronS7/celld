@@ -1,0 +1,33 @@
+{
+  "name": "nats-queue-workflow",
+  "main": "index.js",
+  "compatibility_date": "2026-08-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "WORKFLOWS", "class_name": "Workflow" },
+      { "name": "RECONCILER", "class_name": "WorkflowReconciler" }
+    ]
+  },
+  "migrations": [{
+    "tag": "v1",
+    "new_sqlite_classes": ["Workflow", "WorkflowReconciler"]
+  }],
+  "queues": {
+    "producers": [{ "binding": "TASKS", "queue": "workflow-jobs" }],
+    "consumers": [{
+      "queue": "workflow-jobs",
+      "max_batch_size": 1,
+      "max_batch_timeout": 1,
+      "max_retries": 5
+    }]
+  },
+  "celld": {
+    "queues": {
+      "workflow-jobs": {
+        "max_bytes": 1073741824,
+        "max_messages": 1000000,
+        "max_age_seconds": 604800
+      }
+    }
+  }
+}

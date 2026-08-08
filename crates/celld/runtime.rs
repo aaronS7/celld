@@ -30,6 +30,7 @@ fn prune_remote_aborts(aborts: &mut HashMap<js::RequestId, Instant>) {
 #[derive(Clone)]
 struct StatelessRuntime {
     pool: Arc<crate::WorkerPool>,
+    has_queue_handler: bool,
 }
 
 struct CellHandle {
@@ -69,6 +70,7 @@ pub struct RuntimeManager {
 pub struct CohostedWorker {
     pub options: WorkerConfigOptions,
     pub services: Vec<(String, String, Option<String>)>,
+    pub internal_queue_bindings: Vec<(String, String, String)>,
     pub asset_binding: Option<String>,
     pub workers: usize,
 }
@@ -282,6 +284,7 @@ impl RuntimeManager {
             let config = Arc::new(
                 WorkerConfig::new(target.options)
                     .with_services(target.services)
+                    .with_internal_queue_bindings(target.internal_queue_bindings)
                     .with_asset_binding(target.asset_binding),
             );
             let pool = StatelessRuntime::start(
@@ -421,6 +424,32 @@ impl RuntimeManager {
             },
             None => response.await,
         }
+    }
+
+    pub async fn queue_service(
+        &self,
+        script: &str,
+        input: js::QueueEventInput,
+    ) -> anyhow::Result<js::QueueEventResult> {
+        self.services
+            .get(script)
+            .cloned()
+            .ok_or_else(|| anyhow!("no service Worker for script {script}"))?
+            .queue(input)
+            .await
+    }
+
+    pub fn require_queue_handler(&self, script: &str) -> anyhow::Result<()> {
+        let runtime = self
+            .services
+            .get(script)
+            .ok_or_else(|| anyhow!("no service Worker for script {script}"))?;
+        if !runtime.has_queue_handler {
+            return Err(anyhow!(
+                "queue consumer script {script:?} has no callable default-export queue handler"
+            ));
+        }
+        Ok(())
     }
 
     pub async fn rpc_service(
@@ -962,7 +991,7 @@ impl StatelessRuntime {
         let (tx, rx) = mpsc::channel::<crate::WorkerJob>();
         let pool = Arc::new(crate::WorkerPool::new(tx));
         let rx = Arc::new(Mutex::new(rx));
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<bool, String>>();
 
         for worker_index in 0..workers {
             let config = config.clone();
@@ -976,7 +1005,7 @@ impl StatelessRuntime {
                     asyncrt::init();
                     let mut worker = match Worker::load_config(config, &[]) {
                         Ok(worker) => {
-                            let _ = ready.send(Ok(()));
+                            let _ = ready.send(Ok(worker.has_queue_handler()));
                             worker
                         }
                         Err(error) => {
@@ -1056,22 +1085,37 @@ impl StatelessRuntime {
                                     worker.dispatch_entrypoint_rpc(&entrypoint, &method, args),
                                 );
                             }
+                            crate::WorkerJob::Queue { input, reply } => {
+                                let _ = reply.send(worker.dispatch_queue(input));
+                            }
                         }
                     }
                 })
                 .with_context(|| format!("spawn stateless worker {worker_index}"))?;
         }
         drop(ready_tx);
+        let mut has_queue_handler = None;
         for _ in 0..workers {
             match ready_rx
                 .recv()
                 .context("stateless Worker exited during startup")?
             {
-                Ok(()) => {}
+                Ok(capability) => match has_queue_handler {
+                    Some(existing) if existing != capability => {
+                        return Err(anyhow!(
+                            "stateless Worker isolates disagree on queue-handler capability"
+                        ));
+                    }
+                    Some(_) => {}
+                    None => has_queue_handler = Some(capability),
+                },
                 Err(error) => return Err(anyhow!("stateless Worker failed to load: {error}")),
             }
         }
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            has_queue_handler: has_queue_handler.unwrap_or(false),
+        })
     }
 
     async fn fetch(
@@ -1115,6 +1159,16 @@ impl StatelessRuntime {
         receive
             .await
             .context("stateless Worker dropped RPC result")?
+    }
+
+    async fn queue(&self, input: js::QueueEventInput) -> anyhow::Result<js::QueueEventResult> {
+        let (reply, receive) = tokio::sync::oneshot::channel();
+        self.pool
+            .send(crate::WorkerJob::Queue { input, reply })
+            .map_err(|_| anyhow!("stateless Worker pool stopped"))?;
+        receive
+            .await
+            .context("stateless Worker dropped queue result")?
     }
 }
 
@@ -1288,12 +1342,20 @@ fn run_cell(
                         storage::begin_alarm_handler(&scope, scheduled_at);
                         match worker.fire_alarm(&scope, retry, &rx) {
                             Ok(()) => storage::finish_alarm_handler(&scope, true, now),
-                            Err(error) => storage::finish_alarm_handler_with_retry_policy(
-                                &scope,
-                                false,
-                                now,
-                                error.counts_against_limit(),
-                            ),
+                            Err(error) => {
+                                tracing::warn!(
+                                    %error,
+                                    cell = %scope,
+                                    scheduled_ms,
+                                    "cell alarm handler failed; retry scheduled",
+                                );
+                                storage::finish_alarm_handler_with_retry_policy(
+                                    &scope,
+                                    false,
+                                    now,
+                                    error.counts_against_limit(),
+                                );
+                            }
                         }
                     }
                     Ok(storage::get_alarm(&scope))

@@ -1,0 +1,53 @@
+{
+  "name": "nats-queue-benchmark",
+  "main": "benchmark.js",
+  "compatibility_date": "2026-08-01",
+  "queues": {
+    "producers": [
+      { "binding": "BENCH_ACKS", "queue": "benchmark-acks" },
+      { "binding": "BENCH_WORK_1", "queue": "benchmark-work-1" },
+      { "binding": "BENCH_WORK_10", "queue": "benchmark-work-10" },
+      { "binding": "BENCH_WORK", "queue": "benchmark-work" }
+    ],
+    "consumers": [
+      {
+        "queue": "benchmark-work-1",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 3
+      },
+      {
+        "queue": "benchmark-work-10",
+        "max_batch_size": 10,
+        "max_batch_timeout": 1,
+        "max_retries": 3
+      },
+      {
+        "queue": "benchmark-work",
+        "max_batch_size": 100,
+        "max_batch_timeout": 1,
+        "max_retries": 3
+      }
+    ]
+  },
+  "celld": {
+    "queues": {
+      "benchmark-acks": {
+        "max_bytes": 536870912,
+        "max_messages": 1000000
+      },
+      "benchmark-work-1": {
+        "max_bytes": 536870912,
+        "max_messages": 1000000
+      },
+      "benchmark-work-10": {
+        "max_bytes": 536870912,
+        "max_messages": 1000000
+      },
+      "benchmark-work": {
+        "max_bytes": 536870912,
+        "max_messages": 1000000
+      }
+    }
+  }
+}

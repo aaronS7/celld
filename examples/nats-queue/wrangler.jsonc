@@ -1,0 +1,37 @@
+{
+  "name": "nats-queue-example",
+  "main": "index.js",
+  "compatibility_date": "2026-08-01",
+  "queues": {
+    "producers": [
+      {
+        "binding": "TASKS",
+        "queue": "invoice-analysis-v3"
+      },
+      {
+        "binding": "BACKLOG",
+        "queue": "capacity-test"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "invoice-analysis-v3",
+        "max_batch_size": 10,
+        "max_batch_timeout": 2,
+        "max_retries": 3
+      }
+    ]
+  },
+  "celld": {
+    "queues": {
+      "invoice-analysis-v3": {
+        "max_bytes": 10737418240,
+        "max_messages": 1000000
+      },
+      "capacity-test": {
+        "max_bytes": 1048576,
+        "max_messages": 10000
+      }
+    }
+  }
+}
