@@ -1,4 +1,4 @@
-//! Turso WAL streaming contracts and compatibility checks.
+//! TursoStream format, remote storage, and Turso 0.7 compatibility contracts.
 
 #![forbid(unsafe_code)]
 #![deny(
@@ -9,6 +9,7 @@
 )]
 
 mod compatibility;
+pub mod format;
 mod turso;
 
 pub use compatibility::{ensure_v1_supported, CompatibilityError, DatabaseMode, PageTransform};

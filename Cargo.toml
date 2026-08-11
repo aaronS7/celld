@@ -35,6 +35,7 @@ bytes = "1"
 celld-logic = { path = "crates/logic" }
 celld-ltx = { path = "crates/ltx" }
 celld-queue-core = { path = "crates/queue-core" }
+criterion = "0.8.2"
 ed25519-dalek = { version = "2", features = ["pkcs8"] }
 encoding_rs = "0.8"
 fastwebsockets = { version = "0.8", default-features = false, features = ["upgrade", "with_axum"] }

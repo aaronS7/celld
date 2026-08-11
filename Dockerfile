@@ -47,6 +47,7 @@ RUN --mount=type=cache,id=celld-cargo-registry,target=/usr/local/cargo/registry,
       smoke_version="${CELLD_VERSION#v}"; \
       test "$(/out/celld --version)" = "celld ${smoke_version}+g${short_commit}"; \
     fi && \
+    cargo bench -p celld-turso-stream --bench pack_codec -- --test && \
     CELLD_BUILD_VERSION="${CELLD_VERSION}" \
     CELLD_BUILD_COMMIT="${CELLD_COMMIT}" \
     CELLD_BUILD_EPOCH="${CELLD_BUILD_EPOCH}" \

@@ -4,9 +4,29 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.94.1"
 license = "Apache-2.0"
-description = "Turso WAL streaming primitives for celld"
+description = "Turso-native page packs and WAL streaming primitives for celld"
 publish = false
 
 [dependencies]
+async-trait.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+lz4_flex.workspace = true
+object_store = { workspace = true, features = ["aws"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
 turso_core.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[[bench]]
+name = "pack_codec"
+harness = false
