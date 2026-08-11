@@ -606,10 +606,10 @@
     },
     "tasks": [
       {"id":"TS-000","phase":"contract","title":"Freeze the Turso 0.7 integration contract","estimate":"1–2 days","depends_on":[],"status":"complete"},
-      {"id":"TS-001","phase":"foundation","title":"Create the crate and versioned metadata types","estimate":"2–3 days","depends_on":["TS-000"]},
-      {"id":"TS-002","phase":"foundation","title":"Implement the indexed, chunk-verifiable pack codec","estimate":"3–5 days","depends_on":["TS-001"]},
-      {"id":"TS-003","phase":"foundation","title":"Implement RemoteStore and CAS conformance","estimate":"2–4 days","depends_on":["TS-001"]},
-      {"id":"TS-004","phase":"read","title":"Publish and fully materialize an initial snapshot","estimate":"2–4 days","depends_on":["TS-002","TS-003"]},
+      {"id":"TS-001","phase":"foundation","title":"Create the crate and versioned metadata types","estimate":"2–3 days","depends_on":["TS-000"],"status":"complete"},
+      {"id":"TS-002","phase":"foundation","title":"Implement the indexed, chunk-verifiable pack codec","estimate":"3–5 days","depends_on":["TS-001"],"status":"complete"},
+      {"id":"TS-003","phase":"foundation","title":"Implement RemoteStore and CAS conformance","estimate":"2–4 days","depends_on":["TS-001"],"status":"complete"},
+      {"id":"TS-004","phase":"read","title":"Publish and fully materialize an initial snapshot","estimate":"2–4 days","depends_on":["TS-002","TS-003"],"status":"complete"},
       {"id":"TS-005","phase":"read","title":"Implement lazy DatabaseStorage and its async completion bridge","estimate":"4–7 days","depends_on":["TS-004"]},
       {"id":"TS-006","phase":"read","title":"Add miss coalescing and adaptive hydration","estimate":"3–5 days","depends_on":["TS-005"]},
       {"id":"TS-007","phase":"write","title":"Capture committed WAL transactions into a durable spool","estimate":"4–6 days","depends_on":["TS-002","TS-004"]},
@@ -876,7 +876,7 @@
           </article>
           <article class="card">
             <span class="label violet">lookup</span>
-            <p>The manifest stores pack size, index ranges, a page Bloom/summary, and a direct page-one locator. Fetch indexes lazily and cache them.</p>
+            <p>The manifest stores pack size, an authenticated trailer root, index ranges, a page Bloom/summary, and a direct page-one locator. Fetch indexes lazily and cache them.</p>
           </article>
         </div>
 
@@ -941,7 +941,7 @@ pub trait RemoteStore: Send + Sync {
           <article><h3>Pin</h3><p>GET <code>HEAD</code>, then the named manifest; verify database ID, generation, hash, and page-size agreement.</p></article>
           <article><h3>Bootstrap</h3><p>Fetch page one via its direct locator, verify the SQLite header, and create a cache directory keyed by manifest hash.</p></article>
           <article><h3>Open async</h3><p>Use Turso <code>Database::open_with_flags_async</code>; schema-page misses complete through the async bridge.</p></article>
-          <article><h3>Resolve</h3><p>Search delta packs newest-first, then base packs. Bloom/summary misses avoid unnecessary index ranges.</p></article>
+          <article><h3>Resolve</h3><p>Search delta packs newest-first, then the base pack. Bloom/summary misses avoid unnecessary index ranges.</p></article>
           <article><h3>Hydrate</h3><p>Verify, populate the sparse cache, wake all coalesced waiters, and schedule broader background fetches.</p></article>
         </div>
 
@@ -1113,8 +1113,8 @@ for frame_no in cursor.next_frame..=state.max_frame {
         </ol>
 
         <div class="progress-shell">
-          <div class="progress-meta"><span>Local planning checklist</span><span id="progress-label">1 / 12 tasks</span></div>
-          <progress class="progress-track" id="progress-track" max="12" value="1">1 of 12 tasks</progress>
+          <div class="progress-meta"><span>Local planning checklist</span><span id="progress-label">5 / 12 tasks</span></div>
+          <progress class="progress-track" id="progress-track" max="12" value="5">5 of 12 tasks</progress>
         </div>
         <div class="filters" role="group" aria-label="Filter roadmap tasks">
           <button type="button" data-filter="all" aria-pressed="true">All tasks</button>
@@ -1136,8 +1136,8 @@ for frame_no in cursor.next_frame..=state.max_frame {
             </div>
           </details>
 
-          <details class="task" data-phase="foundation" data-task="TS-001" open>
-            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-001 complete"><span class="task-id">TS-001</span><span class="task-title">Create the crate and versioned metadata types</span><span class="task-estimate">2–3 days</span><span class="task-phase">foundation</span></summary>
+          <details class="task" data-phase="foundation" data-task="TS-001" data-status="complete" open>
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-001 complete" checked><span class="task-id">TS-001</span><span class="task-title">Create the crate and versioned metadata types</span><span class="task-estimate">2–3 days</span><span class="task-phase">foundation</span></summary>
             <div class="task-content">
               <div><h4>Work</h4><ul><li>Add typed <code>DatabaseId</code>, <code>Generation</code>, <code>Revision</code>, <code>CommitSeq</code>, <code>ObjectKey</code>, and hashes.</li><li>Define strict <code>HeadV1</code>, <code>ManifestV1</code>, <code>PackRefV1</code>, and compatibility errors.</li><li>Use deterministic JSON bytes for metadata hashing; reject unknown fields and unsupported versions.</li></ul></div>
               <div><h4>Acceptance</h4><ul><li>Golden fixtures round-trip byte-for-byte.</li><li>Overflow, invalid page size, wrong lineage, bad hash, and unknown version tests fail closed.</li><li>No format type imports Turso, object_store, or Tokio.</li></ul></div>
@@ -1145,8 +1145,8 @@ for frame_no in cursor.next_frame..=state.max_frame {
             </div>
           </details>
 
-          <details class="task" data-phase="foundation" data-task="TS-002">
-            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-002 complete"><span class="task-id">TS-002</span><span class="task-title">Implement the indexed, chunk-verifiable pack codec</span><span class="task-estimate">3–5 days</span><span class="task-phase">foundation</span></summary>
+          <details class="task" data-phase="foundation" data-task="TS-002" data-status="complete" open>
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-002 complete" checked><span class="task-id">TS-002</span><span class="task-title">Implement the indexed, chunk-verifiable pack codec</span><span class="task-estimate">3–5 days</span><span class="task-phase">foundation</span></summary>
             <div class="task-content">
               <div><h4>Work</h4><ul><li>Write a manual endian-stable header/trailer and LZ4 chunk codec.</li><li>Encode page versions, commit directory, database size per commit, chunk directory, and page index.</li><li>Expose footer-first range parsing and exact chunk verification without reading the full object.</li><li>Add PITR-disabled collapse mode only behind an explicit option.</li></ul></div>
               <div><h4>Acceptance</h4><ul><li>Arbitrary valid page sizes and repeated pages round-trip.</li><li>Truncation, offset overflow, decompression bombs, bit flips, duplicate commit IDs, and bad indexes are rejected.</li><li>Fuzz/property tests never panic on arbitrary bytes.</li><li>One chunk can be decoded and verified from only its index/trailer ranges.</li></ul></div>
@@ -1154,8 +1154,8 @@ for frame_no in cursor.next_frame..=state.max_frame {
             </div>
           </details>
 
-          <details class="task" data-phase="foundation" data-task="TS-003">
-            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-003 complete"><span class="task-id">TS-003</span><span class="task-title">Implement RemoteStore and CAS conformance</span><span class="task-estimate">2–4 days</span><span class="task-phase">foundation</span></summary>
+          <details class="task" data-phase="foundation" data-task="TS-003" data-status="complete">
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-003 complete" checked><span class="task-id">TS-003</span><span class="task-title">Implement RemoteStore and CAS conformance</span><span class="task-estimate">2–4 days</span><span class="task-phase">foundation</span></summary>
             <div class="task-content">
               <div><h4>Work</h4><ul><li>Implement memory and object_store backends for exact GET, bounded range GET, create, and compare-and-swap.</li><li>Adapt provider configuration, pooled clients, range behavior, and multipart policy from <code>celld-ltx</code> without importing LTX types.</li><li>Enable and probe S3 conditional PUT behavior explicitly.</li><li>Keep <code>list</code>/<code>delete</code> in a separate maintenance extension trait.</li></ul></div>
               <div><h4>Acceptance</h4><ul><li>Two concurrent updates from the same version yield exactly one winner.</li><li>Create is idempotent for an existing hash object and detects mismatched content.</li><li>MinIO and R2/AWS profile jobs agree on version-token handling.</li><li>Writer construction fails if CAS is not supported.</li></ul></div>
@@ -1163,10 +1163,10 @@ for frame_no in cursor.next_frame..=state.max_frame {
             </div>
           </details>
 
-          <details class="task" data-phase="read" data-task="TS-004">
-            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-004 complete"><span class="task-id">TS-004</span><span class="task-title">Publish and fully materialize an initial snapshot</span><span class="task-estimate">2–4 days</span><span class="task-phase">read path</span></summary>
+          <details class="task" data-phase="read" data-task="TS-004" data-status="complete">
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-004 complete" checked><span class="task-id">TS-004</span><span class="task-title">Publish and fully materialize an initial snapshot</span><span class="task-estimate">2–4 days</span><span class="task-phase">read path</span></summary>
             <div class="task-content">
-              <div><h4>Work</h4><ul><li>Read a stable local Turso database image into base packs.</li><li>Publish pack(s), manifest, and initial <code>HEAD</code> with create-only semantics.</li><li>Implement full restore to a temp file, fsync, verify, and atomically rename.</li><li>Make restore planning exact-key based; never discover snapshots by listing.</li></ul></div>
+              <div><h4>Work</h4><ul><li>Read a stable local Turso database image into one complete base pack; v1 rejects images above the documented 64 MiB decoded-record limit.</li><li>Publish the pack, manifest, and initial <code>HEAD</code> with create-only semantics.</li><li>Implement full restore to a temp file, fsync, verify, and atomically rename.</li><li>Make restore planning exact-key based; never discover snapshots by listing.</li></ul></div>
               <div><h4>Acceptance</h4><ul><li>Restored SQL results and page bytes match the source image.</li><li>A crash before <code>HEAD</code> leaves no visible partial database.</li><li>Wrong database ID, generation, page size, or manifest hash fails before rename.</li><li>Restore works against memory and MinIO backends.</li></ul></div>
               <div class="task-files"><h4>Files / verification</h4><p><code>src/snapshot/{publish.rs,restore.rs}</code> · <code>tests/snapshot_roundtrip.rs</code><br><code>cargo test -p celld-turso-stream snapshot</code></p></div>
             </div>

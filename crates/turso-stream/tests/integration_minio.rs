@@ -3,16 +3,24 @@
 //! MinIO uses `TURSO_STREAM_MINIO_*`; the R2/AWS matrix uses
 //! `TURSO_STREAM_S3_PROFILE`, `TURSO_STREAM_S3_*`, and standard `AWS_*` credentials.
 
+#[path = "support/database.rs"]
+mod database_support;
+
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use celld_turso_stream::{
-    format::ObjectKey,
+    format::{DatabaseId, Generation, ObjectKey},
     remote::{
         MultipartPolicy, RemoteStore, RemoteStoreMaintenance, S3Credentials, S3Profile,
         S3RemoteConfig, WriterRemoteStore, DEFAULT_MULTIPART_CONCURRENCY,
         DEFAULT_MULTIPART_PART_SIZE, DEFAULT_MULTIPART_THRESHOLD, R2_MULTIPART_CONCURRENCY,
     },
+    snapshot::{
+        load_restore_plan, prepare_initial_snapshot, publish_initial_snapshot, restore_snapshot,
+        InitialSnapshotParams, RestoreRequestV1,
+    },
 };
+use database_support::{create_turso_database, query_turso_database};
 use futures_util::future;
 
 fn unique_prefix(profile: &str) -> ObjectKey {
@@ -120,6 +128,50 @@ async fn run_profile(profile_name: &str, config: S3RemoteConfig) {
 #[ignore = "requires the MinIO real-backend conformance job"]
 async fn remote_minio_profile_conformance() {
     run_profile("minio", minio_config()).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the MinIO real-backend conformance job"]
+async fn snapshot_minio_roundtrip() {
+    let store = minio_config()
+        .build(Some(unique_prefix("minio-snapshot")))
+        .expect("build MinIO clients");
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source.db");
+    let restored = directory.path().join("restored.db");
+    let expected_sql = create_turso_database(&source);
+    let expected_bytes = std::fs::read(&source).unwrap();
+    let database_id = DatabaseId::parse("minio-snapshot").unwrap();
+    let generation = Generation::parse("fedcba0987654321fedcba0987654321").unwrap();
+    let prepared = prepare_initial_snapshot(
+        &source,
+        InitialSnapshotParams::new(database_id.clone(), generation),
+    )
+    .unwrap();
+
+    publish_initial_snapshot(&store, &prepared).await.unwrap();
+    let plan = load_restore_plan(
+        &store,
+        &RestoreRequestV1::new(database_id.clone(), generation),
+    )
+    .await
+    .unwrap();
+    restore_snapshot(&store, &plan, &restored).await.unwrap();
+    assert_eq!(std::fs::read(&restored).unwrap(), expected_bytes);
+    assert_eq!(query_turso_database(&restored), expected_sql);
+
+    store
+        .delete(&ObjectKey::head(&database_id))
+        .await
+        .expect("delete snapshot HEAD");
+    store
+        .delete(prepared.head().manifest_key())
+        .await
+        .expect("delete snapshot manifest");
+    store
+        .delete(prepared.pack_key())
+        .await
+        .expect("delete snapshot pack");
 }
 
 #[tokio::test]

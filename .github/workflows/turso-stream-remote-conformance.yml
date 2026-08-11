@@ -28,7 +28,7 @@ env:
 
 jobs:
   minio:
-    name: MinIO remote conformance
+    name: MinIO remote and snapshot conformance
     if: github.event_name == 'pull_request' || inputs.provider == 'minio' || inputs.provider == 'all'
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -77,6 +77,8 @@ jobs:
         run: |
           cargo test --locked -p celld-turso-stream --test integration_minio \
             remote_minio_profile_conformance -- --ignored --exact --nocapture
+          cargo test --locked -p celld-turso-stream --test integration_minio \
+            snapshot_minio_roundtrip -- --ignored --exact --nocapture
 
   aws:
     name: AWS S3 create/CAS/range conformance
