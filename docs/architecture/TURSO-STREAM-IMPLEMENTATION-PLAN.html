@@ -545,7 +545,7 @@
     "schema": "celld.turso-stream-plan/v1",
     "title": "TursoStream — Turso-native object-storage replication",
     "updated_at": "2026-08-11",
-    "status": "proposed",
+    "status": "in_progress",
     "repository_root": "/home/exedev/celld",
     "branch": "codex/turso-stream",
     "baseline_commit": "c661767",
@@ -554,7 +554,8 @@
       "package": "celld-turso-stream",
       "language": "Rust",
       "turso_core": "=0.7.2",
-      "turso_features": ["fs", "conn_raw_api"],
+      "turso_features": ["fs", "conn_raw_api", "uuid"],
+      "turso_feature_note": "uuid is required to compile Turso 0.7.2 with default features disabled because its incremental module references the optional dependency unconditionally",
       "storage_backends": ["in-memory test store", "S3", "Cloudflare R2", "MinIO"]
     },
     "goal": "Open a Turso database from a small immutable manifest and fetch only demanded, verified page chunks from object storage; capture committed Turso WAL transactions into immutable packs and publish new remote state with a single conditional HEAD update.",
@@ -581,6 +582,9 @@
       "Only WAL frames through a Turso commit frame may enter a published pack.",
       "Checkpoint writes update only the local cache; they never advance remote state.",
       "Every managed connection disables Turso WAL automatic checkpoint and restart actions.",
+      "Capture reads a connection refreshed by the latest write; a polling observer first executes a database read because Turso 0.7.2 WAL state is connection-local.",
+      "A maintenance connection is discarded after a bounded checkpoint returns Busy.",
+      "After cross-connection checkpoint restart, managed WAL views are refreshed before capture resumes.",
       "Pack and manifest objects are immutable and create-only.",
       "Publication order is pack, manifest, then conditional HEAD update.",
       "A reader pins one immutable manifest for its entire open lifetime.",
@@ -601,7 +605,7 @@
       "garbage_collection_enabled": false
     },
     "tasks": [
-      {"id":"TS-000","phase":"contract","title":"Freeze the Turso 0.7 integration contract","estimate":"1–2 days","depends_on":[]},
+      {"id":"TS-000","phase":"contract","title":"Freeze the Turso 0.7 integration contract","estimate":"1–2 days","depends_on":[],"status":"complete"},
       {"id":"TS-001","phase":"foundation","title":"Create the crate and versioned metadata types","estimate":"2–3 days","depends_on":["TS-000"]},
       {"id":"TS-002","phase":"foundation","title":"Implement the indexed, chunk-verifiable pack codec","estimate":"3–5 days","depends_on":["TS-001"]},
       {"id":"TS-003","phase":"foundation","title":"Implement RemoteStore and CAS conformance","estimate":"2–4 days","depends_on":["TS-001"]},
@@ -622,7 +626,7 @@
 
   <header>
     <div class="wrap">
-      <p class="eyebrow">Architecture plan · proposed · Rust</p>
+      <p class="eyebrow">Architecture plan · implementation in progress · Rust</p>
       <h1><span>TursoStream</span><br>object storage without the full restore.</h1>
       <p class="hero-copy">
         A Turso-native equivalent to Litestream: fetch only the page chunks a database needs,
@@ -1005,15 +1009,17 @@ pub trait RemoteStore: Send + Sync {
         <p class="section-kicker">05 · Write and recovery path</p>
         <h2>Observe commits natively. Let CAS define durability.</h2>
         <p class="section-intro">
-          A dedicated observer connection reads the shared WAL. It buffers frames until Turso marks a commit,
-          seals committed transactions into the local spool, and publishes batches without ever inferring state
-          from checkpoint writes to the database file.
+          Capture normally reads the WAL through the managed connection that completed the latest write. A polling
+          observer first executes a database read to refresh its connection-local WAL view. Capture then buffers frames
+          until Turso marks a commit, seals committed transactions into the local spool, and publishes batches without
+          ever inferring state from checkpoint writes to the database file.
         </p>
 
         <div class="grid two">
           <article class="card">
             <h3>Capture algorithm</h3>
-            <pre>state = connection.wal_state()?
+            <pre>refresh_wal_view_if_observer(connection)?
+state = connection.wal_state()?
 assert_lineage(state.checkpoint_seq_no)
 
 for frame_no in cursor.next_frame..=state.max_frame {
@@ -1034,7 +1040,7 @@ for frame_no in cursor.next_frame..=state.max_frame {
             <ul>
               <li><code>ManagedDatabase::connect()</code> immediately disables WAL auto-actions.</li>
               <li>No unwrapped connection escapes the crate in v1.</li>
-              <li>Writes notify capture; a low-frequency polling backstop catches missed notifications.</li>
+              <li>Writes notify capture with the committing connection; a polling backstop refreshes its observer with a database read before inspecting WAL state.</li>
               <li>One per-database mutex serializes capture, publish, compaction publication, and checkpoint coordination.</li>
               <li>The cursor is <code>(generation, checkpoint_seq_no, frame_no, commit_seq)</code>, not frame number alone.</li>
               <li>An unexpected checkpoint sequence or frame rewind stops the writer before publishing.</li>
@@ -1064,7 +1070,8 @@ for frame_no in cursor.next_frame..=state.max_frame {
             The checkpointer may backfill locally at any time that Turso allows, but it may restart/truncate only
             through a coordinated, conditional boundary already present in remote <code>HEAD</code>. Prefer
             <code>CheckpointMode::Truncate { upper_bound_inclusive: Some(published_frame) }</code> after verifying
-            the WAL maximum under the coordinator lock. If new frames race in, retain the WAL and retry; never widen the bound.
+            the WAL maximum under the coordinator lock. If new frames race in, retain the WAL, discard the failed
+            maintenance connection, and retry on a fresh connection; never widen the bound.
           </p>
         </div>
 
@@ -1106,8 +1113,8 @@ for frame_no in cursor.next_frame..=state.max_frame {
         </ol>
 
         <div class="progress-shell">
-          <div class="progress-meta"><span>Local planning checklist</span><span id="progress-label">0 / 12 tasks</span></div>
-          <progress class="progress-track" id="progress-track" max="12" value="0">0 of 12 tasks</progress>
+          <div class="progress-meta"><span>Local planning checklist</span><span id="progress-label">1 / 12 tasks</span></div>
+          <progress class="progress-track" id="progress-track" max="12" value="1">1 of 12 tasks</progress>
         </div>
         <div class="filters" role="group" aria-label="Filter roadmap tasks">
           <button type="button" data-filter="all" aria-pressed="true">All tasks</button>
@@ -1120,12 +1127,12 @@ for frame_no in cursor.next_frame..=state.max_frame {
         </div>
 
         <div class="tasks">
-          <details class="task" data-phase="contract" data-task="TS-000" open>
-            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-000 complete"><span class="task-id">TS-000</span><span class="task-title">Freeze the Turso 0.7 integration contract</span><span class="task-estimate">1–2 days</span><span class="task-phase">contract</span></summary>
+          <details class="task" data-phase="contract" data-task="TS-000" data-status="complete" open>
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-000 complete" checked><span class="task-id">TS-000</span><span class="task-title">Freeze the Turso 0.7 integration contract</span><span class="task-estimate">1–2 days</span><span class="task-phase">contract</span></summary>
             <div class="task-content">
-              <div><h4>Work</h4><ul><li>Pin <code>turso_core = "=0.7.2"</code> with <code>fs</code> and <code>conn_raw_api</code>.</li><li>Build a compile probe around <code>DatabaseStorage</code>, <code>open_with_flags_async</code>, <code>wal_state</code>, <code>wal_get_frame</code>, <code>wal_auto_actions_disable</code>, and bounded checkpoint modes.</li><li>Prove a background task can complete a pending Turso <code>Completion</code> exactly once.</li></ul></div>
+              <div><h4>Work</h4><ul><li>Pin <code>turso_core = "=0.7.2"</code> with <code>fs</code>, <code>conn_raw_api</code>, and the required default-features-off <code>uuid</code> workaround.</li><li>Build a compile probe around <code>DatabaseStorage</code>, <code>open_with_flags_async</code>, <code>wal_state</code>, <code>wal_get_frame</code>, <code>wal_auto_actions_disable</code>, and bounded checkpoint modes.</li><li>Prove a background task can complete a pending Turso <code>Completion</code> exactly once.</li></ul></div>
               <div><h4>Acceptance</h4><ul><li>A tiny DB can open through a mock custom storage implementation.</li><li>A transaction’s final frame is recognized via <code>WalFrameInfo::is_commit_frame()</code>.</li><li>Unsupported MVCC and page-transform modes return typed errors.</li><li>Every upstream API assumption has a source link and compile test.</li></ul></div>
-              <div class="task-files"><h4>Files / verification</h4><p><code>Cargo.toml</code> · <code>crates/turso-stream/Cargo.toml</code> · <code>crates/turso-stream/tests/upstream_contract.rs</code><br><code>cargo test -p celld-turso-stream --test upstream_contract</code></p></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>Cargo.toml</code> · <code>crates/turso-stream/Cargo.toml</code> · <code>crates/turso-stream/UPSTREAM.md</code> · <code>crates/turso-stream/tests/upstream_contract.rs</code><br><code>cargo test -p celld-turso-stream --test upstream_contract</code></p></div>
             </div>
           </details>
 
@@ -1186,7 +1193,7 @@ for frame_no in cursor.next_frame..=state.max_frame {
           <details class="task" data-phase="write" data-task="TS-007">
             <summary><input class="task-check" type="checkbox" aria-label="Mark TS-007 complete"><span class="task-id">TS-007</span><span class="task-title">Capture committed WAL transactions into a durable spool</span><span class="task-estimate">4–6 days</span><span class="task-phase">write path</span></summary>
             <div class="task-content">
-              <div><h4>Work</h4><ul><li>Create the managed connection wrapper and disable auto-actions on every connection.</li><li>Read frames from a dedicated observer and group them only through commit frames.</li><li>Assign monotonic remote commit sequences and preserve <code>db_size_pages</code>.</li><li>Fsync sealed batches before advancing the local capture cursor.</li></ul></div>
+              <div><h4>Work</h4><ul><li>Create the managed connection wrapper and disable auto-actions on every connection.</li><li>Read frames from the committing connection; refresh any polling observer with a database read first, then group only through commit frames.</li><li>Assign monotonic remote commit sequences and preserve <code>db_size_pages</code>.</li><li>Fsync sealed batches before advancing the local capture cursor.</li></ul></div>
               <div><h4>Acceptance</h4><ul><li>Rollback and incomplete transactions never enter a sealed pack.</li><li>Multiple page versions and schema changes reconstruct correctly.</li><li>Restart replays spool/WAL without duplicate visible commits.</li><li>Unexpected checkpoint sequence or frame rewind fences capture.</li><li>Property tests compare random transaction histories to a materialized Turso DB.</li></ul></div>
               <div class="task-files"><h4>Files / verification</h4><p><code>src/writer/{connection.rs,capture.rs,spool.rs,cursor.rs}</code> · <code>tests/wal_capture.rs</code><br><code>cargo test -p celld-turso-stream wal_capture</code></p></div>
             </div>
@@ -1204,7 +1211,7 @@ for frame_no in cursor.next_frame..=state.max_frame {
           <details class="task" data-phase="recovery" data-task="TS-009" open>
             <summary><input class="task-check" type="checkbox" aria-label="Mark TS-009 complete"><span class="task-id">TS-009</span><span class="task-title">Coordinate checkpoint, WAL restart, and crash recovery</span><span class="task-estimate">5–8 days</span><span class="task-phase">recovery</span></summary>
             <div class="task-content">
-              <div><h4>Work</h4><ul><li>Model capture/publish/checkpoint as an explicit per-database state machine.</li><li>Use bounded passive checkpoints and conditional truncate only at a remotely published frame.</li><li>Recover local cursor from <code>HEAD</code>, manifest, spool, and current WAL metadata.</li><li>Define orderly shutdown so Turso close cannot outrun capture.</li></ul></div>
+              <div><h4>Work</h4><ul><li>Model capture/publish/checkpoint as an explicit per-database state machine.</li><li>Use bounded passive checkpoints and conditional truncate only at a remotely published frame; rotate the maintenance connection after <code>Busy</code>.</li><li>Refresh managed connections after cross-connection restart, then recover the local cursor from <code>HEAD</code>, manifest, spool, and coherent WAL metadata.</li><li>Define orderly shutdown so Turso close cannot outrun capture.</li></ul></div>
               <div><h4>Acceptance</h4><ul><li>Failpoints at every fsync, PUT, CAS, cursor update, and checkpoint boundary lose no committed remote-durable write.</li><li>Writer crashes during a concurrent local write never publish an incomplete transaction.</li><li>WAL size remains bounded under sustained writes after successful publication.</li><li>Checkpoint never moves remote state and never truncates unpublished commits.</li></ul></div>
               <div class="task-files"><h4>Files / verification</h4><p><code>src/writer/{checkpoint.rs,recovery.rs,state_machine.rs}</code> · <code>tests/crash_matrix.rs</code><br><code>cargo test -p celld-turso-stream crash_matrix</code></p></div>
             </div>
@@ -1446,7 +1453,7 @@ for frame_no in cursor.next_frame..=state.max_frame {
       const saved = readSaved();
       checks.forEach((check) => {
         const id = check.closest("details.task").dataset.task;
-        check.checked = saved.has(id);
+        check.checked = check.defaultChecked || saved.has(id);
       });
 
       const updateProgress = () => {
@@ -1479,7 +1486,7 @@ for frame_no in cursor.next_frame..=state.max_frame {
         });
       });
 
-      const kickoff = `Implement TS-000 through TS-003 from docs/architecture/TURSO-STREAM-IMPLEMENTATION-PLAN.html on branch codex/turso-stream. Create crates/turso-stream as celld-turso-stream; pin turso_core = \"=0.7.2\" with fs and conn_raw_api; add upstream API compile-contract tests; implement strict versioned Head/Manifest/pack metadata, the independently verifiable LZ4 page-pack codec, and memory plus object_store RemoteStore backends with create/CAS conformance. Keep the change isolated from celld integration. Do not implement WAL capture, checkpointing, compaction, GC, or remote deletion yet. Run focused crate tests and cargo check --workspace --all-targets.`;
+      const kickoff = `Implement TS-000 through TS-003 from docs/architecture/TURSO-STREAM-IMPLEMENTATION-PLAN.html on branch codex/turso-stream. Create crates/turso-stream as celld-turso-stream; pin turso_core = \"=0.7.2\" with fs and conn_raw_api, plus uuid as the documented 0.7.2 default-features-off compile workaround; add upstream API compile-contract tests; implement strict versioned Head/Manifest/pack metadata, the independently verifiable LZ4 page-pack codec, and memory plus object_store RemoteStore backends with create/CAS conformance. Keep the change isolated from celld integration. Do not implement WAL capture, checkpointing, compaction, GC, or remote deletion yet. Run focused crate tests and cargo check --workspace --all-targets.`;
       const showToast = (message) => {
         toast.textContent = message;
         toast.classList.add("show");

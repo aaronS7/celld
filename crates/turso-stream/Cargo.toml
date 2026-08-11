@@ -1,0 +1,12 @@
+[package]
+name = "celld-turso-stream"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94.1"
+license = "Apache-2.0"
+description = "Turso WAL streaming primitives for celld"
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+turso_core.workspace = true

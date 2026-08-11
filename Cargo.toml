@@ -72,6 +72,8 @@ tokio-stream = "0.1"
 tokio-util = { version = "0.7", features = ["io", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# 0.7.2's incremental module uses its optional uuid dependency unconditionally.
+turso_core = { version = "=0.7.2", default-features = false, features = ["fs", "conn_raw_api", "uuid"] }
 url = "2"
 urlpattern = "=0.4.2"
 v8 = "152"
