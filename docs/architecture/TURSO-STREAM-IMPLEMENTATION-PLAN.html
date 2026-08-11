@@ -1,0 +1,1507 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A staged Rust implementation plan for TursoStream: lazy Turso 0.7 databases backed by immutable page packs, manifests, and CAS-published object-storage state.">
+  <meta name="theme-color" content="#10251d">
+  <title>celld · TursoStream implementation plan</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f4f6ee;
+      --paper-deep: #e9eee2;
+      --panel: #fffef9;
+      --ink: #15231e;
+      --muted: #5d6a63;
+      --dark: #10251d;
+      --dark-2: #17382a;
+      --green: #2d8a58;
+      --green-bright: #79e59d;
+      --green-soft: #dff3e5;
+      --acid: #c8f36a;
+      --blue: #367fa0;
+      --blue-soft: #e0eef4;
+      --violet: #6759b8;
+      --violet-soft: #e8e5f6;
+      --amber: #ac671f;
+      --amber-soft: #f7e7cf;
+      --red: #a04840;
+      --red-soft: #f5dfdc;
+      --line: rgb(21 35 30 / 15%);
+      --line-strong: rgb(21 35 30 / 28%);
+      --shadow: 0 20px 54px rgb(16 37 29 / 10%);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --serif: Georgia, "Times New Roman", serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 7% 4%, rgb(121 229 157 / 18%), transparent 28rem),
+        radial-gradient(circle at 94% 13%, rgb(54 127 160 / 11%), transparent 30rem),
+        var(--paper);
+      font: 16px/1.62 var(--sans);
+    }
+
+    a { color: var(--blue); text-underline-offset: .18em; }
+    a:hover { color: var(--green); }
+    code { font-family: var(--mono); }
+    :not(pre) > code {
+      padding: .12rem .34rem;
+      border-radius: .32rem;
+      background: rgb(21 35 30 / 7%);
+      font-size: .92em;
+    }
+    pre {
+      margin: 0;
+      padding: 1rem 1.1rem;
+      overflow: auto;
+      border: 1px solid rgb(255 255 255 / 10%);
+      border-radius: .78rem;
+      color: #eafff0;
+      background: #10251d;
+      font: .82rem/1.58 var(--mono);
+      white-space: pre-wrap;
+    }
+    button, .button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 2.65rem;
+      padding: .62rem .9rem;
+      border: 1px solid currentColor;
+      border-radius: .56rem;
+      color: inherit;
+      background: transparent;
+      font: inherit;
+      font-weight: 780;
+      text-decoration: none;
+      cursor: pointer;
+      transition: transform .16s ease, background .16s ease;
+    }
+    button:hover, .button:hover { transform: translateY(-1px); }
+    button:focus-visible, a:focus-visible, input:focus-visible, summary:focus-visible {
+      outline: 3px solid var(--acid);
+      outline-offset: 3px;
+    }
+    .button.primary, button.primary { color: var(--dark); border-color: var(--acid); background: var(--acid); }
+    .skip-link {
+      position: fixed;
+      left: .7rem;
+      top: .7rem;
+      z-index: 50;
+      transform: translateY(-180%);
+      padding: .55rem .8rem;
+      color: var(--dark);
+      background: var(--acid);
+    }
+    .skip-link:focus { transform: none; }
+    .wrap { width: min(1180px, calc(100% - 2rem)); margin-inline: auto; }
+
+    header {
+      position: relative;
+      overflow: hidden;
+      padding: 5.2rem 0 3.8rem;
+      color: white;
+      background:
+        linear-gradient(rgb(255 255 255 / 4%) 1px, transparent 1px),
+        linear-gradient(90deg, rgb(255 255 255 / 4%) 1px, transparent 1px),
+        linear-gradient(125deg, #0c2119, #173d2c 61%, #275d55);
+      background-size: 3.2rem 3.2rem, 3.2rem 3.2rem, auto;
+    }
+    header::after {
+      position: absolute;
+      right: -8rem;
+      bottom: -13rem;
+      width: 35rem;
+      height: 35rem;
+      border: 5rem solid rgb(200 243 106 / 9%);
+      border-radius: 50%;
+      content: "";
+      pointer-events: none;
+    }
+    .eyebrow, .section-kicker, .task-id {
+      display: block;
+      margin: 0 0 .76rem;
+      color: var(--green-bright);
+      font: 820 .74rem/1.2 var(--mono);
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+    h1, h2 { font-family: var(--serif); font-weight: 500; }
+    h1 {
+      max-width: 1040px;
+      margin: 0;
+      font-size: clamp(3rem, 7.2vw, 6.7rem);
+      line-height: .92;
+      letter-spacing: -.058em;
+    }
+    h1 span { color: var(--acid); }
+    .hero-copy {
+      max-width: 880px;
+      margin: 1.5rem 0 0;
+      color: #d9eee2;
+      font-size: clamp(1.05rem, 2vw, 1.22rem);
+    }
+    .meta, .actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+    .meta { margin: 1.55rem 0 0; padding: 0; list-style: none; }
+    .meta li {
+      padding: .42rem .72rem;
+      border: 1px solid rgb(255 255 255 / 22%);
+      border-radius: 999px;
+      background: rgb(255 255 255 / 8%);
+      font-size: .9rem;
+    }
+    .meta b { color: var(--acid); }
+    .actions { margin-top: 1.5rem; }
+    header .button { color: white; border-color: rgb(255 255 255 / 50%); }
+    header .button.primary { color: var(--dark); border-color: var(--acid); }
+
+    nav {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      border-bottom: 1px solid var(--line);
+      background: rgb(244 246 238 / 94%);
+      backdrop-filter: blur(15px);
+    }
+    nav .wrap { display: flex; gap: 1.15rem; overflow-x: auto; }
+    nav a {
+      padding: .84rem 0;
+      color: var(--muted);
+      font-size: .83rem;
+      font-weight: 780;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    nav a:hover { color: var(--ink); }
+
+    main { padding-bottom: 5.5rem; }
+    section { padding-top: 4.5rem; scroll-margin-top: 3.8rem; }
+    h2 {
+      max-width: 940px;
+      margin: 0;
+      font-size: clamp(2.15rem, 4.2vw, 3.75rem);
+      line-height: 1.02;
+      letter-spacing: -.042em;
+    }
+    h3 { margin: 0 0 .45rem; font-size: 1.08rem; }
+    h4 { margin: 0 0 .4rem; }
+    p { margin: .58rem 0; }
+    ul, ol { margin-top: .55rem; }
+    .mt-055 { margin-top: .55rem; }
+    .mt-09 { margin-top: .9rem; }
+    .mt-1 { margin-top: 1rem; }
+    .mt-12 { margin-top: 1.2rem; }
+    .mt-15 { margin-top: 1.5rem; }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    .section-kicker { color: var(--green); }
+    .section-intro { max-width: 890px; margin: 1rem 0 1.65rem; color: var(--muted); }
+    .decision, .callout, .handoff {
+      padding: 1.45rem 1.55rem;
+      border: 1px solid var(--line);
+      border-radius: .86rem;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+    .decision { border-left: .48rem solid var(--green); }
+    .decision strong.lead { display: block; color: var(--dark); font: 500 1.5rem/1.25 var(--serif); }
+    .callout.warning { border-left: .46rem solid var(--amber); background: var(--amber-soft); box-shadow: none; }
+    .callout.danger { border-left: .46rem solid var(--red); background: var(--red-soft); box-shadow: none; }
+    .callout.info { border-left: .46rem solid var(--blue); background: var(--blue-soft); box-shadow: none; }
+    .callout p:last-child { margin-bottom: 0; }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .92rem; }
+    .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .card {
+      padding: 1.16rem;
+      border: 1px solid var(--line);
+      border-radius: .76rem;
+      background: var(--panel);
+      box-shadow: 0 10px 30px rgb(16 37 29 / 5%);
+    }
+    .card p, .card li { color: var(--muted); font-size: .92rem; }
+    .card ul { margin-bottom: 0; padding-left: 1.15rem; }
+    .metric { display: block; margin-bottom: .25rem; color: var(--green); font: 820 1.5rem/1.1 var(--mono); }
+    .label {
+      display: inline-flex;
+      align-items: center;
+      padding: .24rem .53rem;
+      border-radius: 999px;
+      color: #1a6542;
+      background: var(--green-soft);
+      font: 820 .69rem/1.2 var(--mono);
+      letter-spacing: .04em;
+      text-transform: uppercase;
+    }
+    .label.blue { color: #265d76; background: var(--blue-soft); }
+    .label.violet { color: #514694; background: var(--violet-soft); }
+    .label.amber { color: #75410e; background: var(--amber-soft); }
+    .contract-wrap { overflow-x: auto; border-radius: .78rem; box-shadow: 0 0 0 1px var(--line); }
+    table { width: 100%; min-width: 800px; border-collapse: collapse; background: var(--panel); font-size: .89rem; }
+    th, td { padding: .82rem .88rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: var(--dark); background: var(--green-soft); font-size: .74rem; letter-spacing: .06em; text-transform: uppercase; }
+    tr:last-child td { border-bottom: 0; }
+
+    .architecture {
+      display: grid;
+      gap: .8rem;
+      padding: 1rem;
+      border: 1px solid var(--line);
+      border-radius: .9rem;
+      background: linear-gradient(145deg, #eef4e9, #edf3f2);
+    }
+    .arch-lane {
+      display: grid;
+      grid-template-columns: 7rem repeat(5, minmax(0, 1fr));
+      gap: .62rem;
+      align-items: stretch;
+    }
+    .lane-title {
+      display: grid;
+      place-items: center;
+      border-radius: .62rem;
+      color: white;
+      background: var(--dark);
+      font: 820 .72rem/1.25 var(--mono);
+      letter-spacing: .08em;
+      text-align: center;
+      text-transform: uppercase;
+    }
+    .node {
+      position: relative;
+      display: grid;
+      min-height: 6.3rem;
+      place-content: center;
+      padding: .75rem;
+      border: 1px solid var(--line-strong);
+      border-radius: .65rem;
+      background: var(--panel);
+      text-align: center;
+    }
+    .node strong { display: block; font-size: .89rem; }
+    .node small { display: block; margin-top: .22rem; color: var(--muted); line-height: 1.3; }
+    .node:not(:last-child)::after {
+      position: absolute;
+      z-index: 2;
+      top: 50%;
+      right: -.56rem;
+      width: .48rem;
+      height: 2px;
+      background: var(--green);
+      content: "";
+    }
+    .node.read { border-color: #9fc8d8; background: var(--blue-soft); }
+    .node.write { border-color: #a9d5b7; background: var(--green-soft); }
+    .node.remote { color: white; border-color: var(--dark); background: var(--dark-2); }
+    .node.remote small { color: #cce5d5; }
+    .node.maintenance { border-color: #c7bfeb; background: var(--violet-soft); }
+
+    .sequence { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .7rem; counter-reset: seq; }
+    .sequence > article {
+      position: relative;
+      padding: 3rem 1rem 1rem;
+      border: 1px solid var(--line);
+      border-radius: .72rem;
+      background: var(--panel);
+      counter-increment: seq;
+    }
+    .sequence > article::before {
+      position: absolute;
+      left: 1rem;
+      top: .82rem;
+      display: grid;
+      width: 1.65rem;
+      height: 1.65rem;
+      place-items: center;
+      border-radius: 50%;
+      color: var(--dark);
+      background: var(--acid);
+      content: counter(seq);
+      font: 850 .76rem/1 var(--mono);
+    }
+    .sequence h3 { font-size: .92rem; }
+    .sequence p { color: var(--muted); font-size: .84rem; }
+
+    .pack-map {
+      display: grid;
+      grid-template-columns: .7fr 2.2fr 1.2fr 1fr .55fr;
+      gap: .3rem;
+      padding: .75rem;
+      border: 1px solid var(--line);
+      border-radius: .8rem;
+      background: var(--panel);
+    }
+    .pack-part {
+      display: grid;
+      min-height: 7rem;
+      place-content: center;
+      padding: .7rem;
+      border-radius: .5rem;
+      color: var(--dark);
+      background: var(--green-soft);
+      text-align: center;
+    }
+    .pack-part:nth-child(2) { color: white; background: var(--green); }
+    .pack-part:nth-child(3) { background: var(--blue-soft); }
+    .pack-part:nth-child(4) { background: var(--violet-soft); }
+    .pack-part:nth-child(5) { background: var(--amber-soft); }
+    .pack-part strong { font-size: .82rem; }
+    .pack-part small { margin-top: .25rem; color: inherit; opacity: .78; line-height: 1.3; }
+
+    .object-tree { position: relative; margin: 0; }
+    .object-tree::before {
+      position: absolute;
+      right: 1rem;
+      top: 1rem;
+      color: var(--green-bright);
+      content: "normal paths: 0 × LIST";
+      font: 780 .7rem/1.2 var(--mono);
+      letter-spacing: .05em;
+      text-transform: uppercase;
+    }
+
+    .checklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem; margin: 0; padding: 0; list-style: none; }
+    .checklist li {
+      position: relative;
+      padding: .8rem .9rem .8rem 2.55rem;
+      border: 1px solid var(--line);
+      border-radius: .64rem;
+      background: var(--panel);
+    }
+    .checklist li::before { position: absolute; left: .9rem; color: var(--green); content: "✓"; font-weight: 900; }
+    .checklist.guard li::before { color: var(--amber); content: "◆"; }
+
+    .phase-strip { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .38rem; margin: 1.1rem 0 1.3rem; padding: 0; list-style: none; }
+    .phase-strip > li {
+      min-height: 5.5rem;
+      padding: .72rem;
+      border-radius: .58rem;
+      color: white;
+      background: var(--dark-2);
+    }
+    .phase-strip > li:nth-child(2n) { background: #285844; }
+    .phase-strip b { display: block; color: var(--acid); font: 820 .7rem/1.2 var(--mono); text-transform: uppercase; }
+    .phase-strip span { display: block; margin-top: .32rem; font-size: .82rem; line-height: 1.3; }
+    .filters { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; }
+    .filters button { min-height: 2.25rem; padding: .4rem .68rem; color: var(--muted); border-color: var(--line-strong); background: var(--panel); font-size: .8rem; }
+    .filters button[aria-pressed="true"] { color: white; border-color: var(--green); background: var(--green); }
+    .progress-shell { margin: 1rem 0 1.3rem; }
+    .progress-meta { display: flex; justify-content: space-between; gap: 1rem; color: var(--muted); font-size: .84rem; }
+    .progress-track {
+      display: block;
+      width: 100%;
+      height: .65rem;
+      margin-top: .4rem;
+      overflow: hidden;
+      border: 0;
+      border-radius: 999px;
+      background: var(--paper-deep);
+      box-shadow: inset 0 0 0 1px var(--line);
+      appearance: none;
+    }
+    .progress-track::-webkit-progress-bar { background: var(--paper-deep); }
+    .progress-track::-webkit-progress-value { background: linear-gradient(90deg, var(--green), var(--acid)); transition: width .2s ease; }
+    .progress-track::-moz-progress-bar { background: linear-gradient(90deg, var(--green), var(--acid)); }
+    .tasks { display: grid; gap: .82rem; }
+    details.task {
+      border: 1px solid var(--line);
+      border-radius: .78rem;
+      background: var(--panel);
+      box-shadow: 0 10px 26px rgb(16 37 29 / 5%);
+    }
+    details.task[hidden] { display: none; }
+    details.task summary {
+      position: relative;
+      display: grid;
+      grid-template-columns: 2rem 6.5rem minmax(0, 1fr) 7rem 6rem;
+      gap: .8rem;
+      align-items: center;
+      padding: 1rem 3.2rem 1rem 1rem;
+      cursor: pointer;
+      list-style: none;
+    }
+    details.task summary::-webkit-details-marker { display: none; }
+    details.task summary::after {
+      position: absolute;
+      right: 1rem;
+      top: 50%;
+      color: var(--green);
+      content: "+";
+      font: 820 1.25rem/1 var(--mono);
+      transform: translateY(-50%);
+    }
+    details.task[open] summary::after { content: "−"; }
+    .task-check { width: 1.08rem; height: 1.08rem; accent-color: var(--green); cursor: pointer; }
+    .task-id { margin: 0; color: var(--green); }
+    .task-title { font-weight: 790; }
+    .task-estimate, .task-phase { color: var(--muted); font: 740 .72rem/1.3 var(--mono); text-align: right; }
+    .task-content {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .8rem;
+      padding: 0 1rem 1rem 3.8rem;
+    }
+    .task-content > div { padding: .88rem; border: 1px solid var(--line); border-radius: .62rem; background: #fafbf5; }
+    .task-content h4 { color: var(--dark); font-size: .78rem; letter-spacing: .06em; text-transform: uppercase; }
+    .task-content ul { margin-bottom: 0; padding-left: 1.08rem; color: var(--muted); font-size: .87rem; }
+    .task-files { grid-column: 1 / -1; }
+    .task-files code { overflow-wrap: anywhere; }
+
+    .risk-high { color: var(--red); font-weight: 780; }
+    .risk-medium { color: var(--amber); font-weight: 780; }
+    .risk-low { color: var(--green); font-weight: 780; }
+    .handoff {
+      display: grid;
+      grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr);
+      gap: 1.2rem;
+      color: #e1f0e7;
+      background: linear-gradient(135deg, #10251d, #214d38);
+    }
+    .handoff h3 { color: white; }
+    .handoff p, .handoff li { color: #c7ddd0; }
+    .handoff a { color: var(--green-bright); }
+    .handoff button { color: var(--dark); border-color: var(--acid); background: var(--acid); }
+    footer { padding: 1.5rem 0; border-top: 1px solid var(--line); color: var(--muted); font-size: .85rem; }
+    .toast {
+      position: fixed;
+      right: 1rem;
+      bottom: 1rem;
+      z-index: 40;
+      padding: .68rem .9rem;
+      border-radius: .52rem;
+      color: var(--dark);
+      background: var(--acid);
+      box-shadow: var(--shadow);
+      opacity: 0;
+      transform: translateY(.6rem);
+      transition: .18s ease;
+      pointer-events: none;
+    }
+    .toast.show { opacity: 1; transform: none; }
+
+    @media (max-width: 980px) {
+      .grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .arch-lane { grid-template-columns: 5.5rem repeat(5, minmax(8rem, 1fr)); overflow-x: auto; }
+      .sequence { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .phase-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      details.task summary { grid-template-columns: 2rem 5.7rem minmax(0, 1fr) 5.5rem; }
+      .task-phase { display: none; }
+    }
+    @media (max-width: 720px) {
+      header { padding-top: 3.6rem; }
+      .grid, .grid.two, .grid.four, .sequence, .checklist, .task-content, .handoff { grid-template-columns: 1fr; }
+      .phase-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .pack-map { grid-template-columns: 1fr; }
+      .pack-part { min-height: 4rem; }
+      details.task summary { grid-template-columns: 1.6rem 5.6rem minmax(0, 1fr); gap: .55rem; }
+      .task-estimate { grid-column: 3; grid-row: 2; text-align: left; }
+      .task-content { padding: 0 .8rem .8rem; }
+      .task-files { grid-column: 1; }
+      .object-tree::before { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition: none !important; }
+    }
+    @media print {
+      nav, .actions, .filters, .toast, .skip-link, .task-check { display: none !important; }
+      body { background: white; }
+      header { padding: 2rem 0; color: var(--ink); background: white; }
+      header h1 span, .meta b { color: var(--green); }
+      .hero-copy, .meta li { color: var(--muted); }
+      section, .card, details.task, .decision, .callout { break-inside: avoid; box-shadow: none; }
+      details.task:not([open]) > *:not(summary) { display: block; }
+    }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "name": "TursoStream implementation plan",
+    "description": "A Rust implementation plan for a Turso 0.7 object-storage replication and lazy-hydration layer.",
+    "dateModified": "2026-08-11",
+    "version": "1.0"
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema": "celld.turso-stream-plan/v1",
+    "title": "TursoStream — Turso-native object-storage replication",
+    "updated_at": "2026-08-11",
+    "status": "proposed",
+    "repository_root": "/home/exedev/celld",
+    "branch": "codex/turso-stream",
+    "baseline_commit": "c661767",
+    "target_crate": {
+      "directory": "crates/turso-stream",
+      "package": "celld-turso-stream",
+      "language": "Rust",
+      "turso_core": "=0.7.2",
+      "turso_features": ["fs", "conn_raw_api"],
+      "storage_backends": ["in-memory test store", "S3", "Cloudflare R2", "MinIO"]
+    },
+    "goal": "Open a Turso database from a small immutable manifest and fetch only demanded, verified page chunks from object storage; capture committed Turso WAL transactions into immutable packs and publish new remote state with a single conditional HEAD update.",
+    "v1_scope": [
+      "WAL mode",
+      "single writer per database generation",
+      "read-only lazy open and read-write local cache",
+      "immutable content-addressed packs and manifests",
+      "CAS-published HEAD",
+      "asynchronous remote replication by default",
+      "optional remote-durable tickets",
+      "adaptive full hydration",
+      "compaction and point-in-time retention after the core write path"
+    ],
+    "non_goals": [
+      "Turso MVCC DurableStorage support in v1",
+      "multi-writer merge or conflict resolution",
+      "wire compatibility with LTX",
+      "transparent support for arbitrary raw Turso connections",
+      "normal-path object listing",
+      "cross-region consensus"
+    ],
+    "invariants": [
+      "Only WAL frames through a Turso commit frame may enter a published pack.",
+      "Checkpoint writes update only the local cache; they never advance remote state.",
+      "Every managed connection disables Turso WAL automatic checkpoint and restart actions.",
+      "Pack and manifest objects are immutable and create-only.",
+      "Publication order is pack, manifest, then conditional HEAD update.",
+      "A reader pins one immutable manifest for its entire open lifetime.",
+      "A failed or unexpected HEAD CAS fences the writer before any WAL truncation.",
+      "No LIST request is used to open, read, capture, publish, restore, or await durability.",
+      "Every remotely fetched chunk is verified before bytes are returned to Turso.",
+      "The WAL is not restarted past any commit that is absent from the published HEAD."
+    ],
+    "starting_defaults": {
+      "pack_target_mib": 8,
+      "pack_target_range_mib": [4, 16],
+      "chunk_target_kib": 128,
+      "chunk_target_range_kib": [64, 256],
+      "max_delta_packs": 16,
+      "async_batch_delay_ms": 250,
+      "full_pack_fetch_threshold_percent": 35,
+      "max_parallel_range_gets": 8,
+      "garbage_collection_enabled": false
+    },
+    "tasks": [
+      {"id":"TS-000","phase":"contract","title":"Freeze the Turso 0.7 integration contract","estimate":"1–2 days","depends_on":[]},
+      {"id":"TS-001","phase":"foundation","title":"Create the crate and versioned metadata types","estimate":"2–3 days","depends_on":["TS-000"]},
+      {"id":"TS-002","phase":"foundation","title":"Implement the indexed, chunk-verifiable pack codec","estimate":"3–5 days","depends_on":["TS-001"]},
+      {"id":"TS-003","phase":"foundation","title":"Implement RemoteStore and CAS conformance","estimate":"2–4 days","depends_on":["TS-001"]},
+      {"id":"TS-004","phase":"read","title":"Publish and fully materialize an initial snapshot","estimate":"2–4 days","depends_on":["TS-002","TS-003"]},
+      {"id":"TS-005","phase":"read","title":"Implement lazy DatabaseStorage and its async completion bridge","estimate":"4–7 days","depends_on":["TS-004"]},
+      {"id":"TS-006","phase":"read","title":"Add miss coalescing and adaptive hydration","estimate":"3–5 days","depends_on":["TS-005"]},
+      {"id":"TS-007","phase":"write","title":"Capture committed WAL transactions into a durable spool","estimate":"4–6 days","depends_on":["TS-002","TS-004"]},
+      {"id":"TS-008","phase":"write","title":"Publish packs with CAS and remote-durable tickets","estimate":"3–5 days","depends_on":["TS-003","TS-007"]},
+      {"id":"TS-009","phase":"recovery","title":"Coordinate checkpoint, WAL restart, and crash recovery","estimate":"5–8 days","depends_on":["TS-008"]},
+      {"id":"TS-010","phase":"operations","title":"Add compaction, PITR retention, leases, and garbage collection","estimate":"5–8 days","depends_on":["TS-006","TS-009"]},
+      {"id":"TS-011","phase":"integration","title":"Integrate with celld, instrument, benchmark, and roll out","estimate":"4–7 days","depends_on":["TS-006","TS-009","TS-010"]}
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to plan</a>
+
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">Architecture plan · proposed · Rust</p>
+      <h1><span>TursoStream</span><br>object storage without the full restore.</h1>
+      <p class="hero-copy">
+        A Turso-native equivalent to Litestream: fetch only the page chunks a database needs,
+        capture only committed WAL transactions, and move the remote tip with one conditional write.
+        This is a new storage protocol, not an LTX compatibility layer and not a sidecar tailing files.
+      </p>
+      <ul class="meta" aria-label="Plan metadata">
+        <li><b>Engine</b> Turso Core 0.7.2</li>
+        <li><b>Target</b> <code>crates/turso-stream</code></li>
+        <li><b>Writer</b> single-writer v1</li>
+        <li><b>Cold open</b> lazy + adaptive hydrate</li>
+        <li><b>Baseline</b> <code>c661767</code></li>
+      </ul>
+      <div class="actions">
+        <a class="button primary" href="#roadmap">Start with the roadmap</a>
+        <button type="button" data-copy-kickoff>Copy first-slice prompt</button>
+        <button type="button" onclick="window.print()">Print / save PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Plan sections">
+    <div class="wrap">
+      <a href="#decision">Decision</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#protocol">Protocol</a>
+      <a href="#reads">Read path</a>
+      <a href="#writes">Write path</a>
+      <a href="#roadmap">Roadmap</a>
+      <a href="#validation">Validation</a>
+      <a href="#operations">Operations</a>
+      <a href="#handoff">Handoff</a>
+    </div>
+  </nav>
+
+  <main id="main">
+    <section id="decision">
+      <div class="wrap">
+        <p class="section-kicker">01 · Design decision</p>
+        <h2>Keep Litestream’s promise. Replace its mechanics.</h2>
+        <p class="section-intro">
+          Litestream observes SQLite files and ships LTX files. Turso exposes a page-storage boundary
+          and raw WAL frame APIs, so the stronger design is embedded, transaction-aware, and able to
+          satisfy a page miss without reconstructing the entire database first.
+        </p>
+
+        <div class="decision">
+          <strong class="lead">Build a new <code>celld-turso-stream</code> crate around Turso’s public <code>DatabaseStorage</code> trait and <code>conn_raw_api</code> WAL methods.</strong>
+          <p>
+            Pin <code>turso_core = "=0.7.2"</code> with <code>fs</code> and <code>conn_raw_api</code>.
+            Use immutable, content-addressed page packs and manifests. Publish the current manifest through
+            a tiny mutable <code>HEAD</code> object guarded by ETag/version compare-and-swap.
+          </p>
+        </div>
+
+        <div class="grid four mt-1">
+          <article class="card">
+            <span class="metric">2 GETs</span>
+            <h3>Metadata-only open</h3>
+            <p><code>HEAD</code> plus one immutable manifest before Turso asks for its first uncached page.</p>
+          </article>
+          <article class="card">
+            <span class="metric">1–2 ranges</span>
+            <h3>First page miss</h3>
+            <p>Fetch a cached pack index if needed, then one independently compressed and verified chunk.</p>
+          </article>
+          <article class="card">
+            <span class="metric">3 writes</span>
+            <h3>Published batch</h3>
+            <p>One pack create, one manifest create, and one conditional <code>HEAD</code> update per batch.</p>
+          </article>
+          <article class="card">
+            <span class="metric">0 LISTs</span>
+            <h3>Normal operation</h3>
+            <p>Listing is maintenance-only. Opens, reads, writes, restore, and durability waits use exact keys.</p>
+          </article>
+        </div>
+
+        <div class="contract-wrap mt-12">
+          <table>
+            <thead><tr><th>Concern</th><th>Literal Litestream-style port</th><th>TursoStream decision</th><th>Why</th></tr></thead>
+            <tbody>
+              <tr><td>Commit observation</td><td>Tail and interpret files</td><td>Read <code>wal_state()</code> and <code>wal_get_frame()</code></td><td>Turso identifies commit frames directly through <code>db_size &gt; 0</code>.</td></tr>
+              <tr><td>Cold restore</td><td>Download and rebuild a full DB before open</td><td>Pin a manifest and hydrate page chunks on demand</td><td><code>DatabaseStorage</code> is already a page-oriented boundary.</td></tr>
+              <tr><td>Remote format</td><td>LTX levels and file lists</td><td>Indexed page packs plus a bounded delta chain</td><td>Optimizes range reads, avoids long L0 restore chains, and still preserves commits.</td></tr>
+              <tr><td>Concurrency</td><td>Replica position by listing files</td><td>Immutable objects plus CAS <code>HEAD</code></td><td>A failed CAS is a precise writer-fencing event.</td></tr>
+              <tr><td>Checkpointing</td><td>SQLite-side behavior</td><td>Library-owned Turso checkpoint/restart</td><td>Frame numbers cannot be allowed to reset before their commits are remote.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="grid two mt-1">
+          <article class="card">
+            <span class="label">v1 includes</span>
+            <ul>
+              <li>WAL-mode Turso databases and all valid SQLite page sizes.</li>
+              <li>S3, R2, and MinIO through a provider-neutral remote contract.</li>
+              <li>Read-only lazy open, read-write local caching, and full restore.</li>
+              <li>Asynchronous replication plus optional remote-durable tickets.</li>
+              <li>Single-writer fencing, crash recovery, compaction, PITR, and observability.</li>
+            </ul>
+          </article>
+          <article class="card">
+            <span class="label amber">not in v1</span>
+            <ul>
+              <li>Turso MVCC; it needs a separate <code>DurableStorage</code> adapter and protocol.</li>
+              <li>Multi-writer object-store merging or consensus.</li>
+              <li>LTX wire compatibility or a requirement to reuse LTX files.</li>
+              <li>Silent fallback when a provider cannot perform conditional updates.</li>
+              <li>Lazy Turso page encryption/checksum support until its <code>IOContext</code> behavior has a dedicated conformance gate.</li>
+            </ul>
+          </article>
+        </div>
+
+        <div class="callout warning mt-1">
+          <h3>Honest performance expectation</h3>
+          <p>
+            This can be dramatically faster than a full Litestream restore for sparse cold workloads and can
+            reduce PUT count through batching. It will not automatically make warm SQL execution faster than
+            mature SQLite. An uncached page adds object-store latency, and a strict remote-durable commit still
+            pays for pack, manifest, and CAS publication. The recommended operating shape is lazy foreground
+            open, immediate background hydration, and asynchronous replication unless an output gate requires RPO=0.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="wrap">
+        <p class="section-kicker">02 · Architecture</p>
+        <h2>One pinned read view. One fenced publication pipeline.</h2>
+        <p class="section-intro">
+          Reads and writes share formats and cache state, but they do not share authority. The immutable manifest
+          defines a reader’s view; only a successful conditional <code>HEAD</code> update advances remote authority.
+        </p>
+
+        <div class="architecture" role="img" aria-label="TursoStream read, write, and maintenance architecture">
+          <div class="arch-lane">
+            <div class="lane-title">Read lane</div>
+            <div class="node read"><strong>Turso pager</strong><small><code>DatabaseStorage</code></small></div>
+            <div class="node read"><strong>Page resolver</strong><small>pinned manifest</small></div>
+            <div class="node read"><strong>Sparse cache</strong><small>page + index state</small></div>
+            <div class="node read"><strong>Range fetcher</strong><small>coalesce + verify</small></div>
+            <div class="node remote"><strong>Immutable packs</strong><small>S3 · R2 · MinIO</small></div>
+          </div>
+          <div class="arch-lane">
+            <div class="lane-title">Write lane</div>
+            <div class="node write"><strong>Managed connection</strong><small>auto-actions off</small></div>
+            <div class="node write"><strong>WAL capturer</strong><small>commits only</small></div>
+            <div class="node write"><strong>Durable spool</strong><small>replayable batches</small></div>
+            <div class="node write"><strong>Publisher</strong><small>pack → manifest</small></div>
+            <div class="node remote"><strong>CAS HEAD</strong><small>remote authority</small></div>
+          </div>
+          <div class="arch-lane">
+            <div class="lane-title">Care lane</div>
+            <div class="node maintenance"><strong>Hydrator</strong><small>range → whole pack</small></div>
+            <div class="node maintenance"><strong>Checkpointer</strong><small>bounded restart</small></div>
+            <div class="node maintenance"><strong>Compactor</strong><small>bounded deltas</small></div>
+            <div class="node maintenance"><strong>PITR / leases</strong><small>retention safety</small></div>
+            <div class="node remote"><strong>GC inventory</strong><small>LIST only here</small></div>
+          </div>
+        </div>
+
+        <h3 class="mt-15">Hard invariants</h3>
+        <ul class="checklist guard">
+          <li>Only frames through the last observed Turso commit frame may enter a pack.</li>
+          <li>All managed connections call <code>wal_auto_actions_disable()</code> before executing SQL.</li>
+          <li>Checkpoint writes are local cache writes; they are never treated as remote changes.</li>
+          <li>The WAL is never restarted beyond the highest commit named by the published <code>HEAD</code>.</li>
+          <li>Packs and manifests are content-addressed, create-only, and hash-verified.</li>
+          <li>Readers never follow a moving <code>HEAD</code>; each open pins one manifest hash.</li>
+          <li>An unexpected CAS failure fences the writer and blocks checkpoint/truncate.</li>
+          <li>Missing or corrupt remote bytes become typed read failures, never zero-filled pages.</li>
+          <li>No normal read/write path depends on eventually consistent object listing.</li>
+          <li>Database lineage, page size, and generation must match across <code>HEAD</code>, manifest, pack, and cache.</li>
+        </ul>
+
+        <div class="contract-wrap mt-12">
+          <table>
+            <thead><tr><th>Layer</th><th>Owns</th><th>Must not own</th></tr></thead>
+            <tbody>
+              <tr><td><code>format</code></td><td><code>Head</code>, <code>Manifest</code>, pack codec, hashes, version compatibility</td><td>Object-store clients, Tokio tasks, Turso connections</td></tr>
+              <tr><td><code>remote</code></td><td>Exact-key GET/range, create-only PUT, CAS, provider conformance</td><td>Page resolution, WAL semantics, compaction policy</td></tr>
+              <tr><td><code>reader</code></td><td>Pinned resolution, completion bridge, cache validity, hydration policy</td><td>Advancing <code>HEAD</code> or interpreting uncommitted WAL</td></tr>
+              <tr><td><code>writer</code></td><td>Frame cursor, commit grouping, spool, publication, tickets, checkpoint fence</td><td>LIST-based discovery or multi-writer conflict merging</td></tr>
+              <tr><td><code>maintenance</code></td><td>Compaction, PITR floor, reader leases, reachability, delayed deletion</td><td>Changing the visible database without CAS</td></tr>
+              <tr><td><code>celld</code></td><td>Database IDs, lifecycle, credentials, output gates, runtime metrics</td><td>Pack parsing or WAL-frame correctness</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="protocol">
+      <div class="wrap">
+        <p class="section-kicker">03 · Remote protocol</p>
+        <h2>Immutable data below a tiny conditional pointer.</h2>
+        <p class="section-intro">
+          Every normal operation starts from an exact key. Content hashes make retries idempotent and let a
+          reader verify a range without trusting an object-store ETag as a content checksum.
+        </p>
+
+        <div class="grid two">
+          <figure class="object-tree">
+            <figcaption class="sr-only">Object key layout</figcaption>
+            <pre>databases/{database_id}/
+├── HEAD                                  # mutable; CAS only
+├── manifests/{generation}/
+│   └── {revision}-{sha256}.json          # immutable
+├── packs/
+│   └── {sha256[0:2]}/{sha256}.tsp        # immutable
+├── leases/{reader_id}.json               # later GC safety
+└── inventory/                            # maintenance output only</pre>
+          </figure>
+          <article class="card">
+            <h3><code>HEAD</code> is deliberately boring</h3>
+            <p>Keep it small enough for one GET and one conditional PUT:</p>
+            <pre>{
+  "format_version": 1,
+  "database_id": "…",
+  "generation": "0198…",
+  "revision": 42,
+  "commit_seq": 1381,
+  "manifest_key": "…json",
+  "manifest_sha256": "…"
+}</pre>
+            <p>The GET result’s ETag/version is the only accepted token for the next update.</p>
+          </article>
+        </div>
+
+        <h3 class="mt-15">Pack v1: independently useful ranges</h3>
+        <div class="pack-map" role="img" aria-label="TursoStream pack binary layout">
+          <div class="pack-part"><strong>Fixed header</strong><small>magic · v1 · page size · lineage · commit range</small></div>
+          <div class="pack-part"><strong>Compressed chunks</strong><small>64–256 KiB · complete records · per-chunk SHA-256</small></div>
+          <div class="pack-part"><strong>Page-version index</strong><small>page → commit → chunk + offset</small></div>
+          <div class="pack-part"><strong>Commit directory</strong><small>transaction spans · <code>db_size_pages</code></small></div>
+          <div class="pack-part"><strong>Trailer</strong><small>offsets · root hash</small></div>
+        </div>
+        <div class="grid three mt-09">
+          <article class="card">
+            <span class="label">records</span>
+            <p>Normalize WAL frames to <code>(commit_seq, frame_no, page_no, db_size_pages, page_bytes)</code>. Keep all page versions when PITR is enabled.</p>
+          </article>
+          <article class="card">
+            <span class="label blue">compression</span>
+            <p>Start with LZ4 frame chunks because celld already ships <code>lz4_flex</code>. Reserve codec IDs so benchmarks can justify zstd later.</p>
+          </article>
+          <article class="card">
+            <span class="label violet">lookup</span>
+            <p>The manifest stores pack size, index ranges, a page Bloom/summary, and a direct page-one locator. Fetch indexes lazily and cache them.</p>
+          </article>
+        </div>
+
+        <div class="callout info mt-1">
+          <h3>Why not a global Merkle page map in v1?</h3>
+          <p>
+            It improves asymptotic lookup but adds a second complex storage tree before the basic protocol is proven.
+            Start with one base snapshot plus at most 16 recent delta packs, newest first. Per-pack summaries reject
+            impossible lookups cheaply; compaction keeps the chain bounded. Add a Merkle/radix page map only if traces
+            show index bytes or lookup depth remain material after compaction.
+          </p>
+        </div>
+
+        <h3 class="mt-15">Publication is a five-step transaction</h3>
+        <div class="sequence">
+          <article><h3>Seal locally</h3><p>Write the committed batch to a temp pack, verify it, fsync it, then atomically place it in the spool.</p></article>
+          <article><h3>Create pack</h3><p>PUT the hash-addressed pack with create-only semantics. Existing identical content is success.</p></article>
+          <article><h3>Create manifest</h3><p>Reference the old base/deltas plus the new pack. Hash and create the immutable manifest.</p></article>
+          <article><h3>CAS HEAD</h3><p>Update only against the ETag/version originally read. A conflict fences the writer.</p></article>
+          <article><h3>Commit cursor</h3><p>Fsync the remote cursor, credit tickets, then permit a bounded checkpoint/restart.</p></article>
+        </div>
+
+        <div class="grid two mt-1">
+          <article class="card">
+            <h3>Provider-neutral remote contract</h3>
+            <pre>#[async_trait]
+pub trait RemoteStore: Send + Sync {
+    async fn get(&amp;self, key: &amp;ObjectKey) -&gt; Result&lt;RemoteObject&gt;;
+    async fn get_range(&amp;self, key: &amp;ObjectKey, range: Range&lt;u64&gt;)
+        -&gt; Result&lt;Bytes&gt;;
+    async fn create(&amp;self, key: &amp;ObjectKey, body: PutPayload)
+        -&gt; Result&lt;ObjectVersion&gt;;
+    async fn compare_and_swap(&amp;self, key: &amp;ObjectKey,
+        expected: &amp;ObjectVersion, body: PutPayload)
+        -&gt; Result&lt;ObjectVersion&gt;;
+}</pre>
+          </article>
+          <article class="card">
+            <h3>CAS is a startup capability gate</h3>
+            <p>
+              <code>object_store 0.11</code> exposes <code>PutMode::Create</code> and
+              <code>PutMode::Update(UpdateVersion)</code>, but the S3 builder must explicitly enable a
+              conditional-put implementation. Writer mode must run a create/update conformance probe or use a
+              previously certified provider profile. If unsupported, fail closed; read-only mode may continue.
+            </p>
+            <p><strong>MinIO, R2, and AWS S3 each get a real-backend conformance job.</strong> ETag behavior is not assumed interchangeable.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="reads">
+      <div class="wrap">
+        <p class="section-kicker">04 · Read path</p>
+        <h2>Open small, then become local in the background.</h2>
+        <p class="section-intro">
+          The read path combines Turso’s page abstraction with a manifest-scoped sparse cache. Foreground misses
+          fetch the smallest useful verified chunk; sequential or broad access promotes the fetch to a whole pack.
+        </p>
+
+        <div class="sequence">
+          <article><h3>Pin</h3><p>GET <code>HEAD</code>, then the named manifest; verify database ID, generation, hash, and page-size agreement.</p></article>
+          <article><h3>Bootstrap</h3><p>Fetch page one via its direct locator, verify the SQLite header, and create a cache directory keyed by manifest hash.</p></article>
+          <article><h3>Open async</h3><p>Use Turso <code>Database::open_with_flags_async</code>; schema-page misses complete through the async bridge.</p></article>
+          <article><h3>Resolve</h3><p>Search delta packs newest-first, then base packs. Bloom/summary misses avoid unnecessary index ranges.</p></article>
+          <article><h3>Hydrate</h3><p>Verify, populate the sparse cache, wake all coalesced waiters, and schedule broader background fetches.</p></article>
+        </div>
+
+        <div class="grid two mt-1">
+          <article class="card">
+            <h3>The completion bridge is the first technical spike</h3>
+            <p>
+              <code>DatabaseStorage::read_page()</code> returns a Turso <code>Completion</code>; it must not block
+              a Tokio worker on HTTP. <code>AsyncCompletionBridge</code> schedules the range future, owns a bounded
+              completion queue, and completes the original buffer only after verification. The celld statement/open
+              driver waits on a <code>Notify</code> and advances Turso’s I/O loop.
+            </p>
+            <ul>
+              <li>Use <code>open_with_flags_async</code>; opening may need remote schema pages.</li>
+              <li>Bound outstanding requests and cancellation state.</li>
+              <li>Prove completion callbacks are exactly-once across success, timeout, cancellation, and drop.</li>
+              <li>Model the public pattern in Turso’s existing lazy sync storage; do not copy its HTTP protocol.</li>
+            </ul>
+          </article>
+          <article class="card">
+            <h3>Manifest-scoped cache layout</h3>
+            <pre>cache/{database_id}/{generation}/
+├── views/{manifest_sha256}/
+│   ├── base.db              # sparse materialization
+│   ├── pages.map            # durable validity bitmap/journal
+│   ├── indexes/{pack_hash}  # verified pack indexes
+│   └── chunks/{chunk_hash}  # optional compressed cache
+├── writer/
+│   ├── db.sqlite
+│   ├── db.sqlite-wal
+│   └── state.json
+└── spool/
+    └── {batch_id}.pending</pre>
+            <p>A page becomes valid only after page bytes are durable and the validity journal is committed. A crash before the bitmap update merely causes a refetch.</p>
+          </article>
+        </div>
+
+        <div class="contract-wrap mt-1">
+          <table>
+            <thead><tr><th>Signal</th><th>Action</th><th>Reason</th></tr></thead>
+            <tbody>
+              <tr><td>First isolated page miss</td><td>Fetch index range if absent, then one 128 KiB chunk</td><td>Minimize time-to-first-row and transfer.</td></tr>
+              <tr><td>Two readers miss the same chunk</td><td>Join one in-flight future</td><td>Avoid request amplification during schema or index fan-out.</td></tr>
+              <tr><td>Sequential pages or ≥35% of pack touched</td><td>Promote to whole-pack GET</td><td>Range-request overhead now exceeds speculative bytes.</td></tr>
+              <tr><td>Database becomes idle after open</td><td>Hydrate base and deltas with bounded concurrency</td><td>Turn a lazy database into a bucket-independent warm database.</td></tr>
+              <tr><td>Bucket outage, page cached</td><td>Serve locally</td><td>Availability improves monotonically with hydration.</td></tr>
+              <tr><td>Bucket outage, page missing</td><td>Return typed <code>RemoteUnavailable</code></td><td>Never synthesize or silently zero a real page.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout warning mt-1">
+          <h3>Page transforms are an explicit compatibility boundary</h3>
+          <p>
+            Turso’s current partial-sync storage rejects lazy encryption/checksum contexts. TursoStream v1 should do
+            the same through a typed open error, not an assertion. Bucket-side encryption remains usable. Add Turso
+            page encryption/checksum only after exact raw/logical page semantics and crash behavior have conformance tests.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <section id="writes">
+      <div class="wrap">
+        <p class="section-kicker">05 · Write and recovery path</p>
+        <h2>Observe commits natively. Let CAS define durability.</h2>
+        <p class="section-intro">
+          A dedicated observer connection reads the shared WAL. It buffers frames until Turso marks a commit,
+          seals committed transactions into the local spool, and publishes batches without ever inferring state
+          from checkpoint writes to the database file.
+        </p>
+
+        <div class="grid two">
+          <article class="card">
+            <h3>Capture algorithm</h3>
+            <pre>state = connection.wal_state()?
+assert_lineage(state.checkpoint_seq_no)
+
+for frame_no in cursor.next_frame..=state.max_frame {
+    info = connection.wal_get_frame(frame_no, &amp;mut frame)?
+    pending.push(normalize(frame_no, info, frame))
+
+    if info.is_commit_frame() {
+        spool.append_transaction(pending, info.db_size)?
+        pending.clear()
+        last_committed_frame = frame_no
+    }
+}
+
+// Never spool or publish `pending`: it has no commit frame.</pre>
+          </article>
+          <article class="card">
+            <h3>Connection discipline</h3>
+            <ul>
+              <li><code>ManagedDatabase::connect()</code> immediately disables WAL auto-actions.</li>
+              <li>No unwrapped connection escapes the crate in v1.</li>
+              <li>Writes notify capture; a low-frequency polling backstop catches missed notifications.</li>
+              <li>One per-database mutex serializes capture, publish, compaction publication, and checkpoint coordination.</li>
+              <li>The cursor is <code>(generation, checkpoint_seq_no, frame_no, commit_seq)</code>, not frame number alone.</li>
+              <li>An unexpected checkpoint sequence or frame rewind stops the writer before publishing.</li>
+            </ul>
+          </article>
+        </div>
+
+        <h3 class="mt-15">Two durability modes, one publication truth</h3>
+        <div class="contract-wrap">
+          <table>
+            <thead><tr><th>Mode</th><th>Commit returns after</th><th>Remote RPO</th><th>Best use</th><th>Backpressure</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Async</strong> (default)</td><td>Turso’s local WAL durability</td><td>Batch window + outage backlog</td><td>Most requests; cheapest PUT amortization</td><td>Throttle when spool bytes/age cross limits.</td></tr>
+              <tr><td><strong>Remote ticket</strong></td><td>Caller explicitly awaits a ticket credited by successful <code>HEAD</code> CAS</td><td>0 for gated effects</td><td>celld output gates, hibernation, ownership handoff</td><td>Timeout/fail closed; never claim remote durability early.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>
+          A ticket is sampled after the SQL commit, like celld’s current LTX request-sequence gate. The publisher
+          records the highest request sequence captured in a sealed batch and advances the completed sequence only
+          after its manifest becomes <code>HEAD</code>. Concurrent commits can share one upload without crediting a later write.
+        </p>
+
+        <div class="callout danger mt-1">
+          <h3>Checkpoint safety rule</h3>
+          <p>
+            The checkpointer may backfill locally at any time that Turso allows, but it may restart/truncate only
+            through a coordinated, conditional boundary already present in remote <code>HEAD</code>. Prefer
+            <code>CheckpointMode::Truncate { upper_bound_inclusive: Some(published_frame) }</code> after verifying
+            the WAL maximum under the coordinator lock. If new frames race in, retain the WAL and retry; never widen the bound.
+          </p>
+        </div>
+
+        <h3 class="mt-15">Crash matrix</h3>
+        <div class="contract-wrap">
+          <table>
+            <thead><tr><th>Crash point</th><th>Remote state</th><th>Restart action</th><th>Data-loss risk</th></tr></thead>
+            <tbody>
+              <tr><td>Before spool fsync</td><td>Unchanged</td><td>Re-read committed frames from retained WAL.</td><td>None if WAL restart remained disabled.</td></tr>
+              <tr><td>After pack PUT</td><td>Old <code>HEAD</code>; orphan pack</td><td>Retry same content key or later GC the orphan.</td><td>None.</td></tr>
+              <tr><td>After manifest PUT</td><td>Old <code>HEAD</code>; orphan manifest + pack</td><td>Retry CAS with the same expected version if still current.</td><td>None.</td></tr>
+              <tr><td>After <code>HEAD</code> CAS, before local cursor fsync</td><td>New commit is authoritative</td><td>Read <code>HEAD</code>, match manifest/batch hash, and mark the spool published.</td><td>None; publication is idempotent.</td></tr>
+              <tr><td>During checkpoint</td><td>Commit is already remote</td><td>Let Turso recover local DB/WAL, compare checkpoint sequence, and resume.</td><td>None if the conditional bound is obeyed.</td></tr>
+              <tr><td>Unexpected CAS conflict</td><td>Another writer changed authority</td><td>Fence this writer, preserve WAL/spool, require operator or ownership resolution.</td><td>No automatic merge; availability pauses to protect correctness.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="roadmap">
+      <div class="wrap">
+        <p class="section-kicker">06 · Implementation roadmap</p>
+        <h2>Prove the cheapest vertical slice before touching checkpoint policy.</h2>
+        <p class="section-intro">
+          The first useful milestone is a read-only database opened from object storage with no local database file.
+          Write capture follows only after the pack, remote, snapshot, and completion contracts have independent tests.
+          Sequential planning range: roughly 8–12 engineering weeks for a production-ready single-writer v1;
+          the read-only vertical slice should land in about 3–4 weeks.
+        </p>
+
+        <ol class="phase-strip" aria-label="Implementation phases">
+          <li><b>Phase 0</b><span>Contract and upstream pin</span></li>
+          <li><b>Phase 1</b><span>Format and remote foundation</span></li>
+          <li><b>Phase 2</b><span>Snapshot and lazy reads</span></li>
+          <li><b>Phase 3</b><span>WAL capture and publication</span></li>
+          <li><b>Phase 4</b><span>Recovery and maintenance</span></li>
+          <li><b>Phase 5</b><span>celld rollout and proof</span></li>
+        </ol>
+
+        <div class="progress-shell">
+          <div class="progress-meta"><span>Local planning checklist</span><span id="progress-label">0 / 12 tasks</span></div>
+          <progress class="progress-track" id="progress-track" max="12" value="0">0 of 12 tasks</progress>
+        </div>
+        <div class="filters" role="group" aria-label="Filter roadmap tasks">
+          <button type="button" data-filter="all" aria-pressed="true">All tasks</button>
+          <button type="button" data-filter="foundation" aria-pressed="false">Foundation</button>
+          <button type="button" data-filter="read" aria-pressed="false">Read path</button>
+          <button type="button" data-filter="write" aria-pressed="false">Write path</button>
+          <button type="button" data-filter="recovery" aria-pressed="false">Recovery</button>
+          <button type="button" data-filter="operations" aria-pressed="false">Operations</button>
+          <button type="button" data-filter="integration" aria-pressed="false">Integration</button>
+        </div>
+
+        <div class="tasks">
+          <details class="task" data-phase="contract" data-task="TS-000" open>
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-000 complete"><span class="task-id">TS-000</span><span class="task-title">Freeze the Turso 0.7 integration contract</span><span class="task-estimate">1–2 days</span><span class="task-phase">contract</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Pin <code>turso_core = "=0.7.2"</code> with <code>fs</code> and <code>conn_raw_api</code>.</li><li>Build a compile probe around <code>DatabaseStorage</code>, <code>open_with_flags_async</code>, <code>wal_state</code>, <code>wal_get_frame</code>, <code>wal_auto_actions_disable</code>, and bounded checkpoint modes.</li><li>Prove a background task can complete a pending Turso <code>Completion</code> exactly once.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>A tiny DB can open through a mock custom storage implementation.</li><li>A transaction’s final frame is recognized via <code>WalFrameInfo::is_commit_frame()</code>.</li><li>Unsupported MVCC and page-transform modes return typed errors.</li><li>Every upstream API assumption has a source link and compile test.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>Cargo.toml</code> · <code>crates/turso-stream/Cargo.toml</code> · <code>crates/turso-stream/tests/upstream_contract.rs</code><br><code>cargo test -p celld-turso-stream --test upstream_contract</code></p></div>
+            </div>
+          </details>
+
+          <details class="task" data-phase="foundation" data-task="TS-001" open>
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-001 complete"><span class="task-id">TS-001</span><span class="task-title">Create the crate and versioned metadata types</span><span class="task-estimate">2–3 days</span><span class="task-phase">foundation</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Add typed <code>DatabaseId</code>, <code>Generation</code>, <code>Revision</code>, <code>CommitSeq</code>, <code>ObjectKey</code>, and hashes.</li><li>Define strict <code>HeadV1</code>, <code>ManifestV1</code>, <code>PackRefV1</code>, and compatibility errors.</li><li>Use deterministic JSON bytes for metadata hashing; reject unknown fields and unsupported versions.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>Golden fixtures round-trip byte-for-byte.</li><li>Overflow, invalid page size, wrong lineage, bad hash, and unknown version tests fail closed.</li><li>No format type imports Turso, object_store, or Tokio.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>src/format/{mod.rs,head.rs,manifest.rs,ids.rs}</code> · <code>tests/format_golden.rs</code><br><code>cargo test -p celld-turso-stream format</code></p></div>
+            </div>
+          </details>
+
+          <details class="task" data-phase="foundation" data-task="TS-002">
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-002 complete"><span class="task-id">TS-002</span><span class="task-title">Implement the indexed, chunk-verifiable pack codec</span><span class="task-estimate">3–5 days</span><span class="task-phase">foundation</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Write a manual endian-stable header/trailer and LZ4 chunk codec.</li><li>Encode page versions, commit directory, database size per commit, chunk directory, and page index.</li><li>Expose footer-first range parsing and exact chunk verification without reading the full object.</li><li>Add PITR-disabled collapse mode only behind an explicit option.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>Arbitrary valid page sizes and repeated pages round-trip.</li><li>Truncation, offset overflow, decompression bombs, bit flips, duplicate commit IDs, and bad indexes are rejected.</li><li>Fuzz/property tests never panic on arbitrary bytes.</li><li>One chunk can be decoded and verified from only its index/trailer ranges.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>src/format/{pack.rs,codec.rs,index.rs}</code> · <code>tests/pack_property.rs</code> · <code>fuzz/</code><br><code>cargo test -p celld-turso-stream pack</code></p></div>
+            </div>
+          </details>
+
+          <details class="task" data-phase="foundation" data-task="TS-003">
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-003 complete"><span class="task-id">TS-003</span><span class="task-title">Implement RemoteStore and CAS conformance</span><span class="task-estimate">2–4 days</span><span class="task-phase">foundation</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Implement memory and object_store backends for exact GET, bounded range GET, create, and compare-and-swap.</li><li>Adapt provider configuration, pooled clients, range behavior, and multipart policy from <code>celld-ltx</code> without importing LTX types.</li><li>Enable and probe S3 conditional PUT behavior explicitly.</li><li>Keep <code>list</code>/<code>delete</code> in a separate maintenance extension trait.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>Two concurrent updates from the same version yield exactly one winner.</li><li>Create is idempotent for an existing hash object and detects mismatched content.</li><li>MinIO and R2/AWS profile jobs agree on version-token handling.</li><li>Writer construction fails if CAS is not supported.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>src/remote/{mod.rs,memory.rs,object_store.rs,conformance.rs}</code> · <code>tests/integration_minio.rs</code><br><code>cargo test -p celld-turso-stream remote</code></p></div>
+            </div>
+          </details>
+
+          <details class="task" data-phase="read" data-task="TS-004">
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-004 complete"><span class="task-id">TS-004</span><span class="task-title">Publish and fully materialize an initial snapshot</span><span class="task-estimate">2–4 days</span><span class="task-phase">read path</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Read a stable local Turso database image into base packs.</li><li>Publish pack(s), manifest, and initial <code>HEAD</code> with create-only semantics.</li><li>Implement full restore to a temp file, fsync, verify, and atomically rename.</li><li>Make restore planning exact-key based; never discover snapshots by listing.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>Restored SQL results and page bytes match the source image.</li><li>A crash before <code>HEAD</code> leaves no visible partial database.</li><li>Wrong database ID, generation, page size, or manifest hash fails before rename.</li><li>Restore works against memory and MinIO backends.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>src/snapshot/{publish.rs,restore.rs}</code> · <code>tests/snapshot_roundtrip.rs</code><br><code>cargo test -p celld-turso-stream snapshot</code></p></div>
+            </div>
+          </details>
+
+          <details class="task" data-phase="read" data-task="TS-005" open>
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-005 complete"><span class="task-id">TS-005</span><span class="task-title">Implement lazy DatabaseStorage and its async completion bridge</span><span class="task-estimate">4–7 days</span><span class="task-phase">read path</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Pin <code>HEAD</code>/manifest, prefetch page one, and create manifest-scoped cache state.</li><li>Implement all <code>DatabaseStorage</code> methods with 1-based Turso page indexing and local-only writes.</li><li>Bridge object_store futures to pending Turso completions without blocking.</li><li>Use <code>Database::open_with_flags_async</code> and drive I/O during schema loading.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>A database with no local image can execute representative point queries.</li><li>Repeated reads of a hydrated page perform no remote GET.</li><li>Concurrent cancellation/error paths complete exactly once and leak no waiters.</li><li>Remote corruption is detected before the page reaches Turso.</li><li>Checkpoint writes do not publish or invalidate the pinned remote view.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>src/reader/{storage.rs,bridge.rs,resolver.rs}</code> · <code>src/cache/{mod.rs,validity.rs}</code> · <code>tests/lazy_open.rs</code><br><code>cargo test -p celld-turso-stream lazy</code></p></div>
+            </div>
+          </details>
+
+          <details class="task" data-phase="read" data-task="TS-006">
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-006 complete"><span class="task-id">TS-006</span><span class="task-title">Add miss coalescing and adaptive hydration</span><span class="task-estimate">3–5 days</span><span class="task-phase">read path</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Deduplicate index/chunk futures and bound concurrent range requests.</li><li>Detect sequential scans and promote at the measured whole-pack threshold.</li><li>Hydrate remaining packs in the background after foreground open.</li><li>Persist enough validity state that a crash never trusts unwritten sparse bytes.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>N concurrent misses for one chunk generate one request.</li><li>A full scan converges to whole-pack downloads rather than thousands of ranges.</li><li>Hydration yields to foreground reads and configured bandwidth limits.</li><li>After full hydration, tested reads survive a bucket outage.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>src/reader/{inflight.rs,hydrate.rs,policy.rs}</code> · <code>tests/hydration.rs</code><br><code>cargo test -p celld-turso-stream hydration</code></p></div>
+            </div>
+          </details>
+
+          <details class="task" data-phase="write" data-task="TS-007">
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-007 complete"><span class="task-id">TS-007</span><span class="task-title">Capture committed WAL transactions into a durable spool</span><span class="task-estimate">4–6 days</span><span class="task-phase">write path</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Create the managed connection wrapper and disable auto-actions on every connection.</li><li>Read frames from a dedicated observer and group them only through commit frames.</li><li>Assign monotonic remote commit sequences and preserve <code>db_size_pages</code>.</li><li>Fsync sealed batches before advancing the local capture cursor.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>Rollback and incomplete transactions never enter a sealed pack.</li><li>Multiple page versions and schema changes reconstruct correctly.</li><li>Restart replays spool/WAL without duplicate visible commits.</li><li>Unexpected checkpoint sequence or frame rewind fences capture.</li><li>Property tests compare random transaction histories to a materialized Turso DB.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>src/writer/{connection.rs,capture.rs,spool.rs,cursor.rs}</code> · <code>tests/wal_capture.rs</code><br><code>cargo test -p celld-turso-stream wal_capture</code></p></div>
+            </div>
+          </details>
+
+          <details class="task" data-phase="write" data-task="TS-008">
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-008 complete"><span class="task-id">TS-008</span><span class="task-title">Publish packs with CAS and remote-durable tickets</span><span class="task-estimate">3–5 days</span><span class="task-phase">write path</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Batch the spool by size/time and build delta packs.</li><li>Publish pack → manifest → conditional <code>HEAD</code>, with idempotent resume at every step.</li><li>Implement post-commit request-sequence tickets and waiter credit after CAS.</li><li>Expose spool age/bytes limits and explicit async backpressure policy.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>No waiter is credited by a batch that started before its ticket.</li><li>Retries after all publish crash points converge on one visible manifest.</li><li>CAS conflict fences the writer and prevents ticket success.</li><li>The open/publish path executes no LIST request.</li><li>Batching demonstrates fewer PUTs than one-object-per-transaction at target workload.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>src/writer/{builder.rs,publisher.rs,tickets.rs,backpressure.rs}</code> · <code>tests/publish_faults.rs</code><br><code>cargo test -p celld-turso-stream publish</code></p></div>
+            </div>
+          </details>
+
+          <details class="task" data-phase="recovery" data-task="TS-009" open>
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-009 complete"><span class="task-id">TS-009</span><span class="task-title">Coordinate checkpoint, WAL restart, and crash recovery</span><span class="task-estimate">5–8 days</span><span class="task-phase">recovery</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Model capture/publish/checkpoint as an explicit per-database state machine.</li><li>Use bounded passive checkpoints and conditional truncate only at a remotely published frame.</li><li>Recover local cursor from <code>HEAD</code>, manifest, spool, and current WAL metadata.</li><li>Define orderly shutdown so Turso close cannot outrun capture.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>Failpoints at every fsync, PUT, CAS, cursor update, and checkpoint boundary lose no committed remote-durable write.</li><li>Writer crashes during a concurrent local write never publish an incomplete transaction.</li><li>WAL size remains bounded under sustained writes after successful publication.</li><li>Checkpoint never moves remote state and never truncates unpublished commits.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>src/writer/{checkpoint.rs,recovery.rs,state_machine.rs}</code> · <code>tests/crash_matrix.rs</code><br><code>cargo test -p celld-turso-stream crash_matrix</code></p></div>
+            </div>
+          </details>
+
+          <details class="task" data-phase="operations" data-task="TS-010">
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-010 complete"><span class="task-id">TS-010</span><span class="task-title">Add compaction, PITR retention, leases, and garbage collection</span><span class="task-estimate">5–8 days</span><span class="task-phase">operations</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Compact bounded deltas into replacement base packs without changing logical commit state.</li><li>Retain page versions and manifests through a configurable PITR floor.</li><li>Add expiring reader leases before deleting objects needed by lazy pinned readers.</li><li>Compute reachability from exact retained manifests; LIST only to inventory deletion candidates.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>Compaction output is SQL/page equivalent at every retained commit.</li><li>A concurrent publisher/compactor cannot silently overwrite the other.</li><li>Expired-object deletion cannot break an unexpired reader lease.</li><li>GC is disabled by default until fault and retention tests pass against a real backend.</li><li>Normal operation remains LIST-free.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>src/maintenance/{compaction.rs,pitr.rs,lease.rs,gc.rs}</code> · <code>tests/retention.rs</code><br><code>cargo test -p celld-turso-stream maintenance</code></p></div>
+            </div>
+          </details>
+
+          <details class="task" data-phase="integration" data-task="TS-011">
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-011 complete"><span class="task-id">TS-011</span><span class="task-title">Integrate with celld, instrument, benchmark, and roll out</span><span class="task-estimate">4–7 days</span><span class="task-phase">integration</span></summary>
+            <div class="task-content">
+              <div><h4>Work</h4><ul><li>Add a feature-gated celld adapter for lifecycle, credentials, shared object-store pools, and durability output gates.</li><li>Shadow-publish from test cells, compare restored logical state, then canary lazy reads.</li><li>Instrument request count/bytes, miss latency, hydration, spool lag, CAS, tickets, and checkpoints.</li><li>Document operator recovery and version-upgrade procedures.</li></ul></div>
+              <div><h4>Acceptance</h4><ul><li>Cold, warm, sparse, scan, write, restore, and outage benchmarks meet the release gates below.</li><li>A canary can fall back to the preserved pre-Turso branch/data path.</li><li>No process emits externally visible output before its requested durability ticket.</li><li>Upgrade and rollback preserve a readable prior manifest generation.</li><li>Production enablement remains opt-in until soak evidence is signed off.</li></ul></div>
+              <div class="task-files"><h4>Files / verification</h4><p><code>crates/celld/turso_stream.rs</code> · <code>src/metrics.rs</code> · <code>benches/</code> · operator docs<br><code>cargo check --workspace --all-targets</code> · focused integration/soak gates</p></div>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section id="validation">
+      <div class="wrap">
+        <p class="section-kicker">07 · Validation and release gates</p>
+        <h2>Measure bytes, requests, and crash points—not just query time.</h2>
+        <p class="section-intro">
+          A fast happy-path demo is insufficient. The protocol is ready only when independent format, backend,
+          differential, crash, and performance evidence all agree.
+        </p>
+
+        <div class="grid four">
+          <article class="card"><span class="label">unit</span><h3 class="mt-055">Formats and state machines</h3><p>Golden bytes, strict decode, property histories, cursor transitions, retention boundaries, hash and overflow failures.</p></article>
+          <article class="card"><span class="label blue">conformance</span><h3 class="mt-055">Storage backends</h3><p>Memory, MinIO, R2, and AWS conditional create/update, ranges, retries, multipart, and provider error mapping.</p></article>
+          <article class="card"><span class="label violet">differential</span><h3 class="mt-055">Logical database truth</h3><p>Random transactions restored at each commit and compared by page image, schema, integrity check, and SQL results.</p></article>
+          <article class="card"><span class="label amber">faults</span><h3 class="mt-055">Crash and corruption</h3><p>Kill/restart around every local and remote commit boundary; corrupt headers, indexes, chunks, manifests, and cache maps.</p></article>
+        </div>
+
+        <h3 class="mt-15">Benchmark matrix</h3>
+        <div class="contract-wrap">
+          <table>
+            <thead><tr><th>Scenario</th><th>Measure</th><th>Compare against</th><th>Release signal</th></tr></thead>
+            <tbody>
+              <tr><td>Cold point query, 1% working set</td><td>Time-to-first-row, GET count, transferred bytes</td><td>Full LTX restore + open</td><td>Materially lower bytes and faster first row; open uses two metadata GETs.</td></tr>
+              <tr><td>Warm point and mixed SQL</td><td>p50/p95 query latency, CPU</td><td>Fully local Turso and current SQLite path</td><td>No remote requests; storage-adapter overhead is within an agreed low single-digit budget.</td></tr>
+              <tr><td>Full scan</td><td>Ranges, whole GETs, wall time, bytes</td><td>Full restore</td><td>Adaptive promotion prevents request storms; performance approaches one full transfer.</td></tr>
+              <tr><td>Small write burst</td><td>PUTs/transaction, bytes, remote lag</td><td>One LTX object per capture interval</td><td>Batching reduces PUTs while staying inside configured lag.</td></tr>
+              <tr><td>Remote-durable ticket</td><td>p50/p95/p99 ticket latency</td><td>Current celld LTX durability gate</td><td>No premature credit; latency is explained by exact remote operations.</td></tr>
+              <tr><td>Long-lived writer</td><td>WAL/spool size, compaction depth, restore time</td><td>Current L0-only LTX chain</td><td>Bounded WAL, bounded deltas, stable restore cost.</td></tr>
+              <tr><td>Bucket degradation</td><td>Cached hit availability, miss errors, backlog recovery</td><td>Declared failure policy</td><td>No corrupt/zero pages; hydrated reads continue; recovery has no duplicate visible commits.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 class="mt-15">Non-negotiable release checks</h3>
+        <ul class="checklist">
+          <li>Every published manifest references objects that already exist and pass hash verification.</li>
+          <li>No test can make an uncommitted WAL tail visible after restore.</li>
+          <li>All crash-matrix failpoints converge without losing a remotely acknowledged commit.</li>
+          <li>Concurrent CAS conformance produces one winner and fences every loser.</li>
+          <li>Open, lazy read, publish, full restore, and ticket waits make zero LIST calls.</li>
+          <li>First missing-page corruption is surfaced before Turso consumes any corrupted bytes.</li>
+          <li>Random differential histories pass <code>PRAGMA integrity_check</code> at every retained point.</li>
+          <li>Full scans trigger adaptive whole-pack hydration instead of unbounded range amplification.</li>
+          <li>WAL restart tests prove no unpublished commit can be truncated.</li>
+          <li>Rollback is exercised against preserved prior code and remote manifest generations.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="operations">
+      <div class="wrap">
+        <p class="section-kicker">08 · Operations and risks</p>
+        <h2>Safe defaults favor bounded cost and explicit failure.</h2>
+        <p class="section-intro">
+          These values are benchmark hypotheses, not protocol constants. Persist the chosen values in metrics and
+          expose them through typed configuration so production traces can move them without changing the format.
+        </p>
+
+        <div class="contract-wrap">
+          <table>
+            <thead><tr><th>Setting</th><th>Starting value</th><th>Intent</th></tr></thead>
+            <tbody>
+              <tr><td>Delta pack target</td><td>8 MiB; clamp 4–16 MiB</td><td>Amortize PUTs without making point hydration coarse.</td></tr>
+              <tr><td>Chunk target</td><td>128 KiB; clamp 64–256 KiB</td><td>One or a few range reads for common B-tree neighborhoods.</td></tr>
+              <tr><td>Async batch delay</td><td>250 ms</td><td>Bound normal remote lag while coalescing bursts.</td></tr>
+              <tr><td>Maximum delta depth</td><td>16 packs</td><td>Bound page-resolution work before compaction is mandatory.</td></tr>
+              <tr><td>Whole-pack promotion</td><td>35% touched or sequential detector</td><td>Trade surplus bytes for fewer requests during scans.</td></tr>
+              <tr><td>Parallel range GETs</td><td>8 per DB, plus node-wide semaphore</td><td>Avoid one cold database exhausting the node.</td></tr>
+              <tr><td>Spool pressure</td><td>Typed soft/hard byte and age limits</td><td>Throttle async writers before local disk exhaustion.</td></tr>
+              <tr><td>Garbage collection</td><td>Disabled initially</td><td>Never delete old pinned data before leases/retention are proven.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 class="mt-15">Metrics that explain behavior</h3>
+        <div class="grid four">
+          <article class="card"><h3>Read</h3><p><code>open_seconds</code>, range/full GET count and bytes, cache hits, coalesced waiters, chunk verify failures, hydration percent.</p></article>
+          <article class="card"><h3>Write</h3><p>Captured/committed frames, pack bytes/transactions, spool age/bytes, PUT attempts, manifest revision, CAS failures.</p></article>
+          <article class="card"><h3>Durability</h3><p>Remote commit lag, ticket latency/timeouts, last published commit, WAL max/backfill/published boundary.</p></article>
+          <article class="card"><h3>Maintenance</h3><p>Delta depth, compaction input/output, PITR floor, active leases, unreachable bytes, GC candidates/deletes.</p></article>
+        </div>
+
+        <h3 class="mt-15">Risk register</h3>
+        <div class="contract-wrap">
+          <table>
+            <thead><tr><th>Risk</th><th>Level</th><th>Mitigation / gate</th></tr></thead>
+            <tbody>
+              <tr><td>Turso raw WAL APIs change across 0.7 patch/minor releases</td><td class="risk-high">High</td><td>Exact version pin, compile-contract test, explicit upgrade playbook, no semver drift.</td></tr>
+              <tr><td>Async completion bridge deadlocks or completes twice</td><td class="risk-high">High</td><td>Land TS-000 spike first; model cancellation/drop; bounded queues; loom/shuttle-style concurrency tests where practical.</td></tr>
+              <tr><td>Checkpoint races frame capture and resets the WAL</td><td class="risk-high">High</td><td>Disable all auto-actions, central coordinator, conditional truncate bound, failpoint matrix, fence on sequence drift.</td></tr>
+              <tr><td>Provider advertises incompatible CAS semantics</td><td class="risk-high">High</td><td>Real-backend conformance at startup/CI; preserve ETag and version; writer fails closed.</td></tr>
+              <tr><td>Lazy full scans cause range-request storms</td><td class="risk-medium">Medium</td><td>Miss coalescing, page summaries, whole-pack promotion, background hydration, node-wide request budget.</td></tr>
+              <tr><td>Long-lived reader loses objects to GC</td><td class="risk-high">High</td><td>GC off by default; add renewable leases and conservative age/PITR floor before first deletion.</td></tr>
+              <tr><td>Cache bitmap claims bytes that were not durable</td><td class="risk-high">High</td><td>Page fsync before validity journal; checksums; manifest-scoped directories; crash injection.</td></tr>
+              <tr><td>New code is less battle-tested than Litestream</td><td class="risk-medium">Medium</td><td>Shadow publication, differential restore, canaries, dual evidence, reversible rollout, long soak.</td></tr>
+              <tr><td>Object storage is unavailable during an uncached read</td><td class="risk-medium">Medium</td><td>Immediate background hydration, typed misses, retry budget, operational visibility; do not overstate availability.</td></tr>
+              <tr><td>MVCC is accidentally treated as WAL-compatible</td><td class="risk-low">Controlled</td><td>Typed mode check and v1 rejection; design a separate <code>DurableStorage</code> protocol later.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 class="mt-15">Evidence and reusable code</h3>
+        <div class="contract-wrap">
+          <table>
+            <thead><tr><th>Source</th><th>What to reuse or learn</th><th>Boundary</th></tr></thead>
+            <tbody>
+              <tr><td><a href="../../crates/ltx/src/client/object_store.rs"><code>crates/ltx/src/client/object_store.rs</code></a></td><td>S3/R2/MinIO configuration, shared store, range GET, multipart policy, provider tests</td><td>Refactor/adapt transport only; do not carry LTX naming or LIST-driven restore.</td></tr>
+              <tr><td><a href="../../crates/ltx/src/ltx.rs"><code>crates/ltx/src/ltx.rs</code></a></td><td>Page indexing, checksums, compression, strict parsing, database image reconstruction</td><td>Design reference; TursoStream has a new versioned pack format.</td></tr>
+              <tr><td><a href="../../crates/ltx/src/replica.rs"><code>crates/ltx/src/replica.rs</code></a></td><td>Restore planning, temp-file fsync, atomic rename, resilience tests</td><td>Replace file-list planning with manifest-exact keys.</td></tr>
+              <tr><td><a href="../../crates/ltx/src/store.rs"><code>crates/ltx/src/store.rs</code></a></td><td>Retention boundaries and proof that current L0 retention is inert without compaction</td><td>Implement real bounded compaction before enabling deletion.</td></tr>
+              <tr><td><a href="../../crates/celld/ltx_repl.rs"><code>crates/celld/ltx_repl.rs</code></a></td><td>One node-wide client pool, epoch fencing, coalesced durability tickets, lifecycle restore gates</td><td>Reuse host patterns, not SQLite/LTX internals.</td></tr>
+              <tr><td><a href="https://github.com/tursodatabase/turso/blob/046e9cbf67d22491e8ecc941ec2891b02a9f3cad/core/storage/database.rs#L65-L85">Turso <code>DatabaseStorage</code></a></td><td>Public page-level read/write/sync/truncate contract</td><td>Reader implementation boundary.</td></tr>
+              <tr><td><a href="https://github.com/tursodatabase/turso/blob/046e9cbf67d22491e8ecc941ec2891b02a9f3cad/core/connection.rs#L2087-L2110">Turso raw WAL API</a></td><td><code>wal_state</code>, <code>wal_get_frame</code>, commit metadata</td><td>Pin v0.7.2; treat as an explicit compatibility contract.</td></tr>
+              <tr><td><a href="https://github.com/tursodatabase/turso/blob/046e9cbf67d22491e8ecc941ec2891b02a9f3cad/sync/engine/src/database_sync_lazy_storage.rs#L222-L721">Turso lazy sync storage</a></td><td>Completion-driven misses, clean/dirty local files, page coalescing, prefetch</td><td>Reuse the pattern; replace HTTP/page protocol and hard-coded assumptions.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="handoff">
+      <div class="wrap">
+        <p class="section-kicker">09 · Handoff</p>
+        <h2>Start with a read-only proof that cannot hide protocol mistakes.</h2>
+        <p class="section-intro">
+          Do not begin by replacing celld’s current LTX path. Build the new crate in isolation, prove exact formats
+          and CAS behavior, then open a real Turso database from a manifest with the local image deleted.
+        </p>
+
+        <div class="grid two">
+          <article class="card">
+            <h3>Proposed module tree</h3>
+            <pre>crates/turso-stream/
+├── Cargo.toml
+├── src/
+│   ├── lib.rs
+│   ├── config.rs
+│   ├── error.rs
+│   ├── format/{head,manifest,pack,index}.rs
+│   ├── remote/{mod,memory,object_store,conformance}.rs
+│   ├── cache/{mod,validity}.rs
+│   ├── snapshot/{publish,restore}.rs
+│   ├── reader/{storage,bridge,resolver,hydrate}.rs
+│   ├── writer/{connection,capture,spool,publisher}.rs
+│   ├── writer/{tickets,checkpoint,recovery}.rs
+│   ├── maintenance/{compaction,pitr,lease,gc}.rs
+│   └── metrics.rs
+├── tests/
+├── benches/
+└── fuzz/</pre>
+          </article>
+          <article class="card">
+            <h3>First demonstrable slice</h3>
+            <ol>
+              <li>Complete TS-000 and lock the Turso API/version assumptions.</li>
+              <li>Implement metadata, pack codec, and memory <code>RemoteStore</code>.</li>
+              <li>Publish one snapshot from a local Turso DB.</li>
+              <li>Delete/move the local DB, fetch only <code>HEAD</code>, manifest, page one, and demanded chunks.</li>
+              <li>Open through <code>DatabaseStorage</code> and run point queries plus <code>integrity_check</code>.</li>
+              <li>Record GET count, bytes, time-to-first-row, and cache-hit behavior.</li>
+            </ol>
+            <p><strong>Stop and revisit the design</strong> if the completion bridge requires blocking, if open needs the full image, or if a page miss cannot be independently verified.</p>
+          </article>
+        </div>
+
+        <div class="handoff mt-1">
+          <div>
+            <h3>Kickoff boundary</h3>
+            <p>
+              Implement TS-000 through TS-003 only. Do not integrate with celld, capture WAL, checkpoint,
+              compact, or delete remote objects in the first change. The artifact should be a dependency-clean
+              crate with golden formats and backend conformance tests.
+            </p>
+            <button type="button" data-copy-kickoff>Copy first-slice prompt</button>
+          </div>
+          <div>
+            <h3>Definition of v1 complete</h3>
+            <ul>
+              <li>A new node opens a missing local Turso DB lazily from exact object keys.</li>
+              <li>Committed writes publish transaction-preserving packs and survive every crash failpoint.</li>
+              <li>A remote-durable ticket is credited only after the matching manifest wins <code>HEAD</code> CAS.</li>
+              <li>WAL size, delta depth, request count, and spool lag remain bounded under soak.</li>
+              <li>Compaction preserves every retained PITR state; GC cannot invalidate a live leased reader.</li>
+              <li>celld rollout is measured, opt-in, and reversible to the preserved baseline.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      TursoStream is a working project name. Plan based on celld commit <code>c661767</code>, Turso v0.7.2
+      (<code>046e9cbf</code>), and <code>object_store</code> 0.11.2 · updated 2026-08-11.
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite">Copied</div>
+
+  <script>
+    (() => {
+      const storageKey = "celld:turso-stream-plan:v1:completed";
+      const checks = [...document.querySelectorAll(".task-check")];
+      const tasks = [...document.querySelectorAll("details.task")];
+      const progress = document.getElementById("progress-track");
+      const label = document.getElementById("progress-label");
+      const toast = document.getElementById("toast");
+
+      const readSaved = () => {
+        try { return new Set(JSON.parse(localStorage.getItem(storageKey) || "[]")); }
+        catch (_) { return new Set(); }
+      };
+      const saved = readSaved();
+      checks.forEach((check) => {
+        const id = check.closest("details.task").dataset.task;
+        check.checked = saved.has(id);
+      });
+
+      const updateProgress = () => {
+        const completed = checks.filter((check) => check.checked).length;
+        label.textContent = `${completed} / ${checks.length} tasks`;
+        progress.value = completed;
+        progress.textContent = `${completed} of ${checks.length} tasks`;
+        const values = checks
+          .filter((check) => check.checked)
+          .map((check) => check.closest("details.task").dataset.task);
+        try { localStorage.setItem(storageKey, JSON.stringify(values)); } catch (_) {}
+      };
+      checks.forEach((check) => {
+        check.addEventListener("click", (event) => event.stopPropagation());
+        check.addEventListener("change", updateProgress);
+      });
+      updateProgress();
+
+      document.querySelectorAll("[data-filter]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const filter = button.dataset.filter;
+          document.querySelectorAll("[data-filter]").forEach((candidate) => {
+            candidate.setAttribute("aria-pressed", String(candidate === button));
+          });
+          tasks.forEach((task) => {
+            const phase = task.dataset.phase;
+            const foundation = phase === "contract" || phase === "foundation";
+            task.hidden = !(filter === "all" || phase === filter || (filter === "foundation" && foundation));
+          });
+        });
+      });
+
+      const kickoff = `Implement TS-000 through TS-003 from docs/architecture/TURSO-STREAM-IMPLEMENTATION-PLAN.html on branch codex/turso-stream. Create crates/turso-stream as celld-turso-stream; pin turso_core = \"=0.7.2\" with fs and conn_raw_api; add upstream API compile-contract tests; implement strict versioned Head/Manifest/pack metadata, the independently verifiable LZ4 page-pack codec, and memory plus object_store RemoteStore backends with create/CAS conformance. Keep the change isolated from celld integration. Do not implement WAL capture, checkpointing, compaction, GC, or remote deletion yet. Run focused crate tests and cargo check --workspace --all-targets.`;
+      const showToast = (message) => {
+        toast.textContent = message;
+        toast.classList.add("show");
+        window.setTimeout(() => toast.classList.remove("show"), 1600);
+      };
+      document.querySelectorAll("[data-copy-kickoff]").forEach((button) => {
+        button.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(kickoff);
+            showToast("First-slice prompt copied");
+          } catch (_) {
+            const area = document.createElement("textarea");
+            area.value = kickoff;
+            document.body.appendChild(area);
+            area.select();
+            document.execCommand("copy");
+            area.remove();
+            showToast("First-slice prompt copied");
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
