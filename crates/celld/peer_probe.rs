@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 const PROBE_DOMAIN: &str = "cells-peer-probe-v1";
+const DOMAIN_SEPARATOR: &[u8] = b"celld-domain-signature-v1\0";
 const CHALLENGE_BYTES: usize = 32;
 const MAX_RESPONSE_BYTES: usize = 4096;
 pub(crate) const REEXEC_SIGNER_ENV: &str = "CELLD_REEXEC_PROBE_SIGNING_KEY";
@@ -62,6 +63,71 @@ impl PeerProbeSigner {
             signature: encode_hex(&signature.to_bytes()),
         })
     }
+}
+
+/// Return the public key for the process signer that is already anchored in
+/// this process's node lease.
+///
+/// Queue-control records deliberately reuse this key rather than inventing a
+/// second process identity.  The signed bytes are domain separated, so a
+/// queue acknowledgement can never be replayed as a peer-probe response (or
+/// as another queue-control record type).
+pub(crate) fn installed_public_key_hex() -> anyhow::Result<String> {
+    Ok(INSTALLED_SIGNER
+        .get()
+        .context("peer probe signer is not installed")?
+        .public_key_hex())
+}
+
+pub(crate) fn sign_domain_payload(domain: &str, payload: &[u8]) -> anyhow::Result<String> {
+    validate_domain(domain)?;
+    let signer = INSTALLED_SIGNER
+        .get()
+        .context("peer probe signer is not installed")?;
+    Ok(sign_with_key(&signer.key, domain, payload))
+}
+
+pub(crate) fn verify_domain_payload(
+    public_key_hex: &str,
+    domain: &str,
+    payload: &[u8],
+    signature_hex: &str,
+) -> anyhow::Result<()> {
+    validate_domain(domain)?;
+    let public_key = decode_hex::<32>(public_key_hex).context("invalid Ed25519 public key")?;
+    let signature = decode_hex::<64>(signature_hex).context("invalid Ed25519 signature")?;
+    let public_key = VerifyingKey::from_bytes(&public_key).context("invalid Ed25519 public key")?;
+    public_key
+        .verify(
+            &domain_payload(domain, payload),
+            &Signature::from_bytes(&signature),
+        )
+        .context("Ed25519 domain signature verification failed")
+}
+
+fn sign_with_key(key: &SigningKey, domain: &str, payload: &[u8]) -> String {
+    encode_hex(&key.sign(&domain_payload(domain, payload)).to_bytes())
+}
+
+fn domain_payload(domain: &str, payload: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(DOMAIN_SEPARATOR.len() + domain.len() + 1 + payload.len());
+    bytes.extend_from_slice(DOMAIN_SEPARATOR);
+    bytes.extend_from_slice(domain.as_bytes());
+    bytes.push(0);
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+fn validate_domain(domain: &str) -> anyhow::Result<()> {
+    if domain.is_empty()
+        || domain.len() > 128
+        || !domain
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(anyhow!("signature domain is invalid"));
+    }
+    Ok(())
 }
 
 pub fn install_signer() -> anyhow::Result<String> {

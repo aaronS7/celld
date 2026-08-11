@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Completed roadmap for improving celld module boundaries, host contracts, and extracting celld-queue-core without changing behavior.">
+  <title>celld · abstraction and crate-boundary roadmap</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f4f0e7;
+      --panel: #fffdf8;
+      --ink: #172127;
+      --muted: #59666c;
+      --navy: #102e3b;
+      --teal: #087b72;
+      --teal-soft: #dcefeb;
+      --blue: #28678e;
+      --blue-soft: #dfedf5;
+      --amber: #a9651f;
+      --amber-soft: #f8e8cf;
+      --red: #974b43;
+      --red-soft: #f5dfdc;
+      --line: rgb(23 33 39 / 15%);
+      --shadow: 0 18px 50px rgb(20 39 47 / 10%);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 5%, rgb(8 123 114 / 10%), transparent 29rem),
+        radial-gradient(circle at 92% 14%, rgb(40 103 142 / 9%), transparent 28rem),
+        var(--paper);
+      font: 16px/1.62 var(--sans);
+    }
+    a { color: var(--blue); text-underline-offset: .17em; }
+    a:hover { color: var(--teal); }
+    code { font-family: var(--mono); }
+    :not(pre) > code { padding: .12rem .33rem; border-radius: .32rem; background: rgb(23 33 39 / 7%); }
+    pre {
+      margin: 0;
+      padding: 1rem;
+      overflow: auto;
+      border-radius: .72rem;
+      color: #e9f5f2;
+      background: #132d35;
+      font: .82rem/1.55 var(--mono);
+      white-space: pre-wrap;
+    }
+    button, .button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 2.65rem;
+      padding: .62rem .88rem;
+      border: 1px solid currentColor;
+      border-radius: .52rem;
+      color: inherit;
+      background: transparent;
+      font: inherit;
+      font-weight: 760;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    button:hover, .button:hover { transform: translateY(-1px); }
+    .button.primary, button.primary { color: white; border-color: var(--navy); background: var(--navy); }
+    .skip-link { position: fixed; left: .7rem; top: .7rem; z-index: 30; transform: translateY(-180%); padding: .55rem .8rem; color: white; background: var(--navy); }
+    .skip-link:focus { transform: none; }
+    .wrap { width: min(1160px, calc(100% - 2rem)); margin-inline: auto; }
+
+    header {
+      padding: 5rem 0 3.6rem;
+      color: white;
+      background: linear-gradient(122deg, #102e3b, #115160 58%, #087b72);
+    }
+    .eyebrow, .section-kicker, .task-id {
+      display: block;
+      margin: 0 0 .72rem;
+      color: #83d8ce;
+      font: 800 .74rem/1.2 var(--mono);
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+    h1, h2 { font-family: Georgia, "Times New Roman", serif; font-weight: 500; }
+    h1 { max-width: 990px; margin: 0; font-size: clamp(2.8rem, 7vw, 6.35rem); line-height: .95; letter-spacing: -.055em; }
+    h1 span { color: #f3bd70; }
+    .hero-copy { max-width: 850px; margin: 1.4rem 0 0; color: #d9eaeb; font-size: 1.16rem; }
+    .meta, .actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+    .meta { margin: 1.5rem 0 0; padding: 0; list-style: none; }
+    .meta li { padding: .42rem .7rem; border: 1px solid rgb(255 255 255 / 22%); border-radius: 999px; background: rgb(255 255 255 / 8%); }
+    .actions { margin-top: 1.45rem; }
+    header .button { color: white; border-color: rgb(255 255 255 / 55%); }
+    header .button.primary { color: var(--navy); border-color: white; background: white; }
+
+    nav { position: sticky; top: 0; z-index: 10; border-bottom: 1px solid var(--line); background: rgb(244 240 231 / 93%); backdrop-filter: blur(14px); }
+    nav .wrap { display: flex; gap: 1.1rem; overflow-x: auto; }
+    nav a { padding: .82rem 0; color: var(--muted); font-size: .84rem; font-weight: 770; text-decoration: none; white-space: nowrap; }
+    nav a:hover { color: var(--ink); }
+    main { padding-bottom: 5rem; }
+    section { padding-top: 4.25rem; scroll-margin-top: 3.8rem; }
+    h2 { max-width: 880px; margin: 0; font-size: clamp(2.05rem, 4vw, 3.55rem); line-height: 1.04; letter-spacing: -.038em; }
+    h3 { margin: 0 0 .45rem; font-size: 1.08rem; }
+    p { margin: .55rem 0; }
+    .section-intro { max-width: 850px; margin: 1rem 0 1.55rem; color: var(--muted); }
+    .decision, .callout, .handoff {
+      padding: 1.4rem 1.5rem;
+      border: 1px solid var(--line);
+      border-radius: .82rem;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+    .decision { border-left: .45rem solid var(--teal); }
+    .callout.warning { border-left: .45rem solid var(--amber); background: var(--amber-soft); box-shadow: none; }
+    .callout.danger { border-left: .45rem solid var(--red); background: var(--red-soft); box-shadow: none; }
+    .decision strong { color: var(--teal); }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; }
+    .card { padding: 1.15rem; border: 1px solid var(--line); border-radius: .72rem; background: var(--panel); }
+    .card p, .card li { color: var(--muted); font-size: .92rem; }
+    .card ul { margin: .6rem 0 0; padding-left: 1.15rem; }
+    .card strong { color: var(--navy); }
+
+    .architecture {
+      display: grid;
+      grid-template-columns: minmax(220px, .72fr) 3rem minmax(0, 1.4fr);
+      align-items: stretch;
+      gap: .8rem;
+      margin-top: 1.4rem;
+    }
+    .architecture .box { display: grid; align-content: center; min-height: 8rem; padding: 1.15rem; border: 1px solid var(--line); border-radius: .72rem; background: var(--panel); }
+    .architecture .host { border-color: #a9c7d8; background: var(--blue-soft); }
+    .architecture .arrow { display: grid; place-items: center; color: var(--teal); font-size: 2rem; font-weight: 900; }
+    .leaves { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .7rem; }
+    .leaf { padding: 1rem; border: 1px solid #b8d5cf; border-radius: .65rem; background: var(--teal-soft); }
+    .leaf b { display: block; color: var(--navy); }
+    .leaf small { color: var(--muted); }
+
+    .flow { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .68rem; }
+    .flow article { position: relative; padding: 1rem; border: 1px solid var(--line); border-radius: .68rem; background: var(--panel); }
+    .flow article:not(:last-child)::after { position: absolute; content: "→"; right: -.55rem; top: 42%; z-index: 2; color: var(--teal); font-weight: 900; }
+    .flow span { display: block; margin-bottom: .4rem; color: var(--teal); font: 800 .7rem/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    .flow p { color: var(--muted); font-size: .87rem; }
+
+    .tasks { display: grid; gap: .82rem; }
+    .task { display: grid; grid-template-columns: 7rem minmax(0, 1fr) 9rem; gap: 1rem; padding: 1.18rem; border: 1px solid var(--line); border-radius: .73rem; background: var(--panel); }
+    .task-id { margin: .2rem 0 0; color: var(--teal); }
+    .task h3 { margin-top: .05rem; }
+    .task p { color: var(--muted); }
+    .task ul { margin: .55rem 0 0; padding-left: 1.15rem; color: var(--muted); }
+    .badge { align-self: start; justify-self: end; padding: .27rem .58rem; border-radius: 999px; font: 800 .69rem/1.2 var(--mono); text-transform: uppercase; }
+    .badge.ready { color: #176153; background: var(--teal-soft); }
+    .badge.blocked { color: #74420d; background: var(--amber-soft); }
+    .badge.later { color: #315c73; background: var(--blue-soft); }
+    .contract-wrap { overflow-x: auto; border-radius: .72rem; box-shadow: 0 0 0 1px var(--line); }
+    table { width: 100%; border-collapse: collapse; min-width: 760px; background: var(--panel); font-size: .9rem; }
+    th, td { padding: .8rem .85rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: var(--navy); background: var(--blue-soft); font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; }
+    tr:last-child td { border-bottom: 0; }
+    .checklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .68rem; margin: 0; padding: 0; list-style: none; }
+    .checklist li { position: relative; padding: .78rem .86rem .78rem 2.45rem; border: 1px solid var(--line); border-radius: .62rem; background: var(--panel); }
+    .checklist li::before { position: absolute; left: .86rem; content: "✓"; color: var(--teal); font-weight: 900; }
+    .handoff { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 1rem; color: #e0edef; background: linear-gradient(135deg, #102e3b, #123f4b); }
+    .handoff h3 { color: white; }
+    .handoff p, .handoff li { color: #cbdde0; }
+    .handoff a { color: #a9e0d9; }
+    .handoff .actions { margin-top: .8rem; }
+    .handoff button { color: white; border-color: rgb(255 255 255 / 50%); }
+    footer { padding: 1.4rem 0; border-top: 1px solid var(--line); color: var(--muted); }
+    .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; padding: .65rem .85rem; border-radius: .5rem; color: white; background: var(--navy); opacity: 0; transform: translateY(.6rem); transition: .18s ease; pointer-events: none; }
+    .toast.show { opacity: 1; transform: none; }
+    @media (max-width: 940px) {
+      .grid, .leaves { grid-template-columns: 1fr 1fr; }
+      .flow { grid-template-columns: 1fr 1fr; }
+      .flow article::after { display: none; }
+      .architecture { grid-template-columns: 1fr; }
+      .architecture .arrow { transform: rotate(90deg); min-height: 2rem; }
+      .task { grid-template-columns: 6rem minmax(0, 1fr); }
+      .badge { grid-column: 2; justify-self: start; }
+      .handoff { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 620px) {
+      .grid, .leaves, .flow, .checklist, .task { grid-template-columns: 1fr; }
+      .badge { grid-column: 1; }
+    }
+    @media print {
+      nav, .actions, .toast, .skip-link { display: none !important; }
+      body { background: white; }
+      header { padding: 2rem 0; color: var(--ink); background: white; }
+      .hero-copy { color: var(--muted); }
+      .meta li { border-color: var(--line); background: white; }
+      section { break-inside: avoid; }
+    }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "name": "celld abstraction and crate-boundary roadmap",
+    "dateModified": "2026-08-09",
+    "version": "1.0"
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema": "celld.architecture-roadmap/v1",
+    "title": "celld abstraction and crate-boundary roadmap",
+    "updated_at": "2026-08-09",
+    "status": "complete",
+    "repository_root": "/home/exedev/celld",
+    "goal": "Make dependency arrows inside celld explicit, retain the existing celld-logic and celld-ltx boundaries, and extract celld-queue-core only after it is independent of host adapters.",
+    "decision": {
+      "keep": ["celld", "celld-logic", "celld-ltx"],
+      "candidate_fourth_crate": "celld-queue-core",
+      "do_not_create": ["celld-common", "celld-types", "celld-js", "celld-admin"],
+      "rule": "Create a crate only when its dependency direction is one-way and its tests do not compile the host adapters."
+    },
+    "detail_plans": [
+      {
+        "id": "CP",
+        "title": "Composition root and host contracts",
+        "href": "COMPOSITION-ROOT-AND-HOST-CONTRACTS-PLAN.html"
+      },
+      {
+        "id": "QX",
+        "title": "Queue core extraction",
+        "href": "QUEUE-CORE-EXTRACTION-PLAN.html"
+      }
+    ],
+    "global_invariants": [
+      "celld-logic remains the sole owner of cell lifecycle decisions and retains the Event to State to Effect model.",
+      "No adapter mutates celld_logic::State directly.",
+      "Queue wire encodings, digest inputs, stream names, consumer names, and lifecycle fencing semantics remain byte-for-byte compatible unless a separately approved migration says otherwise.",
+      "No task introduces a common or types junk-drawer crate.",
+      "Source moves and behavior changes occur in separate commits.",
+      "Existing user changes in the dirty worktree are preserved."
+    ],
+    "work_packages": [
+      {
+        "id": "AR-000",
+        "title": "Capture behavior and dependency baseline",
+        "status": "complete",
+        "depends_on": [],
+        "detail": "Both detail plans share the completed baseline in ABSTRACTION-BASELINE.md."
+      },
+      {
+        "id": "AR-100",
+        "title": "Establish the internal composition root",
+        "status": "complete",
+        "depends_on": ["AR-000"],
+        "detail": "Move executable implementation behind one library entrypoint, then separate CLI, configuration, actor/effect execution, and ingress without changing behavior."
+      },
+      {
+        "id": "AR-200",
+        "title": "Define and inject host contracts",
+        "status": "complete",
+        "depends_on": ["AR-100"],
+        "detail": "CP-004 through CP-007 give neutral DTOs canonical owners, inject per-runtime host services, retire process-global channel installation, and close compatibility shims."
+      },
+      {
+        "id": "AR-300",
+        "title": "Separate queue models, ports, and adapters inside celld",
+        "status": "complete",
+        "depends_on": ["AR-000"],
+        "detail": "QX-001 through QX-007 separate pure policy, lifecycle, hibernation, accounting, control, and ports from NATS, S3, environment, metrics, and V8 dependencies."
+      },
+      {
+        "id": "AR-400",
+        "title": "Extract celld-queue-core",
+        "status": "complete",
+        "depends_on": ["AR-300", "CP-004"],
+        "detail": "QX-008 creates the fourth crate from the approved source set with one-way dependency, host-free tests, and one canonical owner per core type."
+      },
+      {
+        "id": "AR-500",
+        "title": "Harden public APIs and identities",
+        "status": "complete",
+        "depends_on": ["AR-400"],
+        "detail": "QX-009 narrows and lints the extracted API, moves lifecycle fencing behind a core operation, and enforces the dependency boundary. Wire-facing identity newtypes remain a separately reviewed compatibility migration."
+      }
+    ],
+    "verification": [
+      "cargo fmt --all -- --check",
+      "cargo check --workspace --all-targets",
+      "cargo test -p celld-queue-core accounting::tests",
+      "cargo test -p celld-queue-core control::tests",
+      "cargo test -p celld-queue-core lifecycle::tests",
+      "cargo test -p celld-queue-core hibernation::tests",
+      "cargo test -p celld-logic",
+      "cargo test -p celld-ltx"
+    ],
+    "handoff_protocol": [
+      "Read AGENTS.md and both the visible HTML task and the embedded agent-plan JSON before editing.",
+      "Run git status --short and inspect overlapping diffs; never discard unrelated work.",
+      "No roadmap task remains ready; create a separately reviewed follow-up rather than reopening a completed task ID.",
+      "Preserve the dependency direction, compatibility invariants, and stop conditions established by this roadmap.",
+      "Run the relevant focused tests and workspace checks for any approved follow-up.",
+      "Record changed files, commands, results, compatibility impact, and remaining risks."
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to roadmap</a>
+
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">Architecture roadmap · completed 2026-08-09</p>
+      <h1>Better boundaries, <span>one dependency arrow at a time.</span></h1>
+      <p class="hero-copy">
+        This is the controlling roadmap for making <code>celld</code> easier to change without turning the workspace into many mutually dependent crates. It preserves the existing decision core, isolates host effects, and makes <code>celld-queue-core</code> an evidence-driven extraction.
+      </p>
+      <ul class="meta">
+        <li><b>Current:</b> 4 crates</li>
+        <li><b>Added:</b> celld-queue-core</li>
+        <li><b>Method:</b> behavior-preserving slices</li>
+        <li><b>Status:</b> complete</li>
+      </ul>
+      <div class="actions">
+        <a class="button primary" href="#sequence">Start with the sequence</a>
+        <a class="button" href="COMPOSITION-ROOT-AND-HOST-CONTRACTS-PLAN.html">Composition plan</a>
+        <a class="button" href="QUEUE-CORE-EXTRACTION-PLAN.html">Queue-core plan</a>
+        <button type="button" data-print>Print / save PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Roadmap sections">
+    <div class="wrap">
+      <a href="#decision">Decision</a>
+      <a href="#baseline">Baseline</a>
+      <a href="#target">Target</a>
+      <a href="#sequence">Sequence</a>
+      <a href="#coordination">Coordination</a>
+      <a href="#acceptance">Acceptance</a>
+      <a href="#handoff">Handoff</a>
+    </div>
+  </nav>
+
+  <main id="content" class="wrap">
+    <section id="decision">
+      <p class="section-kicker">The decision</p>
+      <h2>Keep the three existing crates. Earn one more.</h2>
+      <p class="section-intro">
+        Crate boundaries should enforce ownership and dependency direction, not compensate for large files. The present split is sound; the queue work now has enough deterministic behavior to justify a fourth crate after its concrete host dependencies are removed.
+      </p>
+      <div class="decision">
+        <p><strong>Approved direction:</strong> keep <code>celld-logic</code> dependency-free, keep <code>celld-ltx</code> cohesive, keep <code>celld</code> as the composition and adapter host, and prepare <code>celld-queue-core</code> as the only planned new crate.</p>
+        <p><strong>Explicitly rejected:</strong> splitting by file size, introducing <code>celld-common</code> or <code>celld-types</code>, hiding the Event → State → Effect machine behind broad trait objects, or moving NATS/S3/V8 code into the proposed core crate.</p>
+      </div>
+    </section>
+
+    <section id="baseline">
+      <p class="section-kicker">Current evidence</p>
+      <h2>The useful seams exist, but the arrows still bend back.</h2>
+      <p class="section-intro">
+        Revalidate these observations before each work package because the queue branch is active. They explain the order of work; they are not line-count targets.
+      </p>
+      <div class="grid">
+        <article class="card">
+          <h3>Stable crate boundaries</h3>
+          <p><code>celld-logic</code> owns deterministic lifecycle decisions with no dependencies. <code>celld-ltx</code> owns replication. <code>celld</code> owns effects and composition.</p>
+        </article>
+        <article class="card">
+          <h3>Queue model progress</h3>
+          <p><code>accounting.rs</code> is pure; control records are broker-free; lifecycle has a fake-tested store port; hibernation has sealed resumable records.</p>
+        </article>
+        <article class="card">
+          <h3>Host coupling remains</h3>
+          <p>Lifecycle still contains its NATS adapter, hibernation contains S3/filesystem/configuration, control calls the global peer signer, and queue identity embeds concrete S3 ownership.</p>
+        </article>
+        <article class="card">
+          <h3>Composition pressure</h3>
+          <p><code>main.rs</code> still owns CLI, configuration, ingress, actor execution, effect execution, and host wiring. The binary uses public library modules to reach implementation details.</p>
+        </article>
+        <article class="card">
+          <h3>JavaScript host pressure</h3>
+          <p><code>js.rs</code> contains V8 adaptation, neutral queue delivery DTOs, host request records, and many process-global <code>OnceLock</code> registries.</p>
+        </article>
+        <article class="card">
+          <h3>Configuration pressure</h3>
+          <p>Environment parsing is spread across the composition root and adapters. A validated configuration snapshot does not yet define startup input.</p>
+        </article>
+      </div>
+      <div class="callout warning" style="margin-top: 1rem">
+        <h3>Dirty-worktree rule</h3>
+        <p>This roadmap was written while substantial queue changes were uncommitted. Every agent must inspect <code>git status --short</code> and the overlapping diff before editing. Existing modifications belong to the user and must not be reset, reformatted wholesale, or silently replaced.</p>
+      </div>
+    </section>
+
+    <section id="target">
+      <p class="section-kicker">Target dependency shape</p>
+      <h2>The host may depend inward. Core crates never depend outward.</h2>
+      <p class="section-intro">
+        The fourth crate is complete only when its fast test loop avoids compiling V8, JetStream, S3, and process configuration.
+      </p>
+      <div class="architecture" role="img" aria-label="celld host depends on three independent core crates">
+        <article class="box host">
+          <h3><code>celld</code></h3>
+          <p>Composition root, Tokio, V8, NATS, embedded queue, S3/local storage, CLI, metrics, ingress, and concrete adapters.</p>
+        </article>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="leaves">
+          <article class="leaf"><b><code>celld-logic</code></b><small>Cell decision state machine. No dependencies.</small></article>
+          <article class="leaf"><b><code>celld-ltx</code></b><small>SQLite-to-object-store replication subsystem.</small></article>
+          <article class="leaf"><b><code>celld-queue-core</code></b><small>Queue policy, plans, contracts, records, validation, and deterministic transitions.</small></article>
+        </div>
+      </div>
+      <div class="grid" style="margin-top: 1rem">
+        <article class="card">
+          <h3>Allowed in queue core</h3>
+          <ul>
+            <li><code>serde</code>, <code>serde_json</code>, <code>sha2</code>, <code>thiserror</code></li>
+            <li>Backend-neutral CAS port and fake implementation</li>
+            <li>Typed identities and validation</li>
+            <li>Deterministic time supplied as values</li>
+          </ul>
+        </article>
+        <article class="card">
+          <h3>Forbidden in queue core</h3>
+          <ul>
+            <li><code>v8</code>, <code>async_nats</code>, <code>object_store</code></li>
+            <li><code>std::env</code>, global installers, concrete buckets</li>
+            <li><code>crate::js</code>, <code>crate::runtime</code>, <code>crate::ownership_store</code></li>
+            <li>CLI formatting, metrics, timers, and Worker dispatch</li>
+          </ul>
+        </article>
+        <article class="card">
+          <h3>Public API test</h3>
+          <ul>
+            <li>One owner for every queue DTO</li>
+            <li>No circular re-export facade</li>
+            <li>Typed errors rather than <code>anyhow</code> in the core</li>
+            <li><code>cargo test -p celld-queue-core</code> is a fast loop</li>
+          </ul>
+        </article>
+      </div>
+    </section>
+
+    <section id="sequence">
+      <p class="section-kicker">Execution sequence</p>
+      <h2>Five gates, with one deliberate convergence point.</h2>
+      <p class="section-intro">
+        Composition work and queue file-level separation may proceed independently after the baseline. Crate extraction waits until both tracks converge.
+      </p>
+      <div class="flow" aria-label="Roadmap sequence">
+        <article><span>Gate 0</span><h3>Characterize</h3><p>Freeze externally visible behavior and record the current dependency scan.</p></article>
+        <article><span>Gate 1A</span><h3>Compose</h3><p>Give executable code an internal home and parse startup input once.</p></article>
+        <article><span>Gate 1B</span><h3>Separate</h3><p>Split queue models, ports, and concrete adapters inside <code>celld</code>.</p></article>
+        <article><span>Gate 2</span><h3>Define + inject</h3><p>Move neutral contracts first; host-global migration then continues family by family.</p></article>
+        <article><span>Gate 3</span><h3>Extract</h3><p>Create <code>celld-queue-core</code>, then harden its API and dependency checks.</p></article>
+      </div>
+
+      <div class="tasks" style="margin-top: 1.2rem">
+        <article class="task">
+          <span class="task-id">AR-000</span>
+          <div><h3>Capture behavior and dependency baseline</h3><p>Completed once for both workstreams. See <a href="ABSTRACTION-BASELINE.md"><code>ABSTRACTION-BASELINE.md</code></a> for inventories, command results, external gates, and the preserved dirty-worktree boundary.</p></div>
+          <span class="badge ready">Complete</span>
+        </article>
+        <article class="task">
+          <span class="task-id">AR-100</span>
+          <div><h3>Establish the internal composition root</h3><p>CP-001 through CP-003 are complete: <code>main.rs</code> is a thin entrypoint, startup input is typed once, and actor/effect/ingress responsibilities have explicit module owners. Verification and behavior hashes match the baseline.</p></div>
+          <span class="badge ready">Complete</span>
+        </article>
+        <article class="task">
+          <span class="task-id">AR-200</span>
+          <div><h3>Define and inject host contracts</h3><p>CP-004 through CP-007 are complete: neutral values have canonical owners, every isolate receives runtime-owned host services, process-global installers are gone, and the boundary is fixed by tests and documentation.</p></div>
+          <span class="badge ready">Complete</span>
+        </article>
+        <article class="task">
+          <span class="task-id">AR-300</span>
+          <div><h3>Separate queue models, ports, and adapters</h3><p>QX-001 through QX-007 are complete: the approved model, contract, lifecycle, hibernation, control, accounting, and port set passes the internal forbidden-dependency gate.</p></div>
+          <span class="badge ready">Complete</span>
+        </article>
+        <article class="task">
+          <span class="task-id">AR-400</span>
+          <div><h3>Extract <code>celld-queue-core</code></h3><p>QX-008 is complete: the fourth crate owns the approved deterministic source set, while NATS, embedded, storage, CLI, timers, status, and dispatch remain in <code>celld</code>.</p></div>
+          <span class="badge ready">Complete</span>
+        </article>
+        <article class="task">
+          <span class="task-id">AR-500</span>
+          <div><h3>Harden identities and public APIs</h3><p>QX-009 is complete: API-surface lints, private implementation details, core-owned lifecycle fencing, and an executable dependency policy fix the new boundary. Wire-facing identity newtypes remain a separate compatibility migration.</p></div>
+          <span class="badge ready">Complete</span>
+        </article>
+      </div>
+    </section>
+
+    <section id="coordination">
+      <p class="section-kicker">Agent coordination</p>
+      <h2>Parallelize modules, not integration hotspots.</h2>
+      <p class="section-intro">
+        If multiple agents are used later, give each one a disjoint task and nominate one integration owner. An agent must stop when it discovers an overlapping uncommitted edit it cannot preserve.
+      </p>
+      <div class="contract-wrap">
+        <table>
+          <thead><tr><th>Hotspot</th><th>Single owner</th><th>May proceed in parallel</th><th>Collision rule</th></tr></thead>
+          <tbody>
+            <tr><td><code>crates/celld/main.rs</code></td><td>Composition owner</td><td>Lifecycle, control, or hibernation separation</td><td>No second agent edits the binary while a mechanical move is open.</td></tr>
+            <tr><td><code>crates/celld/js.rs</code> and <code>runtime.rs</code></td><td>Host-contract owner</td><td>NATS lifecycle and archive adapters</td><td>Queue DTO relocation and service injection share one owner.</td></tr>
+            <tr><td><code>crates/celld/queue.rs</code></td><td>Queue integration owner</td><td>Work confined to separate queue submodule files</td><td>Submodule agents provide patches; the integration owner updates root imports and exports.</td></tr>
+            <tr><td><code>Cargo.toml</code> and <code>Cargo.lock</code></td><td>Crate-extraction owner</td><td>Documentation-only work</td><td>Do not add the new crate until the convergence gate passes.</td></tr>
+            <tr><td><code>docs/architecture/*.html</code></td><td>Current task owner</td><td>Source implementation</td><td>Update task status and evidence only after verification succeeds.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="acceptance">
+      <p class="section-kicker">Global definition of done</p>
+      <h2>Architecture is complete when it is observable in the build.</h2>
+      <p class="section-intro">These checks apply in addition to each task's focused acceptance criteria.</p>
+      <ul class="checklist">
+        <li><code>cargo fmt --all -- --check</code> passes.</li>
+        <li><code>cargo check --workspace --all-targets</code> passes.</li>
+        <li>Focused queue-core accounting, control, lifecycle, and hibernation tests pass in their canonical crate.</li>
+        <li><code>celld-logic</code> remains dependency-free and its tests pass.</li>
+        <li>No queue-core source imports V8, NATS, object store, environment, or <code>celld</code> host modules.</li>
+        <li>The binary uses one public entrypoint rather than public implementation modules.</li>
+        <li>Neutral queue DTOs have one canonical owner outside <code>js.rs</code>.</li>
+        <li>No process-global host channel is added; migrated families are per-runtime or per-isolate.</li>
+        <li>Wire formats and canonical digest tests remain unchanged.</li>
+        <li>Every completed task records exact commands and outcomes.</li>
+      </ul>
+      <div class="callout danger" style="margin-top: 1rem">
+        <h3>Stop conditions</h3>
+        <p>Stop and request review if a supposedly mechanical move changes serialized JSON, canonical signing bytes, stream/consumer names, environment precedence, actor effect ordering, CLI output relied upon by scripts, or any public behavior not covered by an explicit migration. Also stop if completing the task would require resetting or overwriting unrelated user changes.</p>
+      </div>
+    </section>
+
+    <section id="handoff">
+      <p class="section-kicker">Closeout handoff</p>
+      <h2>No implementation task remains in this roadmap.</h2>
+      <div class="handoff">
+        <div>
+          <h3>For separately approved follow-up work</h3>
+          <ol>
+            <li>Treat AR-000 through AR-500, CP-000 through CP-007, and QX-000 through QX-009 as completed records.</li>
+            <li>Create a new reviewed task instead of reopening a completed ID.</li>
+            <li>Preserve the dependency direction and compatibility envelope recorded here.</li>
+            <li>Require focused and workspace evidence for the new scope.</li>
+          </ol>
+          <div class="actions">
+            <button type="button" data-copy="#master-prompt">Copy follow-up guardrails</button>
+            <a class="button" href="COMPOSITION-ROOT-AND-HOST-CONTRACTS-PLAN.html">Composition record</a>
+            <a class="button" href="QUEUE-CORE-EXTRACTION-PLAN.html">Queue-core record</a>
+          </div>
+        </div>
+        <pre id="master-prompt">The abstraction roadmap in docs/architecture/ABSTRACTION-ROADMAP.html is complete.
+
+Before proposing or implementing a separately approved follow-up:
+1. Read /home/exedev/AGENTS.md.
+2. Read the completed roadmap, its relevant detail plan, and ABSTRACTION-PROGRESS.md.
+3. Run git status --short and inspect diffs for every file you may touch. Preserve all unrelated user changes.
+4. Define a new task and compatibility envelope; do not reopen a completed AR, CP, or QX task ID.
+
+Guardrails:
+- Preserve the one-way crate graph, canonical type ownership, wire encodings, digests, signature domains, resource names, lifecycle fences, and effect ordering.
+- Keep host effects outside celld-logic and celld-queue-core.
+- Do not introduce a common/types crate, cyclic facade, broad service locator, or process-global host channel.
+- Treat identity newtypes as a separately reviewed API and wire-compatibility migration.
+
+Verification:
+- Add and run focused commands for the new task.
+- Run cargo fmt --all -- --check and cargo check --workspace --all-targets.
+- Report skipped or externally gated tests explicitly.
+
+Do not change the completed roadmap status unless an explicit roadmap revision is approved.</pre>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      Controlling architecture roadmap · see the composition and queue-core detail plans for executable task scopes.
+    </div>
+  </footer>
+  <div class="toast" role="status" aria-live="polite">Copied</div>
+  <script>
+    const toast = document.querySelector('.toast');
+    function showToast(message) {
+      toast.textContent = message;
+      toast.classList.add('show');
+      window.setTimeout(() => toast.classList.remove('show'), 1400);
+    }
+    document.querySelectorAll('[data-copy]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const target = document.querySelector(button.dataset.copy);
+        try {
+          await navigator.clipboard.writeText(target.textContent.trim());
+          showToast('Handoff prompt copied');
+        } catch (_) {
+          showToast('Clipboard unavailable — select the prompt manually');
+        }
+      });
+    });
+    document.querySelectorAll('[data-print]').forEach((button) => button.addEventListener('click', () => window.print()));
+  </script>
+</body>
+</html>

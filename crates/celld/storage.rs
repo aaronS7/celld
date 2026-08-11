@@ -1142,9 +1142,9 @@ pub fn transaction_control(
         return result;
     }
     if nested
-        && !savepoint
+        && savepoint
             .strip_prefix("cells_tx_")
-            .is_some_and(|suffix| suffix.parse::<u64>().is_ok())
+            .is_none_or(|suffix| suffix.parse::<u64>().is_err())
     {
         return Err("invalid storage transaction savepoint".to_string());
     }
@@ -1337,6 +1337,7 @@ pub fn sql_statement_cache_stats(scope: &str) -> (usize, usize, usize) {
 
 // Test-only single-key helpers; the runtime goes through the batched forms.
 #[cfg(test)]
+#[cfg_attr(not(celld_internal_tests), allow(dead_code))]
 pub fn get(scope: &str, key: &str) -> Option<String> {
     with(scope, |c| {
         c.query_row(
@@ -1399,6 +1400,7 @@ pub fn get_many_stored(scope: &str, keys: &[String]) -> anyhow::Result<Vec<(Stri
 }
 
 #[cfg(test)]
+#[cfg_attr(not(celld_internal_tests), allow(dead_code))]
 pub fn put(scope: &str, key: &str, val: &str) {
     with(scope, |c| {
         c.execute(

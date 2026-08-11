@@ -12,6 +12,14 @@ use crate::protocol::{
     ModuleRef, Rollout, RunWorkerFirst,
 };
 use anyhow::{anyhow, bail, Context};
+use celld_queue_core::lifecycle::{
+    QueueLifecyclePolicy, MAX_ARCHIVE_AFTER_SECONDS, MAX_IDLE_AFTER_SECONDS, MIN_IDLE_AFTER_SECONDS,
+};
+use celld_queue_core::model::{
+    QueueConsumerConfig, QueuePolicy, DEFAULT_MAX_BATCH_SIZE, DEFAULT_MAX_BATCH_TIMEOUT,
+    DEFAULT_MAX_RETRIES, MAX_MAX_AGE_SECONDS, MAX_MAX_BYTES, MAX_MAX_MESSAGES, MIN_MAX_AGE_SECONDS,
+    MIN_MAX_BYTES,
+};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use futures_util::{stream, StreamExt, TryStreamExt};
@@ -708,11 +716,7 @@ fn deployment_required_features(
 fn read_queues(
     project: &Map<String, Value>,
     bindings: &mut Vec<Value>,
-) -> anyhow::Result<(
-    usize,
-    Vec<crate::queue::QueueConsumerConfig>,
-    Vec<crate::queue::QueuePolicy>,
-)> {
+) -> anyhow::Result<(usize, Vec<QueueConsumerConfig>, Vec<QueuePolicy>)> {
     let Some(value) = project.get("queues") else {
         let policies = read_queue_policies(project, &BTreeSet::new())?;
         return Ok((0, Vec::new(), policies));
@@ -786,7 +790,7 @@ fn read_queues(
             consumer,
             index,
             "max_batch_size",
-            crate::queue::DEFAULT_MAX_BATCH_SIZE as u64,
+            DEFAULT_MAX_BATCH_SIZE as u64,
             1,
             100,
         )? as usize;
@@ -794,7 +798,7 @@ fn read_queues(
             consumer,
             index,
             "max_batch_timeout",
-            crate::queue::DEFAULT_MAX_BATCH_TIMEOUT,
+            DEFAULT_MAX_BATCH_TIMEOUT,
             0,
             60,
         )?;
@@ -802,11 +806,11 @@ fn read_queues(
             consumer,
             index,
             "max_retries",
-            u64::from(crate::queue::DEFAULT_MAX_RETRIES),
+            u64::from(DEFAULT_MAX_RETRIES),
             0,
             100,
         )? as u32;
-        normalized.push(crate::queue::QueueConsumerConfig {
+        normalized.push(QueueConsumerConfig {
             queue: queue.to_string(),
             max_batch_size,
             max_batch_timeout,
@@ -820,7 +824,7 @@ fn read_queues(
 fn read_queue_policies(
     project: &Map<String, Value>,
     queue_names: &BTreeSet<String>,
-) -> anyhow::Result<Vec<crate::queue::QueuePolicy>> {
+) -> anyhow::Result<Vec<QueuePolicy>> {
     let overrides = match project.get("celld") {
         None => None,
         Some(Value::Object(celld)) => {
@@ -856,7 +860,7 @@ fn read_queue_policies(
     queue_names
         .iter()
         .map(|queue| {
-            let mut policy = crate::queue::QueuePolicy::defaults(queue.clone());
+            let mut policy = QueuePolicy::defaults(queue.clone());
             let Some(value) = overrides.and_then(|overrides| overrides.get(queue)) else {
                 return Ok(policy);
             };
@@ -884,8 +888,8 @@ fn read_queue_policies(
                 queue,
                 "max_bytes",
                 policy.max_bytes,
-                crate::queue::MIN_MAX_BYTES,
-                crate::queue::MAX_MAX_BYTES,
+                MIN_MAX_BYTES,
+                MAX_MAX_BYTES,
             )?;
             policy.max_messages = queue_policy_integer(
                 object,
@@ -893,7 +897,7 @@ fn read_queue_policies(
                 "max_messages",
                 policy.max_messages,
                 1,
-                crate::queue::MAX_MAX_MESSAGES,
+                MAX_MAX_MESSAGES,
             )?;
             policy.max_age_seconds = object
                 .get("max_age_seconds")
@@ -903,8 +907,8 @@ fn read_queue_policies(
                         queue,
                         "max_age_seconds",
                         0,
-                        crate::queue::MIN_MAX_AGE_SECONDS,
-                        crate::queue::MAX_MAX_AGE_SECONDS,
+                        MIN_MAX_AGE_SECONDS,
+                        MAX_MAX_AGE_SECONDS,
                     )
                 })
                 .transpose()?;
@@ -917,9 +921,9 @@ fn read_queue_policies(
 fn read_queue_lifecycle_policy(
     queue: &Map<String, Value>,
     queue_name: &str,
-) -> anyhow::Result<crate::queue::QueueLifecyclePolicy> {
+) -> anyhow::Result<QueueLifecyclePolicy> {
     let Some(value) = queue.get("lifecycle") else {
-        return Ok(crate::queue::QueueLifecyclePolicy::default());
+        return Ok(QueueLifecyclePolicy::default());
     };
     let object = value
         .as_object()
@@ -945,7 +949,7 @@ fn read_queue_lifecycle_policy(
             unsupported.join(", ")
         );
     }
-    let defaults = crate::queue::QueueLifecyclePolicy::default();
+    let defaults = QueueLifecyclePolicy::default();
     let dormancy_enabled = match object.get("dormancy_enabled") {
         Some(Value::Bool(value)) => *value,
         Some(_) => {
@@ -958,8 +962,8 @@ fn read_queue_lifecycle_policy(
         queue_name,
         "idle_after_seconds",
         defaults.idle_after_seconds,
-        crate::queue::lifecycle::MIN_IDLE_AFTER_SECONDS,
-        crate::queue::lifecycle::MAX_IDLE_AFTER_SECONDS,
+        MIN_IDLE_AFTER_SECONDS,
+        MAX_IDLE_AFTER_SECONDS,
     )?;
     let observation_window_seconds = queue_lifecycle_integer(
         object,
@@ -992,9 +996,9 @@ fn read_queue_lifecycle_policy(
         "archive_after_seconds",
         defaults.archive_after_seconds,
         idle_after_seconds,
-        crate::queue::lifecycle::MAX_ARCHIVE_AFTER_SECONDS,
+        MAX_ARCHIVE_AFTER_SECONDS,
     )?;
-    let policy = crate::queue::QueueLifecyclePolicy {
+    let policy = QueueLifecyclePolicy {
         dormancy_enabled,
         idle_after_seconds,
         observation_window_seconds,
@@ -1745,17 +1749,14 @@ mod tests {
         );
         assert_eq!(
             consumers,
-            vec![crate::queue::QueueConsumerConfig {
+            vec![QueueConsumerConfig {
                 queue: "invoice-analysis-v3".to_string(),
                 max_batch_size: 25,
-                max_batch_timeout: crate::queue::DEFAULT_MAX_BATCH_TIMEOUT,
-                max_retries: crate::queue::DEFAULT_MAX_RETRIES,
+                max_batch_timeout: DEFAULT_MAX_BATCH_TIMEOUT,
+                max_retries: DEFAULT_MAX_RETRIES,
             }]
         );
-        assert_eq!(
-            policies,
-            vec![crate::queue::QueuePolicy::defaults("invoice-analysis-v3")]
-        );
+        assert_eq!(policies, vec![QueuePolicy::defaults("invoice-analysis-v3")]);
     }
 
     #[test]
@@ -1785,12 +1786,12 @@ mod tests {
         let (_, _, policies) = read_queues(project.as_object().unwrap(), &mut Vec::new()).unwrap();
         assert_eq!(
             policies,
-            vec![crate::queue::QueuePolicy {
+            vec![QueuePolicy {
                 queue: "jobs".to_string(),
                 max_bytes: 2 * 1024 * 1024,
                 max_messages: 500,
                 max_age_seconds: Some(3600),
-                lifecycle: crate::queue::QueueLifecyclePolicy {
+                lifecycle: QueueLifecyclePolicy {
                     dormancy_enabled: true,
                     idle_after_seconds: 600,
                     observation_window_seconds: 30,

@@ -11,11 +11,21 @@
       {
         "binding": "BACKLOG",
         "queue": "capacity-test"
+      },
+      {
+        "binding": "EXPIRING",
+        "queue": "expiry-test"
       }
     ],
     "consumers": [
       {
         "queue": "invoice-analysis-v3",
+        "max_batch_size": 10,
+        "max_batch_timeout": 2,
+        "max_retries": 3
+      },
+      {
+        "queue": "expiry-test",
         "max_batch_size": 10,
         "max_batch_timeout": 2,
         "max_retries": 3
@@ -26,11 +36,24 @@
     "queues": {
       "invoice-analysis-v3": {
         "max_bytes": 10737418240,
-        "max_messages": 1000000
+        "max_messages": 1000000,
+        "lifecycle": {
+          "dormancy_enabled": false,
+          "idle_after_seconds": 1800,
+          "observation_window_seconds": 60,
+          "stable_observations": 3,
+          "archive_enabled": false,
+          "archive_after_seconds": 604800
+        }
       },
       "capacity-test": {
         "max_bytes": 1048576,
-        "max_messages": 10000
+        "max_messages": 4
+      },
+      "expiry-test": {
+        "max_bytes": 10485760,
+        "max_messages": 10000,
+        "max_age_seconds": 60
       }
     }
   }

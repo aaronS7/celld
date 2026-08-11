@@ -166,3 +166,91 @@ pub fn deployment_version(
     }
     format!("{:x}", hasher.finalize())[..16].to_string()
 }
+
+/// Stable identity of the immutable Worker artifact used by queue consumers.
+///
+/// The deployment version also covers queue topology and delivery settings in
+/// `raw_metadata`. Those inputs have their own identities, so using the full
+/// deployment version would roll every consumer when only a stream limit
+/// changed. This digest retains the executable modules and all non-queue
+/// Worker metadata, while queue delivery behavior is added separately by
+/// `QueueConsumerRegistration`.
+pub fn consumer_artifact_id(manifest: &Manifest) -> String {
+    let mut metadata = manifest.raw_metadata.clone();
+    if let Some(object) = metadata.as_object_mut() {
+        object.remove("queues");
+    }
+    let mut modules = manifest
+        .modules
+        .iter()
+        .map(|module| (&module.name, module.bytes, &module.sha256))
+        .collect::<Vec<_>>();
+    modules.sort_by(|left, right| left.0.cmp(right.0));
+    let mut do_classes = manifest.do_classes.iter().collect::<Vec<_>>();
+    do_classes.sort();
+    let mut sqlite_classes = manifest.sqlite_classes.iter().collect::<Vec<_>>();
+    sqlite_classes.sort();
+    let identity = serde_json::json!({
+        "script_name": manifest.script_name,
+        "main_module": manifest.main_module,
+        "modules": modules,
+        "assets": manifest.assets,
+        "do_classes": do_classes,
+        "sqlite_classes": sqlite_classes,
+        "required_features": manifest.required_features,
+        "metadata": metadata,
+    });
+    let encoded =
+        serde_json::to_vec(&identity).expect("consumer artifact identity is serializable");
+    format!("artifact-{:x}", Sha256::digest(encoded))[..41].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest() -> Manifest {
+        Manifest {
+            schema_version: 1,
+            version: "deployment-version".to_string(),
+            script_name: "worker".to_string(),
+            main_module: Some("index.js".to_string()),
+            do_classes: Vec::new(),
+            sqlite_classes: Vec::new(),
+            modules: vec![ModuleRef {
+                name: "index.js".to_string(),
+                bytes: 32,
+                sha256: "0123456789abcdef".to_string(),
+            }],
+            assets: None,
+            required_features: vec!["queues-nats-v2".to_string()],
+            raw_metadata: serde_json::json!({
+                "compatibility_date": "2026-08-01",
+                "queues": {
+                    "consumers": [{"queue":"jobs","max_batch_size":10}],
+                    "policies": [{"queue":"jobs","max_messages":1000}]
+                }
+            }),
+        }
+    }
+
+    #[test]
+    fn consumer_artifact_tracks_code_but_not_queue_control_metadata() {
+        let baseline = manifest();
+        let baseline_id = consumer_artifact_id(&baseline);
+
+        let mut code_change = baseline.clone();
+        code_change.modules[0].sha256 = "fedcba9876543210".to_string();
+        assert_ne!(consumer_artifact_id(&code_change), baseline_id);
+
+        let mut topology_change = baseline.clone();
+        topology_change.raw_metadata["queues"]["policies"][0]["max_messages"] =
+            serde_json::json!(2000);
+        assert_eq!(consumer_artifact_id(&topology_change), baseline_id);
+
+        let mut delivery_change = baseline;
+        delivery_change.raw_metadata["queues"]["consumers"][0]["max_batch_size"] =
+            serde_json::json!(20);
+        assert_eq!(consumer_artifact_id(&delivery_change), baseline_id);
+    }
+}

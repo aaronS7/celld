@@ -1,8 +1,15 @@
 // Copyright 2026 Deno Land Inc. Apache-2.0 license.
 
+use super::adapters::{archive, nats_lifecycle, peer_auth};
 use super::*;
 use bytes::Bytes;
+use celld_queue_core::model::{
+    build_resource_plan, QueueConsumerConfig, QueueConsumerPlan, QueuePlanOptions,
+    QueuePlannedResource, QueuePolicy, QueueResourcePlan, QueueStreamPlan,
+};
+use celld_queue_core::{control, hibernation, lifecycle};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -163,7 +170,7 @@ async fn lifecycle_describe_command(args: &[String]) -> anyhow::Result<()> {
         .await
         .context("open durable queue lifecycle catalog")?;
     let operation = hibernation::inspect_current_operation(
-        &lifecycle::NatsQueueLifecycleStore::new(&store),
+        &nats_lifecycle::NatsQueueLifecycleStore::new(&store),
         &plan.namespace_digest,
         &resource.logical_queue,
         &resource.primary.name,
@@ -192,7 +199,7 @@ async fn lifecycle_describe_command(args: &[String]) -> anyhow::Result<()> {
     };
     let desired_config_digest = lifecycle::desired_config_digest(&plan, resource)
         .context("derive desired lifecycle configuration digest")?;
-    let loaded = lifecycle::load_lifecycle_record(&store, &plan, resource)
+    let loaded = nats_lifecycle::load_lifecycle_record(&store, &plan, resource)
         .await
         .context("read durable queue lifecycle record")?;
     let mut description = match loaded {
@@ -297,7 +304,7 @@ async fn lifecycle_repair_command(args: &[String]) -> anyhow::Result<()> {
                 "lifecycle repair plan digest does not match --expected-config-digest; describe and retry"
             );
         }
-        let lifecycle_store = lifecycle::NatsQueueLifecycleStore::new(&lock.store);
+        let lifecycle_store = nats_lifecycle::NatsQueueLifecycleStore::new(&lock.store);
         let outcome = lifecycle::repair_lifecycle_record(
             &lifecycle_store,
             &plan,
@@ -669,7 +676,8 @@ async fn load_valid_lifecycle_for_controller(
     plan: &QueueResourcePlan,
     resource: &QueuePlannedResource,
 ) -> anyhow::Result<(u64, lifecycle::QueueLifecycleRecord)> {
-    let Some((revision, read)) = lifecycle::load_lifecycle_record(store, plan, resource).await?
+    let Some((revision, read)) =
+        nats_lifecycle::load_lifecycle_record(store, plan, resource).await?
     else {
         bail!(
             "lifecycle record is missing for queue {:?}",
@@ -694,7 +702,7 @@ async fn try_install_lifecycle_successor(
     current: &lifecycle::QueueLifecycleRecord,
     successor: &lifecycle::QueueLifecycleRecord,
 ) -> anyhow::Result<Option<u64>> {
-    match lifecycle::cas_lifecycle_successor(
+    match nats_lifecycle::cas_lifecycle_successor(
         store,
         plan,
         resource,
@@ -771,7 +779,7 @@ async fn lifecycle_controller_reconcile_queue(
     match record.state {
         lifecycle::QueueLifecycleState::Active => {
             let restore_commit_pending = hibernation::load_current_operation(
-                &lifecycle::NatsQueueLifecycleStore::new(store),
+                &nats_lifecycle::NatsQueueLifecycleStore::new(store),
                 &plan.namespace_digest,
                 &resource.logical_queue,
                 &resource.primary.name,
@@ -779,8 +787,13 @@ async fn lifecycle_controller_reconcile_queue(
             .await?
             .is_some_and(|stored| {
                 stored.operation.kind == hibernation::QueueHibernationOperationKind::Restore
-                    && stored.operation.phase
-                        == hibernation::QueueHibernationPhase::LifecycleCommitted
+                    && matches!(
+                        stored.operation.phase,
+                        hibernation::QueueHibernationPhase::MaterializationVerified
+                            | hibernation::QueueHibernationPhase::LifecycleCommitted
+                            | hibernation::QueueHibernationPhase::Complete
+                    )
+                    && hibernation_lifecycle_commit_applied(&record, &stored.operation)
             });
             if restore_commit_pending {
                 return drive_hibernated_restore(
@@ -975,15 +988,15 @@ async fn drive_hibernated_restore(
     record: lifecycle::QueueLifecycleRecord,
 ) -> anyhow::Result<Option<LifecycleControllerAction>> {
     let from = record.state;
-    let repository = lifecycle::NatsQueueLifecycleStore::new(store);
-    if let Some(stored) = hibernation::load_current_operation(
+    let repository = nats_lifecycle::NatsQueueLifecycleStore::new(store);
+    let current_operation = hibernation::load_current_operation(
         &repository,
         &plan.namespace_digest,
         &resource.logical_queue,
         &resource.primary.name,
     )
-    .await?
-    {
+    .await?;
+    if let Some(stored) = &current_operation {
         if stored.operation.phase == hibernation::QueueHibernationPhase::RepairRequired {
             bail!(
                 "queue {:?} restore operation {} requires repair: {}",
@@ -1014,17 +1027,33 @@ async fn drive_hibernated_restore(
     let archive_uri = record
         .archive
         .as_ref()
-        .context("hibernated lifecycle record omitted its archive pointer")?
-        .manifest_uri
-        .clone();
+        .map(|pointer| pointer.manifest_uri.clone())
+        .or_else(|| {
+            current_operation.as_ref().and_then(|stored| {
+                (record.state == lifecycle::QueueLifecycleState::Active
+                    && stored.operation.kind == hibernation::QueueHibernationOperationKind::Restore
+                    && matches!(
+                        stored.operation.phase,
+                        hibernation::QueueHibernationPhase::MaterializationVerified
+                            | hibernation::QueueHibernationPhase::LifecycleCommitted
+                            | hibernation::QueueHibernationPhase::Complete
+                    )
+                    && hibernation_lifecycle_commit_applied(&record, &stored.operation))
+                .then(|| stored.operation.archive_uri.clone())
+            })
+        })
+        .context("restore boundary omitted both lifecycle and operation archive pointers")?;
     if let Err(error) = restore_queue_from_archive(
         context,
         store,
         plan,
         resource,
         &archive_uri,
-        true,
-        config.operation_timeout,
+        RestoreQueueOptions {
+            execute: true,
+            operation_timeout: config.operation_timeout,
+            development: config.development,
+        },
     )
     .await
     {
@@ -1124,7 +1153,7 @@ async fn ensure_consumer_materialized(
     let stream = context
         .get_stream(&resource.primary.name)
         .await
-        .with_context(|| format!("open dormant queue stream {}", resource.primary.name))?;
+        .with_context(|| format!("open queue stream {}", resource.primary.name))?;
     let expected_config = consumer_config(expected)?;
     stream
         .create_consumer(expected_config.clone())
@@ -1304,6 +1333,10 @@ async fn drive_quiescing(
         )
         .await;
     }
+
+    // Development-only seam for proving that ingress arriving after the
+    // fleet delivery fence invalidates quiescence without losing the publish.
+    run_admin_test_failpoint("lifecycle_quiescing_after_fence", config.development).await?;
 
     let materialization = observe_lifecycle_materialization(context, resource).await?;
     let idle_still_valid = materialization.primary_messages == 0
@@ -1690,12 +1723,13 @@ async fn validated_participants_once(
             probe_public_key: lease.probe_public_key.clone(),
             expires_at_ms: lease.expires_ms,
         };
-        if let Err(error) = record.validate(
+        if let Err(error) = record.validate_with(
             &plan.namespace_digest,
             &resource.logical_queue,
             &resource.primary.name,
             &lease_identity,
             now_ms,
+            &peer_auth::PeerQueueRecordAuth,
         ) {
             invalid.push(format!("{key}: {error}"));
             continue;
@@ -1936,12 +1970,13 @@ async fn wait_for_operation_acks(
                 Ok(Some(entry)) if entry.operation == jetstream::kv::Operation::Put => {
                     match serde_json::from_slice::<control::QueueControlAck>(&entry.value) {
                         Ok(ack) => {
-                            let validation = ack.validate(
+                            let validation = ack.validate_with(
                                 &participant,
                                 control,
                                 committed_revision,
                                 now_ms,
                                 require_consumer_capability,
+                                &peer_auth::PeerQueueRecordAuth,
                             );
                             operation.record_ack(&participant, validation.map(|_| &ack), now_ms)?;
                         }
@@ -2889,6 +2924,9 @@ fn hibernation_request_matches(
         && operation.physical_queue == resource.primary.name
         && operation.plan_generation == plan.deployment_generation
         && operation.config_digest == lifecycle.config_digest
+        && operation
+            .claimed_lifecycle_generation
+            .is_none_or(|generation| generation == lifecycle.generation)
         && operation.archive_uri == archive_uri
         && ((kind == hibernation::QueueHibernationOperationKind::Archive
             && manifest_sha256.is_none())
@@ -2897,6 +2935,60 @@ fn hibernation_request_matches(
         && operation.data_loss_override == data_loss_override
         && operation.confirmation_digest.as_deref() == confirmation_digest
         && operation.dlq_backup_uri.as_deref() == dlq_backup_uri
+}
+
+/// Whether the lifecycle half of a hibernation operation's two-record commit
+/// is already durable.
+///
+/// Lifecycle and current-operation records are separate KV keys. A process may
+/// stop after the lifecycle CAS but before advancing the operation to
+/// `lifecycle_committed`; retries must recognize that exact postcondition and
+/// advance the operation without attempting the lifecycle transition twice.
+fn hibernation_lifecycle_commit_applied(
+    lifecycle: &lifecycle::QueueLifecycleRecord,
+    operation: &hibernation::QueueHibernationOperation,
+) -> bool {
+    let exact_claim = operation.claimed_lifecycle_generation == Some(lifecycle.generation)
+        && operation.config_digest == lifecycle.config_digest
+        && lifecycle.operation_lease.is_none()
+        && lifecycle.dormancy.is_none()
+        && lifecycle.repair.is_none();
+    if !exact_claim {
+        return false;
+    }
+
+    let exact_archive = |expected_generation| {
+        lifecycle.archive.as_ref().is_some_and(|pointer| {
+            pointer.manifest_uri == operation.archive_uri
+                && operation.manifest_sha256.as_deref() == Some(pointer.manifest_sha256.as_str())
+                && pointer.config_digest == lifecycle.config_digest
+                && pointer.generation == expected_generation
+        })
+    };
+    match operation.kind {
+        hibernation::QueueHibernationOperationKind::Archive => {
+            lifecycle.state == lifecycle::QueueLifecycleState::Active
+                && exact_archive(lifecycle.generation)
+        }
+        hibernation::QueueHibernationOperationKind::Delete => {
+            lifecycle.state == lifecycle::QueueLifecycleState::Hibernated
+                && exact_archive(operation.base_lifecycle_generation)
+                && operation.delete_postcondition.is_some()
+        }
+        hibernation::QueueHibernationOperationKind::Restore => {
+            lifecycle.state == lifecycle::QueueLifecycleState::Active
+                && lifecycle.archive.is_none()
+                && operation
+                    .restore_postcondition
+                    .as_ref()
+                    .is_some_and(|postcondition| {
+                        postcondition.config_digest == lifecycle.config_digest
+                            && postcondition.primary_present
+                            && postcondition.dlq_present
+                            && postcondition.consumer_present
+                    })
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2914,7 +3006,7 @@ async fn acquire_hibernation_operation(
     owner: &str,
     timeout: Duration,
 ) -> anyhow::Result<AcquiredHibernationOperation> {
-    let repository = lifecycle::NatsQueueLifecycleStore::new(store);
+    let repository = nats_lifecycle::NatsQueueLifecycleStore::new(store);
     let (mut lifecycle_revision, mut lifecycle) =
         load_valid_lifecycle_for_controller(store, plan, resource).await?;
     let current = hibernation::load_current_operation(
@@ -3015,12 +3107,12 @@ async fn acquire_hibernation_operation(
                 if lease.expires_at_ms > now_ms {
                     bail!("operation record expired before its lifecycle lease; retry after the lifecycle lease expires");
                 }
-                let successor = lifecycle.take_over_expired_operation(
+                let successor = lifecycle.take_over_expired_operation_preserving_generation(
                     owner.to_string(),
                     now_ms,
                     expires_at_ms,
                 )?;
-                lifecycle_revision = lifecycle::cas_lifecycle_successor(
+                lifecycle_revision = nats_lifecycle::cas_lifecycle_successor(
                     store,
                     plan,
                     resource,
@@ -3127,7 +3219,7 @@ async fn persist_hibernation_operation(
     successor: hibernation::QueueHibernationOperation,
 ) -> anyhow::Result<()> {
     acquired.operation_revision = hibernation::write_current_operation(
-        &lifecycle::NatsQueueLifecycleStore::new(store),
+        &nats_lifecycle::NatsQueueLifecycleStore::new(store),
         &successor,
         Some(acquired.operation_revision),
     )
@@ -3147,7 +3239,7 @@ async fn seal_hibernation_repair(
     let evidence_sha256 = operation.payload_digest.clone();
     persist_hibernation_operation(store, acquired, operation).await?;
     hibernation::seal_completed_operation(
-        &lifecycle::NatsQueueLifecycleStore::new(store),
+        &nats_lifecycle::NatsQueueLifecycleStore::new(store),
         &acquired.operation,
     )
     .await?;
@@ -3162,7 +3254,7 @@ async fn seal_hibernation_repair(
         evidence_sha256,
         unix_ms(),
     )?;
-    acquired.lifecycle_revision = lifecycle::cas_lifecycle_successor(
+    acquired.lifecycle_revision = nats_lifecycle::cas_lifecycle_successor(
         store,
         plan,
         resource,
@@ -3223,7 +3315,7 @@ async fn archive_command(args: &[String]) -> anyhow::Result<()> {
     if !pause.ingress || !pause.delivery || ack_pending != 0 {
         bail!("archive requires ingress and delivery paused with no ACK-pending messages");
     }
-    let manifest_uri = hibernation::QueueArchiveStore::target_manifest_uri(output)?;
+    let manifest_uri = archive::QueueArchiveStore::target_manifest_uri(output)?;
     if !execute {
         println!(
             "{}",
@@ -3256,6 +3348,9 @@ async fn archive_command(args: &[String]) -> anyhow::Result<()> {
     )
     .await?;
     if acquired.operation.phase == hibernation::QueueHibernationPhase::Complete {
+        if !hibernation_lifecycle_commit_applied(&acquired.lifecycle, &acquired.operation) {
+            bail!("completed archive operation violated its active lifecycle postcondition");
+        }
         println!(
             "{}",
             serde_json::json!({
@@ -3269,8 +3364,13 @@ async fn archive_command(args: &[String]) -> anyhow::Result<()> {
         );
         return Ok(());
     }
-    let mut archive =
-        hibernation::QueueArchiveStore::create(output, &acquired.operation.operation_id).await?;
+    let archive_config = archive::ArchiveConfig::from_env();
+    let mut archive = archive::QueueArchiveStore::create(
+        &archive_config,
+        output,
+        &acquired.operation.operation_id,
+    )
+    .await?;
     if archive.manifest_uri() != acquired.operation.archive_uri {
         bail!("archive store URI changed after operation acquisition");
     }
@@ -3287,7 +3387,7 @@ async fn archive_command(args: &[String]) -> anyhow::Result<()> {
             unix_ms(),
             lease.expires_at_ms,
         )?;
-        acquired.lifecycle_revision = lifecycle::cas_lifecycle_successor(
+        acquired.lifecycle_revision = nats_lifecycle::cas_lifecycle_successor(
             &admin_store,
             &plan,
             resource,
@@ -3452,35 +3552,38 @@ async fn archive_command(args: &[String]) -> anyhow::Result<()> {
     }
 
     if acquired.operation.phase == hibernation::QueueHibernationPhase::ArchiveVerified {
-        let archive_pointer = lifecycle::QueueArchivePointer {
-            manifest_uri: acquired.operation.archive_uri.clone(),
-            manifest_sha256: acquired
-                .operation
-                .manifest_sha256
-                .clone()
-                .expect("verified archive has manifest digest"),
-            config_digest: acquired.lifecycle.config_digest.clone(),
-            generation: acquired.lifecycle.generation,
-            archived_at_ms: unix_ms(),
-        };
-        let successor = acquired.lifecycle.complete_archive(
-            &acquired.operation.operation_id,
-            archive_pointer,
-            unix_ms(),
-        )?;
-        acquired.lifecycle_revision = lifecycle::cas_lifecycle_successor(
-            &admin_store,
-            &plan,
-            resource,
-            lifecycle::QueueLifecycleCasGuard {
-                revision: acquired.lifecycle_revision,
+        if !hibernation_lifecycle_commit_applied(&acquired.lifecycle, &acquired.operation) {
+            let archive_pointer = lifecycle::QueueArchivePointer {
+                manifest_uri: acquired.operation.archive_uri.clone(),
+                manifest_sha256: acquired
+                    .operation
+                    .manifest_sha256
+                    .clone()
+                    .expect("verified archive has manifest digest"),
+                config_digest: acquired.lifecycle.config_digest.clone(),
                 generation: acquired.lifecycle.generation,
-                payload_digest: &acquired.lifecycle.payload_digest,
-            },
-            &successor,
-        )
-        .await?;
-        acquired.lifecycle = successor;
+                archived_at_ms: unix_ms(),
+            };
+            let successor = acquired.lifecycle.complete_archive(
+                &acquired.operation.operation_id,
+                archive_pointer,
+                unix_ms(),
+            )?;
+            acquired.lifecycle_revision = nats_lifecycle::cas_lifecycle_successor(
+                &admin_store,
+                &plan,
+                resource,
+                lifecycle::QueueLifecycleCasGuard {
+                    revision: acquired.lifecycle_revision,
+                    generation: acquired.lifecycle.generation,
+                    payload_digest: &acquired.lifecycle.payload_digest,
+                },
+                &successor,
+            )
+            .await?;
+            acquired.lifecycle = successor;
+            run_admin_test_failpoint("archive_after_lifecycle_commit", !production).await?;
+        }
         let operation = acquired.operation.advance(
             hibernation::QueueHibernationPhase::LifecycleCommitted,
             unix_ms(),
@@ -3495,7 +3598,7 @@ async fn archive_command(args: &[String]) -> anyhow::Result<()> {
             .advance(hibernation::QueueHibernationPhase::Complete, unix_ms())?;
         persist_hibernation_operation(&admin_store, &mut acquired, operation).await?;
         hibernation::seal_completed_operation(
-            &lifecycle::NatsQueueLifecycleStore::new(&admin_store),
+            &nats_lifecycle::NatsQueueLifecycleStore::new(&admin_store),
             &acquired.operation,
         )
         .await?;
@@ -3574,12 +3677,22 @@ async fn restore_command(args: &[String]) -> anyhow::Result<()> {
         &plan,
         resource,
         archive_target,
-        execute,
-        operation_timeout,
+        RestoreQueueOptions {
+            execute,
+            operation_timeout,
+            development: !production,
+        },
     )
     .await?;
     println!("{}", serde_json::to_string_pretty(&output)?);
     Ok(())
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RestoreQueueOptions {
+    execute: bool,
+    operation_timeout: Duration,
+    development: bool,
 }
 
 async fn restore_queue_from_archive(
@@ -3588,14 +3701,13 @@ async fn restore_queue_from_archive(
     plan: &QueueResourcePlan,
     resource: &QueuePlannedResource,
     archive_target: &str,
-    execute: bool,
-    operation_timeout: Duration,
+    options: RestoreQueueOptions,
 ) -> anyhow::Result<serde_json::Value> {
     let queue = resource.logical_queue.as_str();
     let (_, lifecycle_record) =
         load_valid_lifecycle_for_controller(admin_store, plan, resource).await?;
     let prior_operation = hibernation::load_current_operation(
-        &lifecycle::NatsQueueLifecycleStore::new(admin_store),
+        &nats_lifecycle::NatsQueueLifecycleStore::new(admin_store),
         &plan.namespace_digest,
         &resource.logical_queue,
         &resource.primary.name,
@@ -3605,9 +3717,11 @@ async fn restore_queue_from_archive(
         stored.operation.kind == hibernation::QueueHibernationOperationKind::Restore
             && matches!(
                 stored.operation.phase,
-                hibernation::QueueHibernationPhase::LifecycleCommitted
+                hibernation::QueueHibernationPhase::MaterializationVerified
+                    | hibernation::QueueHibernationPhase::LifecycleCommitted
                     | hibernation::QueueHibernationPhase::Complete
             )
+            && hibernation_lifecycle_commit_applied(&lifecycle_record, &stored.operation)
     });
     if lifecycle_record.state != lifecycle::QueueLifecycleState::Hibernated
         && lifecycle_record.state != lifecycle::QueueLifecycleState::Activating
@@ -3619,41 +3733,65 @@ async fn restore_queue_from_archive(
             lifecycle_record.state.label()
         );
     }
-    let pointer = lifecycle_record
-        .archive
-        .as_ref()
-        .context("hibernated lifecycle record omitted its archive pointer")?;
+    let (pointer_manifest_uri, pointer_manifest_sha256) =
+        if let Some(pointer) = lifecycle_record.archive.as_ref() {
+            (
+                pointer.manifest_uri.clone(),
+                pointer.manifest_sha256.clone(),
+            )
+        } else if lifecycle_record.state == lifecycle::QueueLifecycleState::Active
+            && active_restore_boundary
+        {
+            let operation = &prior_operation
+                .as_ref()
+                .expect("active restore boundary has an operation")
+                .operation;
+            (
+                operation.archive_uri.clone(),
+                operation
+                    .manifest_sha256
+                    .clone()
+                    .context("committed restore operation omitted its manifest digest")?,
+            )
+        } else {
+            bail!("restore lifecycle boundary omitted its archive pointer");
+        };
     let manifest_uri = if archive_target.ends_with("/manifest.json")
         && (archive_target.starts_with("s3://") || archive_target.starts_with("file:"))
     {
         archive_target.to_string()
     } else {
-        hibernation::QueueArchiveStore::target_manifest_uri(archive_target)?
+        archive::QueueArchiveStore::target_manifest_uri(archive_target)?
     };
-    if pointer.manifest_uri != manifest_uri {
+    if pointer_manifest_uri != manifest_uri {
         bail!("selected archive URI does not match the lifecycle archive pointer");
     }
-    let archive = hibernation::QueueArchiveStore::open_manifest(&manifest_uri).await?;
+    let archive_config = archive::ArchiveConfig::from_env();
+    let archive = archive::QueueArchiveStore::open_manifest(&archive_config, &manifest_uri).await?;
     if archive.manifest_uri() != manifest_uri {
         bail!("opened archive store URI does not match the lifecycle pointer");
     }
+    // The archive client and immutable manifest URI are fixed, but no manifest
+    // or chunk bytes have been fetched or trusted yet. This development-only
+    // seam makes a dependency loss during validation deterministic.
+    run_admin_test_failpoint("restore_after_archive_open", options.development).await?;
     let manifest_result = load_and_validate_archive(
         &archive,
-        &pointer.manifest_sha256,
+        &pointer_manifest_sha256,
         plan,
         resource,
         queue,
         None,
     )
     .await;
-    if !execute {
+    if !options.execute {
         let manifest = manifest_result?;
         return Ok(serde_json::json!({
             "executed": false,
             "queue": queue,
             "archive": archive_target,
             "manifest_uri": manifest_uri,
-            "manifest_sha256": pointer.manifest_sha256,
+            "manifest_sha256": pointer_manifest_sha256,
             "primary_bytes": manifest.primary.bytes,
             "dlq_bytes": manifest.dlq.bytes,
         }));
@@ -3666,18 +3804,27 @@ async fn restore_queue_from_archive(
         resource,
         hibernation::QueueHibernationOperationKind::Restore,
         &manifest_uri,
-        Some(&pointer.manifest_sha256),
+        Some(&pointer_manifest_sha256),
         None,
         None,
         None,
         None,
         &owner,
-        operation_timeout,
+        options.operation_timeout,
     )
     .await?;
     let manifest = match manifest_result {
         Ok(manifest) => manifest,
         Err(error) => {
+            if archive_validation_dependency_failed(&error) {
+                // A transport or filesystem outage says nothing about the
+                // archive's integrity. Keep the planned operation and its
+                // lifecycle state resumable; a later lease owner revalidates
+                // the same immutable pointer before any restore effect.
+                return Err(error.context(
+                    "restore archive dependency is unavailable; operation remains resumable",
+                ));
+            }
             seal_hibernation_repair(
                 admin_store,
                 plan,
@@ -3690,6 +3837,9 @@ async fn restore_queue_from_archive(
         }
     };
     if acquired.operation.phase == hibernation::QueueHibernationPhase::Complete {
+        if !hibernation_lifecycle_commit_applied(&acquired.lifecycle, &acquired.operation) {
+            bail!("completed restore operation violated its active lifecycle postcondition");
+        }
         return Ok(serde_json::json!({
             "executed": true,
             "resumed": true,
@@ -3721,7 +3871,7 @@ async fn restore_queue_from_archive(
             unix_ms(),
             lease.expires_at_ms,
         )?;
-        acquired.lifecycle_revision = lifecycle::cas_lifecycle_successor(
+        acquired.lifecycle_revision = nats_lifecycle::cas_lifecycle_successor(
             admin_store,
             plan,
             resource,
@@ -3763,6 +3913,15 @@ async fn restore_queue_from_archive(
     }
 
     if acquired.operation.phase == hibernation::QueueHibernationPhase::DlqRestored {
+        // A stream snapshot carries consumers, but a Raft leader loss between
+        // stream restore and verification can transiently expose the stream
+        // before its durable consumer is available. Reassert the exact plan
+        // idempotently while delivery remains lifecycle-fenced. Dependency
+        // errors return with the operation resumable instead of being sealed
+        // as unsafe archive evidence.
+        if resource.consumer.is_some() {
+            ensure_consumer_materialized(context, resource).await?;
+        }
         let postcondition =
             match prove_restore_postcondition(context, plan, resource, &manifest).await {
                 Ok(postcondition) => postcondition,
@@ -3788,22 +3947,25 @@ async fn restore_queue_from_archive(
     }
 
     if acquired.operation.phase == hibernation::QueueHibernationPhase::MaterializationVerified {
-        let successor = acquired
-            .lifecycle
-            .complete_active(&acquired.operation.operation_id, unix_ms())?;
-        acquired.lifecycle_revision = lifecycle::cas_lifecycle_successor(
-            admin_store,
-            plan,
-            resource,
-            lifecycle::QueueLifecycleCasGuard {
-                revision: acquired.lifecycle_revision,
-                generation: acquired.lifecycle.generation,
-                payload_digest: &acquired.lifecycle.payload_digest,
-            },
-            &successor,
-        )
-        .await?;
-        acquired.lifecycle = successor;
+        if !hibernation_lifecycle_commit_applied(&acquired.lifecycle, &acquired.operation) {
+            let successor = acquired
+                .lifecycle
+                .complete_restored_active(&acquired.operation.operation_id, unix_ms())?;
+            acquired.lifecycle_revision = nats_lifecycle::cas_lifecycle_successor(
+                admin_store,
+                plan,
+                resource,
+                lifecycle::QueueLifecycleCasGuard {
+                    revision: acquired.lifecycle_revision,
+                    generation: acquired.lifecycle.generation,
+                    payload_digest: &acquired.lifecycle.payload_digest,
+                },
+                &successor,
+            )
+            .await?;
+            acquired.lifecycle = successor;
+            run_admin_test_failpoint("restore_after_lifecycle_commit", options.development).await?;
+        }
         let operation = acquired.operation.advance(
             hibernation::QueueHibernationPhase::LifecycleCommitted,
             unix_ms(),
@@ -3818,7 +3980,7 @@ async fn restore_queue_from_archive(
             .advance(hibernation::QueueHibernationPhase::Complete, unix_ms())?;
         persist_hibernation_operation(admin_store, &mut acquired, operation).await?;
         hibernation::seal_completed_operation(
-            &lifecycle::NatsQueueLifecycleStore::new(admin_store),
+            &nats_lifecycle::NatsQueueLifecycleStore::new(admin_store),
             &acquired.operation,
         )
         .await?;
@@ -3833,7 +3995,7 @@ async fn restore_queue_from_archive(
             "queue": queue,
             "operation_id": acquired.operation.operation_id,
             "manifest_uri": manifest_uri,
-            "manifest_sha256": pointer.manifest_sha256,
+            "manifest_sha256": pointer_manifest_sha256,
             "primary_sha256": manifest.primary.sha256,
             "dlq_sha256": manifest.dlq.sha256,
         }),
@@ -3851,7 +4013,7 @@ async fn restore_queue_from_archive(
 
 async fn snapshot_stream(
     context: &jetstream::Context,
-    archive: &hibernation::QueueArchiveStore,
+    archive: &archive::QueueArchiveStore,
     stream: &str,
     role: &str,
     attempt: u64,
@@ -3936,7 +4098,7 @@ async fn snapshot_stream(
 
 async fn restore_stream(
     context: &jetstream::Context,
-    archive: &hibernation::QueueArchiveStore,
+    archive: &archive::QueueArchiveStore,
     stream: &hibernation::QueueArchiveStream,
 ) -> anyhow::Result<()> {
     let client = context.client();
@@ -3987,7 +4149,7 @@ async fn restore_stream(
 
 async fn ensure_stream_restored(
     context: &jetstream::Context,
-    archive: &hibernation::QueueArchiveStore,
+    archive: &archive::QueueArchiveStore,
     expected: &hibernation::QueueArchiveStream,
 ) -> anyhow::Result<()> {
     if let Ok(stream) = context.get_stream(&expected.name).await {
@@ -4141,7 +4303,7 @@ fn validate_archive_stream_shape(stream: &hibernation::QueueArchiveStream) -> an
 }
 
 async fn validate_archive_stream_objects(
-    archive: &hibernation::QueueArchiveStore,
+    archive: &archive::QueueArchiveStore,
     stream: &hibernation::QueueArchiveStream,
 ) -> anyhow::Result<()> {
     let mut hasher = Sha256::new();
@@ -4164,7 +4326,7 @@ async fn validate_archive_stream_objects(
 }
 
 async fn load_archive_stream_descriptor(
-    archive: &hibernation::QueueArchiveStore,
+    archive: &archive::QueueArchiveStore,
     pointer: &hibernation::QueueArchiveObjectPointer,
 ) -> anyhow::Result<hibernation::QueueArchiveStream> {
     let bytes = archive.get_verified(pointer).await?;
@@ -4175,7 +4337,7 @@ async fn load_archive_stream_descriptor(
 }
 
 async fn load_and_validate_archive(
-    archive: &hibernation::QueueArchiveStore,
+    archive: &archive::QueueArchiveStore,
     manifest_sha256: &str,
     plan: &QueueResourcePlan,
     resource: &QueuePlannedResource,
@@ -4189,6 +4351,19 @@ async fn load_and_validate_archive(
     validate_archive_stream_objects(archive, &manifest.primary).await?;
     validate_archive_stream_objects(archive, &manifest.dlq).await?;
     Ok(manifest)
+}
+
+/// Whether archive validation failed before bytes could be judged.
+///
+/// Missing objects, digest mismatches, malformed JSON, and plan mismatches are
+/// deterministic unsafe-archive evidence. I/O and object-store errors are
+/// dependency failures and must not permanently convert a valid hibernated
+/// queue into `repair_required`.
+fn archive_validation_dependency_failed(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        cause.downcast_ref::<std::io::Error>().is_some()
+            || cause.downcast_ref::<object_store::Error>().is_some()
+    })
 }
 
 fn finish_sha256(hasher: Sha256) -> String {
@@ -4739,14 +4914,16 @@ async fn delete_command(args: &[String]) -> anyhow::Result<()> {
     }
     let context = admin_context(production).await?;
     let admin_store = open_admin_store(&context, &plan).await?;
-    let repository = lifecycle::NatsQueueLifecycleStore::new(&admin_store);
+    let repository = nats_lifecycle::NatsQueueLifecycleStore::new(&admin_store);
     let (_, initial_lifecycle) =
         load_valid_lifecycle_for_controller(&admin_store, &plan, resource).await?;
     let pointer = initial_lifecycle
         .archive
         .as_ref()
         .context("delete requires a verified lifecycle archive; run archive first")?;
-    let archive = hibernation::QueueArchiveStore::open_manifest(&pointer.manifest_uri).await?;
+    let archive_config = archive::ArchiveConfig::from_env();
+    let archive =
+        archive::QueueArchiveStore::open_manifest(&archive_config, &pointer.manifest_uri).await?;
     let manifest = load_and_validate_archive(
         &archive,
         &pointer.manifest_sha256,
@@ -4867,6 +5044,9 @@ async fn delete_command(args: &[String]) -> anyhow::Result<()> {
     )
     .await?;
     if acquired.operation.phase == hibernation::QueueHibernationPhase::Complete {
+        if !hibernation_lifecycle_commit_applied(&acquired.lifecycle, &acquired.operation) {
+            bail!("completed delete operation violated its hibernated lifecycle postcondition");
+        }
         let postcondition = acquired
             .operation
             .delete_postcondition
@@ -4900,7 +5080,7 @@ async fn delete_command(args: &[String]) -> anyhow::Result<()> {
             unix_ms(),
             lease.expires_at_ms,
         )?;
-        acquired.lifecycle_revision = lifecycle::cas_lifecycle_successor(
+        acquired.lifecycle_revision = nats_lifecycle::cas_lifecycle_successor(
             &admin_store,
             &plan,
             resource,
@@ -4996,22 +5176,25 @@ async fn delete_command(args: &[String]) -> anyhow::Result<()> {
     }
 
     if acquired.operation.phase == hibernation::QueueHibernationPhase::DeleteVerified {
-        let successor = acquired
-            .lifecycle
-            .complete_hibernated(&acquired.operation.operation_id, unix_ms())?;
-        acquired.lifecycle_revision = lifecycle::cas_lifecycle_successor(
-            &admin_store,
-            &plan,
-            resource,
-            lifecycle::QueueLifecycleCasGuard {
-                revision: acquired.lifecycle_revision,
-                generation: acquired.lifecycle.generation,
-                payload_digest: &acquired.lifecycle.payload_digest,
-            },
-            &successor,
-        )
-        .await?;
-        acquired.lifecycle = successor;
+        if !hibernation_lifecycle_commit_applied(&acquired.lifecycle, &acquired.operation) {
+            let successor = acquired
+                .lifecycle
+                .complete_hibernated(&acquired.operation.operation_id, unix_ms())?;
+            acquired.lifecycle_revision = nats_lifecycle::cas_lifecycle_successor(
+                &admin_store,
+                &plan,
+                resource,
+                lifecycle::QueueLifecycleCasGuard {
+                    revision: acquired.lifecycle_revision,
+                    generation: acquired.lifecycle.generation,
+                    payload_digest: &acquired.lifecycle.payload_digest,
+                },
+                &successor,
+            )
+            .await?;
+            acquired.lifecycle = successor;
+            run_admin_test_failpoint("delete_after_lifecycle_commit", !production).await?;
+        }
         let operation = acquired.operation.advance(
             hibernation::QueueHibernationPhase::LifecycleCommitted,
             unix_ms(),
@@ -5547,6 +5730,13 @@ fn runtime_permissions(
             );
             publish.insert(format!(
                 "$JS.API.DIRECT.GET.{admin_stream}.{lifecycle_subject}"
+            ));
+            let lifecycle_operation_subject = format!(
+                "$KV.{admin_bucket}.{}",
+                hibernation::current_operation_key(&resource.primary.name)
+            );
+            publish.insert(format!(
+                "$JS.API.DIRECT.GET.{admin_stream}.{lifecycle_operation_subject}"
             ));
             let suffix = match session_scope {
                 Some((node, session)) => format!(
@@ -6096,6 +6286,26 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    fn activation_hint(
+        plan: &QueueResourcePlan,
+        resource: &QueuePlannedResource,
+        kind: lifecycle::QueueActivationHintKind,
+        observed_generation: Option<u64>,
+        durable_messages: u64,
+        published_at_ms: u64,
+    ) -> lifecycle::QueueActivationHint {
+        lifecycle::QueueActivationHint {
+            schema_version: 1,
+            kind,
+            namespace_digest: plan.namespace_digest.clone(),
+            logical_queue: resource.logical_queue.clone(),
+            physical_queue: resource.primary.name.clone(),
+            observed_generation,
+            durable_messages,
+            published_at_ms,
+        }
+    }
+
     fn test_plan() -> QueueResourcePlan {
         let mut plan = build_resource_plan(
             "fleet-a",
@@ -6142,6 +6352,10 @@ mod tests {
             "$KV.{bucket}.{}",
             lifecycle::lifecycle_key(&resource.primary.name)
         );
+        let lifecycle_operation = format!(
+            "$KV.{bucket}.{}",
+            hibernation::current_operation_key(&resource.primary.name)
+        );
 
         assert!(permissions.subscribe_allow.contains(&control));
         assert!(permissions
@@ -6150,6 +6364,9 @@ mod tests {
         assert!(permissions
             .publish_allow
             .contains(&format!("$JS.API.DIRECT.GET.{stream}.{lifecycle}")));
+        assert!(permissions.publish_allow.contains(&format!(
+            "$JS.API.DIRECT.GET.{stream}.{lifecycle_operation}"
+        )));
         assert!(permissions
             .publish_allow
             .contains(&format!("$KV.{bucket}.ack.{}.>", resource.primary.name)));
@@ -6173,6 +6390,9 @@ mod tests {
             .publish_allow
             .iter()
             .any(|subject| subject.starts_with(&format!("$KV.{bucket}.ack."))));
+        assert!(!current_permissions.publish_allow.contains(&format!(
+            "$JS.API.DIRECT.GET.{stream}.{lifecycle_operation}"
+        )));
         for denied in [
             "$JS.API.STREAM.CREATE.>",
             "$JS.API.STREAM.UPDATE.>",
@@ -6237,6 +6457,12 @@ mod tests {
             "$KV.{bucket}.{}",
             lifecycle::lifecycle_key(&resource.primary.name)
         );
+        let lifecycle_operation_subject = format!(
+            "$KV.{bucket}.{}",
+            hibernation::current_operation_key(&resource.primary.name)
+        );
+        let lifecycle_get_prefix =
+            format!("$JS.API.DIRECT.GET.{admin_stream}.$KV.{bucket}.lifecycle.");
 
         assert!(permissions.publish_allow.contains(&hint));
         assert!(!permissions.subscribe_allow.contains(&hint));
@@ -6246,7 +6472,25 @@ mod tests {
         assert!(permissions.publish_allow.contains(&format!(
             "$JS.API.DIRECT.GET.{admin_stream}.{lifecycle_subject}"
         )));
+        assert!(permissions.publish_allow.contains(&format!(
+            "$JS.API.DIRECT.GET.{admin_stream}.{lifecycle_operation_subject}"
+        )));
+        assert_eq!(
+            permissions
+                .publish_allow
+                .iter()
+                .filter(|subject| subject.starts_with(&lifecycle_get_prefix))
+                .cloned()
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                format!("$JS.API.DIRECT.GET.{admin_stream}.{lifecycle_subject}"),
+                format!("$JS.API.DIRECT.GET.{admin_stream}.{lifecycle_operation_subject}"),
+            ])
+        );
         assert!(!permissions.publish_allow.contains(&lifecycle_subject));
+        assert!(!permissions
+            .publish_allow
+            .contains(&lifecycle_operation_subject));
         assert!(permissions
             .publish_deny
             .contains(&format!("$KV.{bucket}.lifecycle.>")));
@@ -6260,7 +6504,14 @@ mod tests {
     fn activation_hint_delivery_requires_its_exact_subject() {
         let plan = test_plan();
         let resource = &plan.resources[0];
-        let hint = lifecycle::QueueActivationHint::new(&plan, resource, Some(3), 1, 10_000);
+        let hint = activation_hint(
+            &plan,
+            resource,
+            lifecycle::QueueActivationHintKind::DurablePublish,
+            Some(3),
+            1,
+            10_000,
+        );
         let bytes = serde_json::to_vec(&hint).unwrap();
         let mut states = BTreeMap::from([(
             resource.logical_queue.clone(),
@@ -6292,10 +6543,12 @@ mod tests {
         );
 
         states.get_mut(&resource.logical_queue).unwrap().wake_hint = false;
-        let request = lifecycle::QueueActivationHint::materialization_request(
+        let request = activation_hint(
             &plan,
             resource,
+            lifecycle::QueueActivationHintKind::MaterializationRequest,
             Some(4),
+            0,
             11_000,
         );
         receive_activation_hint(
@@ -6364,6 +6617,24 @@ mod tests {
     #[test]
     fn unknown_arguments_are_rejected() {
         assert!(reject_unknown(&["--wat".to_string()], &[], &[]).is_err());
+    }
+
+    #[test]
+    fn archive_validation_only_seals_deterministic_unsafe_evidence() {
+        let unavailable = anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "injected archive dependency outage",
+        ))
+        .context("read immutable archive chunk");
+        assert!(archive_validation_dependency_failed(&unavailable));
+
+        for unsafe_archive in [
+            anyhow::anyhow!("archive manifest failed SHA-256 validation"),
+            anyhow::anyhow!("decode queue archive manifest"),
+            anyhow::anyhow!("archive manifest does not exactly match the selected queue plan"),
+        ] {
+            assert!(!archive_validation_dependency_failed(&unsafe_archive));
+        }
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

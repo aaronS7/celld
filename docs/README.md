@@ -44,6 +44,7 @@ the bucket.
 - [Cloudflare queue consumer compatibility](queues/07-cloudflare-consumer-compatibility.md)
 - [Cloudflare compatibility](cloudflare-compat.md)
 - [Cloudflare binding expansion map](cloudflare-bindings-roadmap.html)
+- [Architecture abstraction and crate-boundary roadmap](architecture/ABSTRACTION-ROADMAP.html)
 - [limitations](limitations.md)
 - [Security](security.md)
 - [Testing](testing.md)

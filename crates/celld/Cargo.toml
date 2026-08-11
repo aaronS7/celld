@@ -20,12 +20,14 @@ check-cfg = ["cfg(celld_internal_tests)", "cfg(celld_proxy_internals)"]
 [dependencies]
 aes-gcm.workspace = true
 anyhow.workspace = true
+async-trait.workspace = true
 async-nats.workspace = true
 axum.workspace = true
 base64.workspace = true
 bytes.workspace = true
 celld-logic.workspace = true
 celld-ltx = { workspace = true, features = ["s3"] }
+celld-queue-core.workspace = true
 encoding_rs.workspace = true
 ed25519-dalek.workspace = true
 fastwebsockets.workspace = true
@@ -57,6 +59,7 @@ tokio-stream.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+thiserror.workspace = true
 url.workspace = true
 urlpattern.workspace = true
 v8.workspace = true
@@ -64,3 +67,6 @@ webpki-roots.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

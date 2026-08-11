@@ -8,6 +8,7 @@ nats_bin=${NATS_SERVER_BIN:-nats-server}
 test_dir=$(mktemp -d)
 nats_port=${CELLD_PROVISIONING_NATS_PORT:-14622}
 base_http_port=${CELLD_PROVISIONING_PORT:-19087}
+scenario=${CELLD_PROVISIONING_SCENARIO:-all}
 nats_pid=
 pids=
 
@@ -30,6 +31,10 @@ fail() {
     [ -f "$log" ] && sed -n '1,200p' "$log" >&2 || true
   done
   exit 1
+}
+
+evidence() {
+  printf 'PASS %s\n' "$1"
 }
 
 wait_ready() {
@@ -68,6 +73,7 @@ start_node() {
   password=$3
   port=$((base_http_port + index - 1))
   CELLD_TEST_SCRIPT_PATH=$example_dir/benchmark.js \
+  CELLD_TEST_QUEUE_ARTIFACT_ID=provisioning-artifact \
   CELLD_TEST_QUEUE_BINDINGS=BENCH_WORK=jobs,BENCH_ACKS=jobs \
   CELLD_TEST_QUEUE_CONSUMERS='[{"queue":"jobs","max_batch_size":20,"max_batch_timeout":1,"max_retries":3}]' \
   CELLD_TEST_QUEUE_POLICIES='[{"queue":"jobs","max_bytes":10485760,"max_messages":10000}]' \
@@ -90,6 +96,7 @@ expect_runtime_failure() {
   expected_code=$3
   port=$((base_http_port + 20))
   CELLD_TEST_SCRIPT_PATH=$example_dir/benchmark.js \
+  CELLD_TEST_QUEUE_ARTIFACT_ID=provisioning-artifact \
   CELLD_TEST_QUEUE_BINDINGS=BENCH_WORK=jobs,BENCH_ACKS=jobs \
   CELLD_TEST_QUEUE_CONSUMERS='[{"queue":"jobs","max_batch_size":20,"max_batch_timeout":1,"max_retries":3}]' \
   CELLD_TEST_QUEUE_POLICIES="$policies" \
@@ -115,20 +122,90 @@ expect_runtime_failure() {
     fail "$label runtime did not report $expected_code"
 }
 
+probe_runtime_permissions() {
+  probe_user=$1
+  probe_password=$2
+  expected_lifecycle_generation=$3
+  expected_idle_after_seconds=$4
+  python3 "$example_dir/runtime-permission-probe.py" --port "$nats_port" \
+    --user "$probe_user" --password "$probe_password" \
+    --provisioner-user provisioner --provisioner-password provision-secret \
+    --control-bucket "$control_bucket" --control-resource "$control_resource" \
+    --expected-plan-generation deploy-1 \
+    --expected-lifecycle-generation "$expected_lifecycle_generation" \
+    --expected-lifecycle-idle-after-seconds "$expected_idle_after_seconds"
+}
+
+provisioner_queue_cmd() {
+  CELLD_NATS_URLS="nats://provisioner:provision-secret@127.0.0.1:$nats_port" \
+  CELLD_NATS_ALLOW_INSECURE=on \
+    "$celld_bin" queues "$@" --development
+}
+
 if [ ! -x "$celld_bin" ]; then fail "build celld first"; fi
 for command in "$nats_bin" jq curl python3; do
   command -v "$command" >/dev/null 2>&1 || fail "$command is required"
 done
+case "$scenario" in
+  all|control-permissions) ;;
+  *) fail "CELLD_PROVISIONING_SCENARIO must be all or control-permissions" ;;
+esac
 
 jq -n '[{queue:"jobs",max_bytes:10485760,max_messages:10000}]' \
   >"$test_dir/policies.json"
-jq -n '[{queue:"jobs",max_batch_size:20,max_batch_timeout:1,max_retries:3}]' \
+jq -n '[{queue:"jobs",max_batch_size:20,max_batch_timeout:1,max_retries:3,artifact_id:"provisioning-artifact"}]' \
   >"$test_dir/consumers.json"
 "$celld_bin" queues plan --namespace provisioning-test \
   --policies "$test_dir/policies.json" --consumers "$test_dir/consumers.json" \
   --replicas 1 --generation deploy-1 >"$test_dir/plan.json"
 "$celld_bin" queues permissions --plan "$test_dir/plan.json" \
   >"$test_dir/permissions.json"
+"$celld_bin" queues permissions --plan "$test_dir/plan.json" --legacy-only \
+  >"$test_dir/permissions-legacy.json"
+control_bucket=$(jq -er '"CELLD_Q_ADMIN_" + (.namespace_digest[0:12] | ascii_upcase)' \
+  "$test_dir/plan.json")
+control_resource=$(jq -er '.resources[] | select(.logical_queue == "jobs") | .primary.name' \
+  "$test_dir/plan.json")
+control_subject="\$KV.$control_bucket.control.$control_resource"
+ack_subject="\$KV.$control_bucket.ack.$control_resource.>"
+member_subject="\$KV.$control_bucket.member.$control_resource.>"
+control_deny="\$KV.$control_bucket.control.>"
+lifecycle_subject="\$KV.$control_bucket.lifecycle.$control_resource"
+lifecycle_get="\$JS.API.DIRECT.GET.KV_$control_bucket.$lifecycle_subject"
+lifecycle_operation_subject="$lifecycle_subject.operation"
+lifecycle_operation_get="\$JS.API.DIRECT.GET.KV_$control_bucket.$lifecycle_operation_subject"
+lifecycle_get_prefix="\$JS.API.DIRECT.GET.KV_$control_bucket.\$KV.$control_bucket.lifecycle."
+lifecycle_deny="\$KV.$control_bucket.lifecycle.>"
+jq -e --arg control "$control_subject" --arg ack "$ack_subject" \
+  --arg member "$member_subject" --arg deny "$control_deny" \
+  --arg lifecycleGet "$lifecycle_get" \
+  --arg lifecycleOperationGet "$lifecycle_operation_get" \
+  --arg lifecycleGetPrefix "$lifecycle_get_prefix" \
+  --arg lifecycleDeny "$lifecycle_deny" '
+    (.subscribe.allow | index($control)) != null and
+    (.publish.allow | index($ack)) != null and
+    (.publish.allow | index($member)) != null and
+    (.publish.deny | index($deny)) != null and
+    (.publish.allow | index($lifecycleGet)) != null and
+    (.publish.allow | index($lifecycleOperationGet)) != null and
+    ([.publish.allow[] | select(startswith($lifecycleGetPrefix))] | sort) ==
+      ([$lifecycleGet, $lifecycleOperationGet] | sort) and
+    (.publish.deny | index($lifecycleDeny)) != null' \
+  "$test_dir/permissions.json" >/dev/null ||
+  fail "runtime permissions did not grant exact lifecycle reads while denying lifecycle writes"
+jq -e --arg control "$control_subject" --arg ack "$ack_subject" \
+  --arg member "$member_subject" --arg lifecycleGet "$lifecycle_get" \
+  --arg lifecycleOperationGet "$lifecycle_operation_get" \
+  --arg lifecycleGetPrefix "$lifecycle_get_prefix" '
+    (.subscribe.allow | index($control)) == null and
+    (.publish.allow | index($ack)) == null and
+    (.publish.allow | index($member)) == null and
+    (.publish.allow | index($lifecycleGet)) == null and
+    (.publish.allow | index($lifecycleOperationGet)) == null and
+    ([.publish.allow[] | select(startswith($lifecycleGetPrefix))] | length) == 0' \
+  "$test_dir/permissions-legacy.json" >/dev/null ||
+  fail "legacy-only runtime permissions unexpectedly enabled distributed control"
+evidence "permission shape: lifecycle and current-operation direct-gets are queue-exact, lifecycle writes are denied, and legacy-only omits distributed control"
 
 write_nats_config true
 "$nats_bin" -c "$test_dir/nats.json" >"$test_dir/nats.log" 2>&1 &
@@ -189,8 +266,7 @@ CELLD_NATS_ALLOW_INSECURE=on \
   >"$test_dir/runtime-diff.json" || fail "runtime read-only diff failed"
 jq -e '.ok and (.changes | length == 0)' "$test_dir/runtime-diff.json" >/dev/null ||
   fail "runtime credentials could not inspect the declared resources"
-python3 "$example_dir/runtime-permission-probe.py" --port "$nats_port" \
-  --user runtime-old --password runtime-old-secret >/dev/null
+probe_runtime_permissions runtime-old runtime-old-secret 1 1800
 if CELLD_NATS_URLS="nats://runtime-old:runtime-old-secret@127.0.0.1:$nats_port" \
   CELLD_NATS_ALLOW_INSECURE=on \
   "$celld_bin" queues pause --development --plan "$test_dir/plan.json" \
@@ -202,6 +278,12 @@ pause_state=$(CELLD_NATS_URLS="nats://provisioner:provision-secret@127.0.0.1:$na
   "$celld_bin" queues describe --development --plan "$test_dir/plan.json" \
     --queue jobs | jq -r '.pause.ingress')
 [ "$pause_state" = false ] || fail "denied lifecycle mutation changed queue state"
+evidence "live ACL: runtime read valid control/lifecycle records, persisted member/ACK records, and could not mutate lifecycle, authority, or management state"
+
+if [ "$scenario" = control-permissions ]; then
+  echo "Queue distributed-control permission example succeeded."
+  exit 0
+fi
 
 start_node 1 runtime-old runtime-old-secret
 start_node 2 runtime-old runtime-old-secret
@@ -247,7 +329,121 @@ done
 write_nats_config false
 kill -HUP "$nats_pid"
 sleep 0.25
+probe_runtime_permissions runtime-new runtime-new-secret 1 1800
+
+# Change only lifecycle policy while deliberately reusing the deployment label.
+# The independent durable generation must still advance exactly once.
+jq -n '[{queue:"jobs",max_bytes:10485760,max_messages:10000,
+  lifecycle:{idle_after_seconds:3600}}]' >"$test_dir/policies-lifecycle-v2.json"
+"$celld_bin" queues plan --namespace provisioning-test \
+  --policies "$test_dir/policies-lifecycle-v2.json" \
+  --consumers "$test_dir/consumers.json" --replicas 1 --generation deploy-1 \
+  >"$test_dir/plan-lifecycle-v2.json"
+jq -e --slurpfile baseline "$test_dir/plan.json" '
+    .deployment_generation == "deploy-1" and
+    .resources[0].primary.name == $baseline[0].resources[0].primary.name and
+    .resources[0].policy.lifecycle.idle_after_seconds == 3600 and
+    .resources[0].primary == $baseline[0].resources[0].primary and
+    .resources[0].dlq == $baseline[0].resources[0].dlq and
+    .resources[0].consumer == $baseline[0].resources[0].consumer' \
+  "$test_dir/plan-lifecycle-v2.json" >/dev/null ||
+  fail "lifecycle policy test plan changed a live resource or deployment label"
+CELLD_NATS_URLS="nats://provisioner:provision-secret@127.0.0.1:$nats_port" \
+CELLD_NATS_ALLOW_INSECURE=on \
+"$celld_bin" queues reconcile --development --plan "$test_dir/plan-lifecycle-v2.json" \
+  >"$test_dir/reconcile-lifecycle-v2.json" ||
+  fail "lifecycle policy reconcile with reused deployment label failed"
+jq -e '.deployment_generation == "deploy-1" and .changes == 0' \
+  "$test_dir/reconcile-lifecycle-v2.json" >/dev/null ||
+  fail "lifecycle-only reconcile unexpectedly changed JetStream resources"
+probe_runtime_permissions runtime-new runtime-new-secret 2 3600
+evidence "lifecycle generation: policy-only reconcile advanced generation 1 -> 2 while deploy-1 and live resources stayed unchanged"
+
+# A privileged, explicitly confirmed fixture overwrites the fresh test bucket
+# with a partial record. Describe must fail closed; reconcile seals corruption
+# evidence; repair then requires exact revision/generation/digest guards.
 python3 "$example_dir/runtime-permission-probe.py" --port "$nats_port" \
-  --user runtime-new --password runtime-new-secret >/dev/null
+  --user runtime-new --password runtime-new-secret \
+  --provisioner-user provisioner --provisioner-password provision-secret \
+  --control-bucket "$control_bucket" --control-resource "$control_resource" \
+  --expected-plan-generation deploy-1 --expected-lifecycle-generation 2 \
+  --expected-lifecycle-idle-after-seconds 3600 \
+  --install-invalid-lifecycle-fixture --confirm-fixture-overwrite
+provisioner_queue_cmd lifecycle-describe --plan "$test_dir/plan-lifecycle-v2.json" \
+  --queue jobs >"$test_dir/lifecycle-invalid.json"
+jq -e '
+    .record_status == "invalid" and
+    .effective_state == "repair_required" and
+    .repairable == false and
+    .repair_projection.observed_generation == 2 and
+    .repair_projection.reason == "decode_failed"' \
+  "$test_dir/lifecycle-invalid.json" >/dev/null ||
+  fail "partial lifecycle record was not described as fail-closed and invalid"
+
+provisioner_queue_cmd reconcile --plan "$test_dir/plan-lifecycle-v2.json" \
+  >"$test_dir/reconcile-lifecycle-corruption.json" ||
+  fail "reconcile did not seal corrupt lifecycle evidence"
+jq -e '.deployment_generation == "deploy-1" and .changes == 0' \
+  "$test_dir/reconcile-lifecycle-corruption.json" >/dev/null ||
+  fail "corruption normalization unexpectedly changed live resources"
+provisioner_queue_cmd lifecycle-describe --plan "$test_dir/plan-lifecycle-v2.json" \
+  --queue jobs >"$test_dir/lifecycle-repair-required.json"
+jq -e '
+    .record_status == "valid" and
+    .effective_state == "repair_required" and
+    .repairable == true and
+    .record.generation == 3 and
+    .repair_guard.expected_revision == .revision and
+    .repair_guard.expected_generation == .record.generation and
+    .repair_guard.expected_config_digest == .record.config_digest' \
+  "$test_dir/lifecycle-repair-required.json" >/dev/null ||
+  fail "sealed repair-required lifecycle record did not expose exact repair guards"
+repair_revision=$(jq -er '.repair_guard.expected_revision' \
+  "$test_dir/lifecycle-repair-required.json")
+repair_generation=$(jq -er '.repair_guard.expected_generation' \
+  "$test_dir/lifecycle-repair-required.json")
+repair_digest=$(jq -er '.repair_guard.expected_config_digest' \
+  "$test_dir/lifecycle-repair-required.json")
+if provisioner_queue_cmd lifecycle-repair --plan "$test_dir/plan-lifecycle-v2.json" \
+  --queue jobs --expected-revision "$repair_revision" \
+  --expected-generation "$repair_generation" \
+  --expected-config-digest "$repair_digest" >/dev/null 2>&1; then
+  fail "lifecycle repair accepted an unconfirmed operation"
+fi
+if provisioner_queue_cmd lifecycle-repair --plan "$test_dir/plan-lifecycle-v2.json" \
+  --queue jobs --expected-revision "$repair_revision" \
+  --expected-generation $((repair_generation - 1)) \
+  --expected-config-digest "$repair_digest" --confirm-repair-required \
+  >/dev/null 2>&1; then
+  fail "lifecycle repair accepted a stale generation guard"
+fi
+provisioner_queue_cmd lifecycle-repair --plan "$test_dir/plan-lifecycle-v2.json" \
+  --queue jobs --expected-revision "$repair_revision" \
+  --expected-generation "$repair_generation" \
+  --expected-config-digest "$repair_digest" --confirm-repair-required \
+  >"$test_dir/lifecycle-repaired.json" || fail "guarded lifecycle repair failed"
+jq -e '
+    .action == "queue_lifecycle_repair" and
+    .state == "active" and
+    .previous_revision == $revision and
+    .previous_generation == 3 and .generation == 4 and
+    .config_digest == $digest' \
+  --argjson revision "$repair_revision" --arg digest "$repair_digest" \
+  "$test_dir/lifecycle-repaired.json" >/dev/null ||
+  fail "guarded lifecycle repair returned incorrect evidence"
+provisioner_queue_cmd lifecycle-describe --plan "$test_dir/plan-lifecycle-v2.json" \
+  --queue jobs >"$test_dir/lifecycle-active.json"
+jq -e '
+    .record_status == "valid" and .effective_state == "active" and
+    .repairable == false and .matches_desired_config == true and
+    .record.generation == 4 and .record.repair == null' \
+  "$test_dir/lifecycle-active.json" >/dev/null ||
+  fail "repaired lifecycle record was not valid, active, and generation-bound"
+if grep -F -e provision-secret -e runtime-old-secret -e runtime-new-secret \
+  "$test_dir"/plan*.json "$test_dir"/reconcile*.json \
+  "$test_dir"/lifecycle*.json >/dev/null; then
+  fail "lifecycle plan, audit, or repair evidence contained a credential"
+fi
+evidence "lifecycle repair: partial state failed closed, corruption evidence was sealed, stale/unconfirmed guards failed, and exact CAS repair activated generation 4"
 
 echo "Queue provisioning and runtime credential tests succeeded."

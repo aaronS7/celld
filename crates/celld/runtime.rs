@@ -7,14 +7,16 @@
 //! starting to externally dispatchable to closed.
 
 use crate::asyncrt;
-use crate::js::{
-    self, CellJob, FetchRequest, HttpResponse, Worker, WorkerConfig, WorkerConfigOptions,
+use crate::host::{
+    DoCallReq, FetchRequest, HostServices, HttpResponse, RequestId, RpcData, WsDispatch, WsIn,
 };
+use crate::js::{self, CellJob, Worker, WorkerConfig, WorkerConfigOptions};
 use crate::ltx_repl::LtxRepl;
 use crate::replication::{ActivationOptions, StorageCredentials, SyncWait};
 use crate::storage;
 use crate::wake::WakeFlusher;
 use anyhow::{anyhow, Context};
+use celld_queue_core::contracts::{QueueEventInput, QueueEventResult};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -23,13 +25,78 @@ use std::time::{Duration, Instant};
 
 const REMOTE_ABORT_TTL: Duration = Duration::from_secs(600);
 
-fn prune_remote_aborts(aborts: &mut HashMap<js::RequestId, Instant>) {
+/// Completion token for a resident-isolate reservation made by the decision
+/// core. Dropping the queued or running job reports that the cell is idle.
+pub(crate) struct CellActivityGuard {
+    finish: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl CellActivityGuard {
+    // Retained with the orphaned resident-Worker fast path; see the matching
+    // design note in app/actor.rs.
+    #[allow(dead_code)]
+    pub(crate) fn new(finish: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            finish: Some(Box::new(finish)),
+        }
+    }
+}
+
+impl Drop for CellActivityGuard {
+    fn drop(&mut self) {
+        if let Some(finish) = self.finish.take() {
+            finish();
+        }
+    }
+}
+
+/// Work accepted by the stateless Worker executor pool.
+pub(crate) enum WorkerJob {
+    Fetch {
+        queued_at: Instant,
+        url: String,
+        method: String,
+        body: Vec<u8>,
+        headers: Vec<(String, String)>,
+        request_id: Option<RequestId>,
+        reply: tokio::sync::oneshot::Sender<anyhow::Result<HttpResponse>>,
+    },
+    Queue {
+        input: QueueEventInput,
+        reply: tokio::sync::oneshot::Sender<anyhow::Result<QueueEventResult>>,
+    },
+    Rpc {
+        entrypoint: String,
+        method: String,
+        args: Vec<u8>,
+        reply: tokio::sync::oneshot::Sender<anyhow::Result<Vec<u8>>>,
+    },
+}
+
+/// Cloneable handle to one stateless Worker executor queue.
+pub(crate) struct WorkerPool {
+    tx: std::sync::mpsc::Sender<WorkerJob>,
+}
+
+pub(crate) struct WorkerPoolStopped;
+
+impl WorkerPool {
+    fn new(tx: std::sync::mpsc::Sender<WorkerJob>) -> Self {
+        Self { tx }
+    }
+
+    pub(crate) fn send(&self, job: WorkerJob) -> Result<(), WorkerPoolStopped> {
+        self.tx.send(job).map_err(|_| WorkerPoolStopped)
+    }
+}
+
+fn prune_remote_aborts(aborts: &mut HashMap<RequestId, Instant>) {
     aborts.retain(|_, created| created.elapsed() < REMOTE_ABORT_TTL);
 }
 
 #[derive(Clone)]
 struct StatelessRuntime {
-    pool: Arc<crate::WorkerPool>,
+    pool: Arc<WorkerPool>,
     has_queue_handler: bool,
 }
 
@@ -51,13 +118,14 @@ struct CellRegistry {
 
 #[derive(Clone)]
 pub struct RuntimeManager {
+    host_services: Arc<HostServices>,
     stateless: StatelessRuntime,
     services: Arc<HashMap<String, StatelessRuntime>>,
     cell_configs: Arc<HashMap<String, Arc<WorkerConfig>>>,
     cells: Arc<Mutex<CellRegistry>>,
     /// A peer abort can arrive before the forwarded fetch. The tombstone and
     /// cell enqueue share this lock so neither ordering can lose cancellation.
-    remote_aborts: Arc<Mutex<HashMap<js::RequestId, Instant>>>,
+    remote_aborts: Arc<Mutex<HashMap<RequestId, Instant>>>,
     data_dir: Arc<PathBuf>,
     default_do_class: Option<Arc<str>>,
     replication: Option<Replication>,
@@ -76,6 +144,7 @@ pub struct CohostedWorker {
 }
 
 pub struct RuntimeOptions {
+    pub host_services: Arc<HostServices>,
     pub worker: WorkerConfigOptions,
     pub services: Vec<(String, String, Option<String>)>,
     pub asset_binding: Option<String>,
@@ -96,7 +165,7 @@ pub struct RuntimeFetch {
     pub method: String,
     pub body: Vec<u8>,
     pub headers: Vec<(String, String)>,
-    pub request_id: Option<js::RequestId>,
+    pub request_id: Option<RequestId>,
 }
 
 /// The node's replication engine: the in-process `celld-ltx` replicator,
@@ -221,6 +290,30 @@ impl Replication {
 }
 
 impl RuntimeManager {
+    pub(crate) fn host_services(&self) -> &Arc<HostServices> {
+        &self.host_services
+    }
+
+    #[must_use]
+    pub(crate) fn submit_do_call(&self, request: DoCallReq) -> bool {
+        self.host_services.submit_do_call(request).is_ok()
+    }
+
+    pub(crate) fn wake_entry_tracked(&self, cell: &str) -> bool {
+        self.host_services.wake_entry_tracked(cell)
+    }
+
+    pub(crate) async fn reconcile_wake_entry(
+        &self,
+        cell: &str,
+        next_alarm_ms: i64,
+        consume_durable: bool,
+    ) {
+        self.host_services
+            .reconcile_wake_entry(cell, next_alarm_ms, consume_durable)
+            .await;
+    }
+
     pub fn node(&self) -> &str {
         &self.node
     }
@@ -232,12 +325,14 @@ impl RuntimeManager {
     /// A deployment with no Durable Object classes can never land a Worker fetch
     /// on a cell, so the core's round-robin routing always returns `None`. Lets
     /// the request path skip the core round-trip entirely for stateless workers.
+    #[allow(dead_code)]
     pub fn has_cell_classes(&self) -> bool {
         !self.cell_configs.is_empty()
     }
 
     pub fn start(options: RuntimeOptions) -> anyhow::Result<Self> {
         let RuntimeOptions {
+            host_services,
             worker,
             services,
             asset_binding,
@@ -269,8 +364,13 @@ impl RuntimeManager {
                 .with_asset_binding(asset_binding)
                 .with_loader(loader_binding),
         );
-        let stateless =
-            StatelessRuntime::start(config.clone(), workers, node.clone(), region.clone())?;
+        let stateless = StatelessRuntime::start(
+            config.clone(),
+            workers,
+            node.clone(),
+            region.clone(),
+            host_services.clone(),
+        )?;
         let mut service_pools = HashMap::from([(primary_script, stateless.clone())]);
         let mut cell_configs = HashMap::new();
         for class in primary_classes {
@@ -292,6 +392,7 @@ impl RuntimeManager {
                 target.workers,
                 node.clone(),
                 region.clone(),
+                host_services.clone(),
             )?;
             if service_pools.insert(script.clone(), pool).is_some() {
                 return Err(anyhow!("duplicate co-hosted Worker script {script}"));
@@ -305,6 +406,7 @@ impl RuntimeManager {
             }
         }
         Ok(Self {
+            host_services,
             stateless,
             services: Arc::new(service_pools),
             cell_configs: Arc::new(cell_configs),
@@ -347,7 +449,7 @@ impl RuntimeManager {
         method: String,
         body: Vec<u8>,
         headers: Vec<(String, String)>,
-        request_id: js::RequestId,
+        request_id: RequestId,
     ) -> anyhow::Result<HttpResponse> {
         self.stateless
             .fetch(url, method, body, headers, Some(request_id))
@@ -357,12 +459,13 @@ impl RuntimeManager {
     /// Dispatch a top-level Worker request on the exact resident runtime the
     /// decision core reserved. The activity token pins that lifecycle choice
     /// until the queued event has completely left the isolate loop.
+    #[allow(dead_code)]
     pub async fn fetch_worker_on_cell(
         &self,
         cell: String,
         epoch: u64,
         request: RuntimeFetch,
-        inline_activity: crate::CellActivityGuard,
+        inline_activity: CellActivityGuard,
     ) -> anyhow::Result<HttpResponse> {
         let RuntimeFetch {
             url,
@@ -429,8 +532,8 @@ impl RuntimeManager {
     pub async fn queue_service(
         &self,
         script: &str,
-        input: js::QueueEventInput,
-    ) -> anyhow::Result<js::QueueEventResult> {
+        input: QueueEventInput,
+    ) -> anyhow::Result<QueueEventResult> {
         self.services
             .get(script)
             .cloned()
@@ -509,7 +612,7 @@ impl RuntimeManager {
         // The entry this alarm already has in the bucket was written by
         // whoever armed it, which is not this process once the cell has
         // hibernated. Claim it now, while the alarm is in hand.
-        crate::js::adopt_wake_entry(cell, at_ms);
+        self.host_services.adopt_wake_entry(cell, at_ms);
         (at_ms >= 0).then(|| celld_logic::RestoredAlarm {
             at_ms,
             covered: self.alarm_covered(cell, Some(at_ms)),
@@ -578,6 +681,7 @@ impl RuntimeManager {
         let next_alarm_ms = Arc::new(AtomicI64::new(-1));
         let thread_alarm = next_alarm_ms.clone();
         let alarm_observer = self.alarm_observer.clone();
+        let host_services = self.host_services.clone();
         let startup_timing = CellIsolateStartupTiming {
             started: Instant::now(),
             scope: cell.clone(),
@@ -592,6 +696,7 @@ impl RuntimeManager {
                 run_cell(
                     db_path,
                     config,
+                    host_services,
                     rx,
                     startup_tx,
                     thread_alarm,
@@ -647,10 +752,10 @@ impl RuntimeManager {
     /// Make the exact started generation visible to request dispatch.
     pub fn publish_cell(&self, cell: &str, epoch: u64) -> anyhow::Result<()> {
         let mut cells = self.cells.lock().expect("cell registry poisoned");
-        if !cells
+        if cells
             .starting
             .get(cell)
-            .is_some_and(|handle| handle.epoch == epoch)
+            .is_none_or(|handle| handle.epoch != epoch)
         {
             return Err(anyhow!("no started cell runtime for {cell} epoch {epoch}"));
         }
@@ -779,7 +884,8 @@ impl RuntimeManager {
                 .expect("abort registry poisoned")
                 .remove(&request_id);
         }
-        js::drain_arm_gates(&scope)
+        self.host_services
+            .drain_arm_gates(&scope)
             .await
             .map_err(|error| anyhow!(error))?;
         result
@@ -791,7 +897,7 @@ impl RuntimeManager {
     /// is exactly what a dropped connection does not leave behind: the future
     /// carrying the `select!` dies in the same instant as the signal. A caller
     /// that learns about the hang-up in a destructor has to say so directly.
-    pub fn abort_fetch(&self, cell: &str, request_id: js::RequestId) {
+    pub fn abort_fetch(&self, cell: &str, request_id: RequestId) {
         let mut aborts = self.remote_aborts.lock().expect("abort registry poisoned");
         prune_remote_aborts(&mut aborts);
         aborts.insert(request_id, Instant::now());
@@ -859,7 +965,8 @@ impl RuntimeManager {
         let at_ms = receive
             .await
             .context("cell isolate dropped alarm result")??;
-        js::drain_arm_gates(&cell)
+        self.host_services
+            .drain_arm_gates(&cell)
             .await
             .map_err(|error| anyhow!(error))?;
         Ok((at_ms, self.alarm_covered(&cell, at_ms)))
@@ -885,8 +992,8 @@ impl RuntimeManager {
         cell: String,
         name: Option<String>,
         method: String,
-        args: js::RpcData,
-    ) -> anyhow::Result<js::RpcData> {
+        args: RpcData,
+    ) -> anyhow::Result<RpcData> {
         let tx = self.cell_sender(&cell)?;
         let (reply, receive) = tokio::sync::oneshot::channel();
         tx.send(CellJob::Rpc {
@@ -904,8 +1011,8 @@ impl RuntimeManager {
         &self,
         cell: String,
         ws_id: u64,
-        data: js::WsIn,
-    ) -> anyhow::Result<js::WsDispatch> {
+        data: WsIn,
+    ) -> anyhow::Result<WsDispatch> {
         let tx = self.cell_sender(&cell)?;
         let (reply, receive) = tokio::sync::oneshot::channel();
         tx.send(CellJob::WsMessage {
@@ -987,9 +1094,10 @@ impl StatelessRuntime {
         workers: usize,
         node: Arc<str>,
         region: Arc<str>,
+        host_services: Arc<HostServices>,
     ) -> anyhow::Result<Self> {
-        let (tx, rx) = mpsc::channel::<crate::WorkerJob>();
-        let pool = Arc::new(crate::WorkerPool::new(tx));
+        let (tx, rx) = mpsc::channel::<WorkerJob>();
+        let pool = Arc::new(WorkerPool::new(tx));
         let rx = Arc::new(Mutex::new(rx));
         let (ready_tx, ready_rx) = mpsc::channel::<Result<bool, String>>();
 
@@ -999,11 +1107,12 @@ impl StatelessRuntime {
             let ready = ready_tx.clone();
             let node = node.clone();
             let region = region.clone();
+            let host_services = host_services.clone();
             std::thread::Builder::new()
                 .name(format!("celld-worker-{worker_index}"))
                 .spawn(move || {
                     asyncrt::init();
-                    let mut worker = match Worker::load_config(config, &[]) {
+                    let mut worker = match Worker::load_config(config, &[], host_services) {
                         Ok(worker) => {
                             let _ = ready.send(Ok(worker.has_queue_handler()));
                             worker
@@ -1022,7 +1131,7 @@ impl StatelessRuntime {
                             break;
                         };
                         match job {
-                            crate::WorkerJob::Fetch {
+                            WorkerJob::Fetch {
                                 queued_at,
                                 url,
                                 method,
@@ -1075,7 +1184,7 @@ impl StatelessRuntime {
                                     tracing::warn!(%error, worker_index, "stateless Worker reload failed");
                                 }
                             }
-                            crate::WorkerJob::Rpc {
+                            WorkerJob::Rpc {
                                 entrypoint,
                                 method,
                                 args,
@@ -1085,7 +1194,7 @@ impl StatelessRuntime {
                                     worker.dispatch_entrypoint_rpc(&entrypoint, &method, args),
                                 );
                             }
-                            crate::WorkerJob::Queue { input, reply } => {
+                            WorkerJob::Queue { input, reply } => {
                                 let _ = reply.send(worker.dispatch_queue(input));
                             }
                         }
@@ -1124,11 +1233,11 @@ impl StatelessRuntime {
         method: String,
         body: Vec<u8>,
         headers: Vec<(String, String)>,
-        request_id: Option<js::RequestId>,
+        request_id: Option<RequestId>,
     ) -> anyhow::Result<HttpResponse> {
         let (reply, receive) = tokio::sync::oneshot::channel();
         self.pool
-            .send(crate::WorkerJob::Fetch {
+            .send(WorkerJob::Fetch {
                 queued_at: Instant::now(),
                 url,
                 method,
@@ -1149,7 +1258,7 @@ impl StatelessRuntime {
     ) -> anyhow::Result<Vec<u8>> {
         let (reply, receive) = tokio::sync::oneshot::channel();
         self.pool
-            .send(crate::WorkerJob::Rpc {
+            .send(WorkerJob::Rpc {
                 entrypoint,
                 method,
                 args,
@@ -1161,10 +1270,10 @@ impl StatelessRuntime {
             .context("stateless Worker dropped RPC result")?
     }
 
-    async fn queue(&self, input: js::QueueEventInput) -> anyhow::Result<js::QueueEventResult> {
+    async fn queue(&self, input: QueueEventInput) -> anyhow::Result<QueueEventResult> {
         let (reply, receive) = tokio::sync::oneshot::channel();
         self.pool
-            .send(crate::WorkerJob::Queue { input, reply })
+            .send(WorkerJob::Queue { input, reply })
             .map_err(|_| anyhow!("stateless Worker pool stopped"))?;
         receive
             .await
@@ -1201,9 +1310,13 @@ impl CellIsolateStartupTiming {
     }
 }
 
+// The thread entrypoint receives each isolate-owned resource explicitly so a
+// resident cell cannot accidentally recover one from process-global state.
+#[allow(clippy::too_many_arguments)]
 fn run_cell(
     db_path: PathBuf,
     config: Arc<WorkerConfig>,
+    host_services: Arc<HostServices>,
     rx: mpsc::Receiver<CellJob>,
     startup: tokio::sync::oneshot::Sender<anyhow::Result<u64>>,
     next_alarm_ms: Arc<AtomicI64>,
@@ -1234,7 +1347,7 @@ fn run_cell(
     }
     storage::watch_alarm(&cell, next_alarm_ms);
     alarm_observer(cell.clone(), storage::get_alarm(&cell));
-    let mut worker = match Worker::load_config(config, std::slice::from_ref(&cell)) {
+    let mut worker = match Worker::load_config(config, std::slice::from_ref(&cell), host_services) {
         Ok(worker) => worker,
         Err(error) => {
             startup_timing.emit("error", "worker_load");

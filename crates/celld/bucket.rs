@@ -251,18 +251,6 @@ impl Bucket {
         Ok(objects)
     }
 
-    /// Does anything exist under `prefix/`? One page at most.
-    pub async fn list_any(&self, prefix: &str) -> anyhow::Result<bool> {
-        let path = Path::from(prefix.trim_end_matches('/'));
-        match self.store.list(Some(&path)).next().await {
-            None => Ok(false),
-            Some(Ok(_)) => Ok(true),
-            Some(Err(error)) => {
-                Err(anyhow!(error).context(format!("list s3://{}/{prefix}", self.name)))
-            }
-        }
-    }
-
     /// Immediate child "directories" under `prefix/` (delimiter listing),
     /// as full prefixes with the trailing slash stripped.
     pub async fn common_prefixes(&self, prefix: &str) -> anyhow::Result<Vec<String>> {

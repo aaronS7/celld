@@ -12,6 +12,8 @@ Durable Object surface supported by `celld`:
 - `wsecho/` — WebSocket echo with hibernation
 - `wsclient/` — outbound WebSocket client from a Durable Object
 - `alarm/` — a Durable Object alarm handler
+- [`version-metadata/`](version-metadata/) — logs the celld build through both
+  the implicit and Cloudflare-compatible version metadata bindings
 - [`nats-queue/`](nats-queue/) — bounded JSON queue bindings over NATS
   JetStream, including retry, DLQ, multi-worker handoff, and R3 failover demos
 - [`nats-queue-workflow/`](nats-queue-workflow/) — Durable Object outbox,

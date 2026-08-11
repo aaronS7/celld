@@ -1,7 +1,7 @@
 // Copyright 2026 Deno Land Inc. Apache-2.0 license.
 
 use crate::bucket::Bucket;
-use crate::js;
+use crate::host::HttpResponse;
 use crate::protocol::{asset_blob_key, AssetEntry, AssetIndex, AssetManifestRef, RunWorkerFirst};
 use anyhow::{anyhow, Context};
 use axum::body::Body;
@@ -320,9 +320,9 @@ impl AssetResolver {
         url: &str,
         method: &str,
         headers: &[(String, String)],
-    ) -> anyhow::Result<js::HttpResponse> {
+    ) -> anyhow::Result<HttpResponse> {
         if !matches!(method, "GET" | "HEAD") {
-            return Ok(js::HttpResponse {
+            return Ok(HttpResponse {
                 status: StatusCode::METHOD_NOT_ALLOWED.as_u16(),
                 body: b"Method not allowed".to_vec(),
                 stream: None,
@@ -367,7 +367,7 @@ impl AssetResolver {
             .await
             .context("buffer assets binding response")?
             .to_vec();
-        Ok(js::HttpResponse {
+        Ok(HttpResponse {
             status: parts.status.as_u16(),
             body,
             stream: None,

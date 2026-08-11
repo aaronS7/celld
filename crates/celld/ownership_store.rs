@@ -45,6 +45,20 @@ struct NodeLeaseWire {
     load: NodeLoadWire,
 }
 
+/// Full node-lease identity needed to validate signed queue participant and
+/// acknowledgement records.  The logic-layer lease intentionally omits the
+/// probe key because ordinary ownership decisions do not consume it; queue
+/// control must retain it to verify the process signature anchored by the
+/// same object etag and generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueNodeLease {
+    pub node: String,
+    pub expires_ms: u64,
+    pub probe_public_key: String,
+    pub generation: String,
+    pub etag: String,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct NodeLoadWire {
     pub sampled_ms: u64,
@@ -177,6 +191,70 @@ impl S3Ownership {
 
     pub async fn read_node_lease(&self, owner: &str) -> anyhow::Result<Option<NodeLeaseRecord>> {
         self.read_node_lease_with(&self.bucket, owner).await
+    }
+
+    pub async fn read_queue_node_lease(
+        &self,
+        owner: &str,
+    ) -> anyhow::Result<Option<QueueNodeLease>> {
+        let key = format!("nodes/{owner}.json");
+        let Some((lease, etag)) = self.read_json::<NodeLeaseWire>(&key).await? else {
+            return Ok(None);
+        };
+        Ok(Some(QueueNodeLease {
+            node: lease.node,
+            expires_ms: lease.expires_ms,
+            probe_public_key: lease.probe_public_key,
+            generation: lease.generation,
+            etag,
+        }))
+    }
+
+    /// Enumerate the live process identities against which a queue authority
+    /// activation is gated.  Returning the complete records (rather than just
+    /// placement summaries) prevents an old runtime from disappearing merely
+    /// because it never learned how to publish a queue participant record.
+    pub async fn list_queue_node_leases(&self) -> anyhow::Result<Vec<QueueNodeLease>> {
+        const READ_CONCURRENCY: usize = 16;
+        let current_ms = now_ms();
+        let mut nodes = Vec::new();
+        for object in self.bucket.list("nodes/").await? {
+            let Some(node) = object
+                .location
+                .as_ref()
+                .strip_prefix("nodes/")
+                .and_then(|key| key.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            if !node.is_empty() {
+                nodes.push(node.to_string());
+            }
+        }
+        nodes.sort();
+        nodes.dedup();
+        let mut reads = stream::iter(
+            nodes
+                .into_iter()
+                .map(|node| async move { self.read_queue_node_lease(&node).await }),
+        )
+        .buffer_unordered(READ_CONCURRENCY);
+        let mut leases = Vec::new();
+        while let Some(lease) = reads.next().await {
+            if let Some(lease) = lease? {
+                if lease.expires_ms > current_ms {
+                    leases.push(lease);
+                }
+            }
+        }
+        leases.sort_by(|left, right| {
+            (&left.node, &left.generation, &left.etag).cmp(&(
+                &right.node,
+                &right.generation,
+                &right.etag,
+            ))
+        });
+        Ok(leases)
     }
 
     /// Read this process's authority record through the isolated lease pool.

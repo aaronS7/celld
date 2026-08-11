@@ -1,6 +1,6 @@
 # Queue production-readiness implementation audit
 
-Audit date: 2026-08-07
+Audit date: 2026-08-08
 
 This audit maps the acceptance criteria in Tasks 1–7 to the current code and
 test evidence. It deliberately separates a local deterministic result from a
@@ -33,9 +33,9 @@ flowchart LR
 | Task | Implementation | Local evidence | Remaining boundary |
 | --- | --- | --- | --- |
 | 1. Runtime supervision | Implemented for NATS and embedded queue runtime components | Deterministic return, panic, freeze, pending-publish, and restart tests; local TLS/R3 fault cases | The service manager must detect a whole-process freeze and restart celld; production SLO/alerts remain operator policy |
-| 2. Provisioning credentials | Implemented for the NATS backend | Plan/diff/reconcile, runtime permissions, audit, concurrency, and rolling credential tests | Production credential issuance, signing-key custody, and rotation execution remain operator-owned |
+| 2. Provisioning credentials | Implemented for the NATS backend | Plan/diff/reconcile, supported distributed-control runtime permissions, audit, concurrency, and rolling credential tests | Production credential issuance, signing-key custody, and rotation execution remain operator-owned |
 | 3. Transactional outbox/inbox | Implemented as an application reference workflow | Local and bucket-backed crash-window, duplicate, fencing, reconciliation, and NATS-rebuild tests | Not yet a generic celld-managed primitive; reconciler sharding, repair CLI, retention, and external-effect idempotency remain |
-| 4. Queue lifecycle | Implemented for the NATS backend | R1 and local R3 list/describe, pause/resume, drain, replay, handoff, archive/restore, and delete tests | Hosted authorization/approval API and richer DLQ filtering/export remain platform work |
+| 4. Queue lifecycle | Existing NATS administration lifecycle and idle-lifecycle IQ-002 through IQ-007 implemented; IQ-008 local transition matrix verified | Legacy lifecycle R1/R3, signed distributed control, durable lifecycle catalog/repair, observe-only detector, retained-stream dormancy/wake/rollback, bounded publisher materialization, resumable hibernation phases, MinIO outage recovery, R1/R3 combined transition faults, terminal capacity/expiry accounting, real-provider ACL/generation/corruption proof, and 110 library tests (109 passed plus one intentionally ignored live-S3 test) | IQ-008 production-shaped observe-only/dormant soak, pilot activation/backlog SLOs, independent-machine/intended-object-store qualification, hosted authorization/approval API, and richer DLQ filtering/export remain |
 | 5. Failure domains | Local TLS/mTLS R3 harness and signed-result pipeline implemented | Fourteen deterministic single-VM cases pass | Required run on three independent machines/disks/failure domains and the intended bucket is unverified |
 | 6. Embedded backend | Implemented as opt-in experimental backend | Local and bucket-backed conformance, restore/fault tests, and repeated short benchmarks | Multi-machine gate, real-provider soak, compaction/restore envelope, and production SLO are unverified |
 | 7. Cloudflare consumer compatibility | Native module-Worker dispatch and per-message settlement implemented on both backends | Shared compatibility suite plus paired R1/R3 loss, ACK-confirmation, performance, and resource benchmark | Producer payload/config parity and service-worker syntax remain intentionally out of scope; confirmed ACKs add measured NATS CPU/traffic |
@@ -47,7 +47,7 @@ flowchart LR
 | Observe publisher, consumer, connectivity, and lifecycle task completion or panic | **Implemented; locally verified** | Queue tasks run under the supervisor-owned `JoinSet`; deterministic failpoints cover return and panic. |
 | Detect an internally alive but stalled control loop | **Implemented; locally verified** | Components pulse state-specific heartbeats; the watchdog checks a ten-second deadline once per second; freeze failpoints exercise the fatal path. |
 | Distinguish liveness, readiness, dependency outage, and fatal runtime state | **Implemented; locally verified** | `/__celld/live`, `/__celld/ready`, and compatibility health expose separate states. NATS outages fail readiness without forcing a reconnect restart loop. |
-| Bound publisher admission and completion waits | **Implemented; locally verified** | Pending bytes, bounded channel admission, publish concurrency, and persistence-ACK deadlines produce typed queue errors. |
+| Bound publisher admission and completion waits | **Implemented; locally verified** | Pending bytes and bounded channel admission apply before one absolute request deadline spanning persistence-ACK retries, materialization coalescing, activation polling, and result delivery. Expiry produces retryable `QUEUE_TIMEOUT`. |
 | Reject or resolve pending work after fatal publisher loss | **Implemented; locally verified** | Fatal shutdown aborts remaining tasks and drops the publisher receiver; the supervision suite checks pending promise rejection. |
 | Export component, transition, latency, error, and backlog metrics | **Implemented; locally verified** | Status snapshots and OpenMetrics cover component states, heartbeat age, transitions, ACK latency, failure classes, and backend state. |
 | Restart safely after a fatal internal task | **Implemented; locally verified** | celld exits non-zero after bounded shutdown; the test restarts the process and processes work. In-process publisher replacement remains intentionally unsupported. |
@@ -65,7 +65,7 @@ reported retryable outcomes with bounds, and tolerate an ambiguous publish.
 | Classify safe, drain-required, and unsupported changes | **Implemented; locally verified** | `celld queues diff` reports field-level change classes. |
 | Serialize and audit privileged reconciliation | **Implemented; locally verified** | Reconcile uses a namespace JetStream KV lock; idempotent and concurrent runs are tested and audited. |
 | Start production runtime without management privileges | **Implemented; locally verified** | Runtime mode only opens and validates resources; missing or mismatched resources fail with stable codes. |
-| Permit data-plane operations while denying management | **Implemented; locally verified** | Generated allowlists and the authorization probe cover publish, pull, ACK/NAK, health inspection, and denied management calls. |
+| Permit data-plane operations while denying management | **Implemented; locally verified** | Generated allowlists and the authorization probe cover publish, pull, ACK/NAK, health inspection, queue-exact lifecycle/current-operation reads, and denied lifecycle or management writes. |
 | Rotate credentials and certificates without message loss | **Locally verified** | Runtime-user overlap is covered by provisioning tests; TLS R3 covers client/server certificate and CA rotation locally. |
 | Issue and custody production credentials | **External responsibility** | NATS operator/account setup, signing keys, secret distribution, revocation, and maintenance approval remain operator work. |
 
@@ -92,13 +92,43 @@ authoritative state transitions**, not a distributed exactly-once guarantee.
 | Requirement | Status | Evidence or qualification |
 | --- | --- | --- |
 | Map logical queues to exact primary, DLQ, and consumer resources | **Implemented; locally verified** | `list` and `describe` reuse the resource plan and expose stable JSON. |
-| Persist fleet-wide pause state and survive restart | **Implemented; locally verified** | Primary-stream metadata carries ingress/delivery pause and active generation; runtimes converge on a one-second refresh. |
-| Drain only after ready, pending, and ACK-pending work settle | **Implemented; locally verified** | Drain reports blocking counters and the lifecycle suites exercise R1 and local R3. |
+| Persist a generation-complete idle-lifecycle catalog | **Implemented; locally verified (IQ-002)** | Digest-sealed KV records carry explicit state, independent numeric generation, policy, activity, lease, config digest, archive pointer, and repair evidence. Unit CAS tests plus the real provisioning test prove stale-writer rejection and a generation bump under a reused `deploy-1` label. |
+| Fail closed and repair unknown or partial lifecycle state | **Implemented; locally verified (IQ-002)** | Invalid bytes project only as `repair_required`; reconcile seals their SHA-256 evidence. `lifecycle-describe` emits exact guards and `lifecycle-repair` checks confirmation, live resource parity, digest, revision, and generation before one CAS. The provider test rejects stale/unconfirmed attempts and completes an exact repair. |
+| Predict idle state without mutating queue state | **Implemented; locally verified (IQ-003)** | The supervised observer combines activity, stream/consumer counters, in-flight work, DLQ, health, leases, and desired digest. Pure tests cover every veto label, clock regression, boundary flapping, three separated windows, and record immutability; the real demo asserts status and OpenMetrics. |
+| Dematerialize and wake a retained-stream consumer safely | **Implemented; locally verified (IQ-004)** | An opt-in privileged controller CASes `active → quiescing → dormant → activating → active`, uses signed fleet ACKs to fence handlers before deleting only the consumer, and persists the exact control tuple. Post-ACK hints accelerate activation; stream polling recovers a missed hint. R1 and local R3 prove first-publish durability, two accounting-preserving cycles, generation fencing, and always-active rollback. Runtime ACL tests deny lifecycle/control/consumer mutation. |
+| Fence lifecycle-enabled publishing behind exact materialization | **Implemented; locally verified (IQ-005)** | `ensure_materialized` is the sole raw-subject path: active state validates the exact stream/consumer, retained-stream states permit durability but withhold success until activation, absent-stream states block before publish, and invalid state fails closed. Event IDs are fixed before enqueue and one inherited 100–600,000 ms deadline covers every internal wait. Unit tests prove bypass exclusion, stable IDs, and 100-way coalescing; R1 and local R3 prove one leader, exactly 100 new sequences under injected lost ACKs, explicit 500 ms timeouts, and later single settlement. Status/OpenMetrics expose barrier outcomes and activation latency. |
+| Persist and resume archive/delete/restore phases | **Implemented; locally verified (IQ-006)** | Digest-sealed operation records advance before each external effect, retain one operation ID across expired-lease takeover, and seal repair evidence. R1 crashes after every archive, delete, and restore phase and in each lifecycle-CAS/current-operation handoff; each retry proves exact resources and message counts. A generation change stops deletion before destructive work. The MinIO run proves immutable objects, manifest-last visibility, severed-S3 takeover, delete, and restore. |
+| Account capacity pressure and every terminal path | **Implemented; locally verified (IQ-007)** | Pure policy fixes warning at 70%, critical at 90%, exhaustion at the exact limit, recovery headroom, and the inclusive server-timestamp TTL boundary. Status/OpenMetrics distinguish primary/DLQ byte and message ratios, pressure, sample age, expiry, ordinary DLQ, and dependency failures. TTL queues require a consumer; celld persists `failure_kind=expired` before ACK-settling the source instead of silently relying on broker max-age deletion. |
+| Prove the combined lifecycle transition matrix | **Local matrix verified; external gates pending (IQ-008)** | R1 and local R3 pass the ACK/idle reset boundary, publish during quiescing, 100-way dormant and hibernated activation, S3 loss during restore validation, expired-lease takeover, corrupt operation fencing, and configuration change while hibernated. Local R3 also kills the restored primary leader, elects a replacement, rejoins the killed replica from disk, resumes the same operation in one lifecycle generation, clears the consumed archive pointer, and settles 100 publishers exactly once. Production-shaped observe-only/dormant soak, pilot activation/backlog SLOs, and independent-machine evidence against the intended object store remain open. |
+| Persist pause state, atomically observe it, and survive restart | **Implemented; locally verified** | Authoritative plans CAS a per-queue KV tuple, freeze signed lease-backed participants, and require install-before-ACK. Durable operations resume after controller death; legacy metadata remains only a staged compatibility projection. |
+| Drain only after ingress, primary, pending, and ACK-pending work settle | **Implemented; locally verified** | Distributed drain first completes every participant's accepted/settled publisher barrier, then requires repeated stable-zero JetStream samples. In both R1 and local R3, a replacement controller resumes the same committed drain after the original controller is killed. |
 | Replay without deleting the only durable copy first | **Implemented; locally verified** | Replay publishes a stable-ID primary copy before removing the selected DLQ source. |
-| Hand off handler generations without intentional overlap | **Implemented; locally verified** | Active-generation metadata fences pulls during the tested transition. |
-| Guard archive, restore, and exact deletion | **Implemented; locally verified** | SHA-256 manifests, no-overwrite restore, dry-run defaults, fresh tokens, pause/empty checks, and explicit DLQ disposition are tested. |
+| Hand off consumer revisions without intentional overlap | **Implemented; locally verified** | Three separately committed epochs pause R1, install R2 while paused, then resume R2. Phase restart, lease self-fencing, recoverable redelivery, and the final pre-dispatch fence pass in R1 and local R3. |
+| Guard archive, restore, and exact deletion | **Implemented; locally verified** | SHA-256 manifests, no-overwrite restore, dry-run defaults, fresh tokens, pause/empty checks, explicit DLQ disposition, durable postconditions, and stale-generation rejection are tested. |
 | Filter/export arbitrary DLQ history | **Future/platform work** | Current bounded listing filters source ID and failure kind; proposed time/attempt filters and scalable export are not complete. |
 | Enforce hosted tenant authorization and approvals | **Future/platform work** | The CLI relies on NATS credentials. A multi-tenant API and application approval workflow are not part of this branch. |
+
+IQ-002 through IQ-007 complete the local implementation slices for durable
+lifecycle state, observe-only prediction, retained-stream dormancy, bounded
+publisher activation, resumable archive/delete/restore, and terminal capacity
+accounting. IQ-008 remains open in the dedicated
+[idle-lifecycle plan](IDLE-QUEUE-LIFECYCLE-PLAN.html), but its deterministic
+R1/R3 transition matrix and exact acknowledged-message accounting now pass.
+The remaining package is production-shaped evidence: an observe-only/dormant
+soak, pilot activation/backlog SLOs, and independent-machine execution against
+the intended object store before automated stream hibernation can be enabled.
+
+The completed distributed-control implementation covers canonical signed
+records, inert storage/ACL rollout, lease-backed
+membership, startup join gating, publisher watermarks, CAS conflicts, durable
+restart/repair, evidence-backed dead-node exclusion, distributed pause/drain,
+three-epoch handoff, mixed-version activation blocking, credential rotation,
+dual-write rollback/reactivation, KV leader loss, replica disk recovery,
+KV-only restart, and controller-restarted drain. The executable
+suite passes with `CELLD_DQC_REPLICAS=1` and `CELLD_DQC_REPLICAS=3`. This is
+local protocol evidence, not the independent-machine production gate. The
+remaining [Q-011 plan](DISTRIBUTED-QUEUE-CONTROL-IMPLEMENTATION-PLAN.md) starts
+at that external qualification boundary.
 
 ## Task 5: Failure-domain testing
 

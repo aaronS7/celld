@@ -1,5 +1,10 @@
 // Copyright 2026 Deno Land Inc. Apache-2.0 license.
 
+use celld_queue_core::accounting::{QueueCapacityObservation, QueueCapacityPressure};
+use celld_queue_core::hibernation::QueueHibernationOperationStatus;
+use celld_queue_core::lifecycle::{
+    QueueIdleDecision, QueueIdleVeto, QueueLifecycleActivity, QueueLifecycleState,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -17,6 +22,8 @@ pub enum QueueComponentKind {
     Publisher,
     Connectivity,
     Lifecycle,
+    IdleObserver,
+    Membership,
     Consumer,
 }
 
@@ -26,6 +33,8 @@ impl QueueComponentKind {
             Self::Publisher => "publisher",
             Self::Connectivity => "connectivity",
             Self::Lifecycle => "lifecycle",
+            Self::IdleObserver => "idle_observer",
+            Self::Membership => "membership",
             Self::Consumer => "consumer",
         }
     }
@@ -63,6 +72,20 @@ impl QueueComponentId {
     pub fn lifecycle() -> Self {
         Self {
             kind: QueueComponentKind::Lifecycle,
+            queue: None,
+        }
+    }
+
+    pub fn idle_observer() -> Self {
+        Self {
+            kind: QueueComponentKind::IdleObserver,
+            queue: None,
+        }
+    }
+
+    pub fn membership() -> Self {
+        Self {
+            kind: QueueComponentKind::Membership,
             queue: None,
         }
     }
@@ -112,15 +135,22 @@ impl QueueComponentState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QueueErrorClass {
     None,
     Connectivity,
-    Authorization,
-    Timeout,
-    Capacity,
     Internal,
+}
+
+impl QueueErrorClass {
+    fn label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Connectivity => "connectivity",
+            Self::Internal => "internal",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -218,6 +248,20 @@ struct ActivePublish {
     in_flight: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct QueueLifecycleStatusEntry {
+    pub record_status: &'static str,
+    pub state: QueueLifecycleState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_digest: Option<String>,
+    pub operation: QueueHibernationOperationStatus,
+    pub observation: QueueIdleDecision,
+}
+
 #[derive(Debug, Default)]
 struct QueueMetricState {
     active_publishes: BTreeMap<String, ActivePublish>,
@@ -231,6 +275,15 @@ struct QueueMetricState {
     consumer_acks: BTreeMap<(String, &'static str, &'static str), u64>,
     consumer_ack_confirmation: BTreeMap<(String, &'static str), AckConfirmationHistogram>,
     consumer_in_flight: BTreeMap<String, (usize, Option<Instant>)>,
+    lifecycle_activity: BTreeMap<String, QueueLifecycleActivity>,
+    lifecycle_status: BTreeMap<String, QueueLifecycleStatusEntry>,
+    lifecycle_vetoes: BTreeMap<(String, QueueIdleVeto), u64>,
+    capacity: BTreeMap<(String, &'static str), QueueCapacityObservation>,
+    terminal_records: BTreeMap<(String, &'static str, &'static str), u64>,
+    dependency_failures: BTreeMap<(QueueComponentId, QueueErrorClass), u64>,
+    activation_hints: BTreeMap<(String, &'static str), u64>,
+    materialization_barriers: BTreeMap<(String, &'static str), u64>,
+    activation_duration: BTreeMap<(String, &'static str), Histogram>,
 }
 
 #[derive(Debug)]
@@ -245,6 +298,12 @@ struct QueueRuntimeInner {
 #[derive(Clone, Debug)]
 pub struct QueueRuntimeStatus {
     inner: Arc<QueueRuntimeInner>,
+}
+
+impl Default for QueueRuntimeStatus {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 pub(crate) struct QueueRequestMetricGuard {
@@ -330,6 +389,138 @@ impl QueueRuntimeStatus {
         flags.probe_histogram.observe(duration);
     }
 
+    pub(crate) fn initialize_lifecycle_activity(&self, queue: &str, now_ms: u64) {
+        self.inner
+            .metrics
+            .lock()
+            .expect("queue metrics poisoned")
+            .lifecycle_activity
+            .entry(queue.to_string())
+            .or_insert_with(|| QueueLifecycleActivity {
+                plan_change_at_ms: now_ms,
+                ..Default::default()
+            });
+    }
+
+    pub(crate) fn lifecycle_activity(&self, queue: &str) -> QueueLifecycleActivity {
+        self.inner
+            .metrics
+            .lock()
+            .expect("queue metrics poisoned")
+            .lifecycle_activity
+            .entry(queue.to_string())
+            .or_insert_with(|| QueueLifecycleActivity {
+                plan_change_at_ms: unix_time_ms(),
+                ..Default::default()
+            })
+            .clone()
+    }
+
+    pub(crate) fn record_lifecycle_observation(
+        &self,
+        queue: &str,
+        entry: QueueLifecycleStatusEntry,
+    ) {
+        let mut metrics = self.inner.metrics.lock().expect("queue metrics poisoned");
+        for veto in &entry.observation.vetoes {
+            increment(&mut metrics.lifecycle_vetoes, (queue.to_string(), *veto), 1);
+        }
+        metrics.lifecycle_status.insert(queue.to_string(), entry);
+    }
+
+    /// Record one authoritative stream sample. Returns true only when the
+    /// pressure class changed, allowing the observer to log edge-triggered
+    /// alerts instead of repeating one warning every polling interval.
+    pub(crate) fn record_capacity_observation(
+        &self,
+        queue: &str,
+        stream: &'static str,
+        observation: QueueCapacityObservation,
+    ) -> bool {
+        let key = (queue.to_string(), stream);
+        let mut metrics = self.inner.metrics.lock().expect("queue metrics poisoned");
+        let changed = metrics
+            .capacity
+            .get(&key)
+            .is_none_or(|prior| prior.pressure != observation.pressure);
+        metrics.capacity.insert(key, observation);
+        changed
+    }
+
+    pub(crate) fn clear_capacity_observations(&self, queue: &str) {
+        self.inner
+            .metrics
+            .lock()
+            .expect("queue metrics poisoned")
+            .capacity
+            .retain(|(observed_queue, _), _| observed_queue != queue);
+    }
+
+    pub(crate) fn record_terminal_record(
+        &self,
+        queue: &str,
+        reason: &'static str,
+        outcome: &'static str,
+    ) {
+        increment(
+            &mut self
+                .inner
+                .metrics
+                .lock()
+                .expect("queue metrics poisoned")
+                .terminal_records,
+            (queue.to_string(), reason, outcome),
+            1,
+        );
+    }
+
+    fn record_dependency_failure(&self, id: &QueueComponentId, class: QueueErrorClass) {
+        increment(
+            &mut self
+                .inner
+                .metrics
+                .lock()
+                .expect("queue metrics poisoned")
+                .dependency_failures,
+            (id.clone(), class),
+            1,
+        );
+    }
+
+    pub(crate) fn record_activation_hint(&self, queue: &str, outcome: &'static str) {
+        increment(
+            &mut self
+                .inner
+                .metrics
+                .lock()
+                .expect("queue metrics poisoned")
+                .activation_hints,
+            (queue.to_string(), outcome),
+            1,
+        );
+    }
+
+    pub(crate) fn record_materialization_barrier(
+        &self,
+        queue: &str,
+        outcome: &'static str,
+        duration: Option<Duration>,
+    ) {
+        let mut metrics = self.inner.metrics.lock().expect("queue metrics poisoned");
+        increment(
+            &mut metrics.materialization_barriers,
+            (queue.to_string(), outcome),
+            1,
+        );
+        if let Some(duration) = duration {
+            metrics
+                .activation_duration
+                .entry((queue.to_string(), outcome))
+                .or_default()
+                .observe(duration);
+        }
+    }
+
     pub(crate) fn begin_publish_request(
         &self,
         id: String,
@@ -394,16 +585,23 @@ impl QueueRuntimeStatus {
     }
 
     pub(crate) fn record_publish_message(&self, queue: &str, outcome: &'static str) {
+        let now_ms = unix_time_ms();
+        let mut metrics = self.inner.metrics.lock().expect("queue metrics poisoned");
         increment(
-            &mut self
-                .inner
-                .metrics
-                .lock()
-                .expect("queue metrics poisoned")
-                .publish_messages,
+            &mut metrics.publish_messages,
             (queue.to_string(), outcome),
             1,
         );
+        if outcome == "accepted" {
+            metrics
+                .lifecycle_activity
+                .entry(queue.to_string())
+                .or_insert_with(|| QueueLifecycleActivity {
+                    plan_change_at_ms: now_ms,
+                    ..Default::default()
+                })
+                .ingress_at_ms = Some(now_ms);
+        }
     }
 
     pub(crate) fn record_publish_ack(&self, queue: &str, duration: Duration) {
@@ -465,16 +663,27 @@ impl QueueRuntimeStatus {
         kind: &'static str,
         outcome: &'static str,
     ) {
+        let now_ms = unix_time_ms();
+        let mut metrics = self.inner.metrics.lock().expect("queue metrics poisoned");
         increment(
-            &mut self
-                .inner
-                .metrics
-                .lock()
-                .expect("queue metrics poisoned")
-                .consumer_acks,
+            &mut metrics.consumer_acks,
             (queue.to_string(), kind, outcome),
             1,
         );
+        if outcome == "accepted" {
+            let activity = metrics
+                .lifecycle_activity
+                .entry(queue.to_string())
+                .or_insert_with(|| QueueLifecycleActivity {
+                    plan_change_at_ms: now_ms,
+                    ..Default::default()
+                });
+            match kind {
+                "ack" | "term" => activity.settlement_at_ms = Some(now_ms),
+                "nak" => activity.redelivery_at_ms = Some(now_ms),
+                _ => {}
+            }
+        }
     }
 
     pub(crate) fn record_ack_confirmation(
@@ -613,6 +822,32 @@ impl QueueRuntimeStatus {
                 unexpected_exits: entry.unexpected_exits,
             })
             .collect::<Vec<_>>();
+        let (
+            lifecycle,
+            capacity,
+            terminal_records,
+            dependency_failures,
+            activation_hints,
+            materialization_barriers,
+        ) = {
+            let metrics = self.inner.metrics.lock().expect("queue metrics poisoned");
+            let mut capacity =
+                BTreeMap::<String, BTreeMap<&'static str, QueueCapacityObservation>>::new();
+            for ((queue, stream), observation) in &metrics.capacity {
+                capacity
+                    .entry(queue.clone())
+                    .or_default()
+                    .insert(*stream, observation.clone());
+            }
+            (
+                metrics.lifecycle_status.clone(),
+                capacity,
+                metrics.terminal_records.clone(),
+                metrics.dependency_failures.clone(),
+                metrics.activation_hints.clone(),
+                metrics.materialization_barriers.clone(),
+            )
+        };
         let mut value = serde_json::json!({
             "backend": self.inner.backend,
             "ok": ready,
@@ -627,6 +862,20 @@ impl QueueRuntimeStatus {
                 "reason": reason,
             })),
             "components": components,
+            "lifecycle": lifecycle,
+            "capacity": capacity,
+            "terminal_records": terminal_records.into_iter().map(|((queue, reason, outcome), count)| {
+                (format!("{queue}:{reason}:{outcome}"), count)
+            }).collect::<BTreeMap<_, _>>(),
+            "dependency_failures": dependency_failures.into_iter().map(|((id, class), count)| {
+                (format!("{}:{}", id.display_name(), class.label()), count)
+            }).collect::<BTreeMap<_, _>>(),
+            "activation_hints": activation_hints.into_iter().map(|((queue, outcome), count)| {
+                (format!("{queue}:{outcome}"), count)
+            }).collect::<BTreeMap<_, _>>(),
+            "materialization_barriers": materialization_barriers.into_iter().map(|((queue, outcome), count)| {
+                (format!("{queue}:{outcome}"), count)
+            }).collect::<BTreeMap<_, _>>(),
         });
         if self.inner.backend == "nats" {
             value["nats_connected"] = serde_json::json!(nats_connected);
@@ -752,7 +1001,21 @@ impl QueueRuntimeStatus {
              # TYPE celld_queue_consumer_ack_total counter\n\
              # TYPE celld_queue_consumer_ack_confirmation_duration_seconds histogram\n\
              # TYPE celld_queue_consumer_in_flight_messages gauge\n\
-             # TYPE celld_queue_consumer_oldest_in_flight_age_seconds gauge\n",
+             # TYPE celld_queue_consumer_oldest_in_flight_age_seconds gauge\n\
+             # TYPE celld_queue_capacity_ratio gauge\n\
+             # TYPE celld_queue_capacity_headroom_ratio gauge\n\
+             # TYPE celld_queue_capacity_pressure gauge\n\
+             # TYPE celld_queue_capacity_sample_age_seconds gauge\n\
+             # TYPE celld_queue_terminal_records_total counter\n\
+             # TYPE celld_queue_dependency_failures_total counter\n\
+             # TYPE celld_queue_lifecycle_state gauge\n\
+             # TYPE celld_queue_last_activity_seconds gauge\n\
+             # TYPE celld_queue_idle_stable_observations gauge\n\
+             # TYPE celld_queue_idle_prediction gauge\n\
+             # TYPE celld_queue_idle_veto_total counter\n\
+             # TYPE celld_queue_activation_hints_total counter\n\
+             # TYPE celld_queue_materialization_barriers_total counter\n\
+             # TYPE celld_queue_activation_seconds histogram\n",
         );
         for ((queue, outcome), value) in &metrics.publish_requests {
             labels_counter(
@@ -879,6 +1142,118 @@ impl QueueRuntimeStatus {
                 "celld_queue_consumer_oldest_in_flight_age_seconds{{queue=\"{queue}\"}} {age}"
             );
         }
+        let backend = metric_escape(self.inner.backend);
+        let observed_now_ms = unix_time_ms();
+        for ((queue, stream), observation) in &metrics.capacity {
+            let queue = metric_escape(queue);
+            let stream = metric_escape(stream);
+            let _ = writeln!(
+                output,
+                "celld_queue_capacity_ratio{{backend=\"{backend}\",queue=\"{queue}\",stream=\"{stream}\",dimension=\"messages\"}} {}",
+                observation.message_ratio,
+            );
+            let _ = writeln!(
+                output,
+                "celld_queue_capacity_ratio{{backend=\"{backend}\",queue=\"{queue}\",stream=\"{stream}\",dimension=\"bytes\"}} {}",
+                observation.byte_ratio,
+            );
+            let _ = writeln!(
+                output,
+                "celld_queue_capacity_headroom_ratio{{backend=\"{backend}\",queue=\"{queue}\",stream=\"{stream}\"}} {}",
+                observation.recovery_headroom_ratio,
+            );
+            let age_seconds =
+                observed_now_ms.saturating_sub(observation.observed_at_ms) as f64 / 1_000.0;
+            let _ = writeln!(
+                output,
+                "celld_queue_capacity_sample_age_seconds{{backend=\"{backend}\",queue=\"{queue}\",stream=\"{stream}\"}} {age_seconds}",
+            );
+            for pressure in [
+                QueueCapacityPressure::Normal,
+                QueueCapacityPressure::Warning,
+                QueueCapacityPressure::Critical,
+                QueueCapacityPressure::Exhausted,
+            ] {
+                let _ = writeln!(
+                    output,
+                    "celld_queue_capacity_pressure{{backend=\"{backend}\",queue=\"{queue}\",stream=\"{stream}\",level=\"{}\"}} {}",
+                    pressure.label(),
+                    u8::from(observation.pressure == pressure),
+                );
+            }
+        }
+        for ((queue, reason, outcome), value) in &metrics.terminal_records {
+            let _ = writeln!(
+                output,
+                "celld_queue_terminal_records_total{{queue=\"{}\",reason=\"{reason}\",outcome=\"{outcome}\"}} {value}",
+                metric_escape(queue),
+            );
+        }
+        for ((id, class), value) in &metrics.dependency_failures {
+            let _ = writeln!(
+                output,
+                "celld_queue_dependency_failures_total{{component=\"{}\",queue=\"{}\",class=\"{}\"}} {value}",
+                id.kind.label(),
+                metric_escape(id.queue.as_deref().unwrap_or("")),
+                class.label(),
+            );
+        }
+        for (queue, entry) in &metrics.lifecycle_status {
+            let queue = metric_escape(queue);
+            for state in QueueLifecycleState::REPORTABLE {
+                let value = u8::from(entry.state == state);
+                let _ = writeln!(
+                    output,
+                    "celld_queue_lifecycle_state{{backend=\"{backend}\",queue=\"{queue}\",state=\"{}\"}} {value}",
+                    state.label(),
+                );
+            }
+            let _ = writeln!(
+                output,
+                "celld_queue_last_activity_seconds{{backend=\"{backend}\",queue=\"{queue}\"}} {}",
+                entry.observation.last_activity_age_seconds,
+            );
+            let _ = writeln!(
+                output,
+                "celld_queue_idle_stable_observations{{backend=\"{backend}\",queue=\"{queue}\"}} {}",
+                entry.observation.stable_observations,
+            );
+            let _ = writeln!(
+                output,
+                "celld_queue_idle_prediction{{backend=\"{backend}\",queue=\"{queue}\"}} {}",
+                u8::from(entry.observation.would_quiesce),
+            );
+        }
+        for ((queue, veto), value) in &metrics.lifecycle_vetoes {
+            let _ = writeln!(
+                output,
+                "celld_queue_idle_veto_total{{backend=\"{backend}\",queue=\"{}\",reason=\"{}\"}} {value}",
+                metric_escape(queue),
+                veto.label(),
+            );
+        }
+        for ((queue, outcome), value) in &metrics.activation_hints {
+            let _ = writeln!(
+                output,
+                "celld_queue_activation_hints_total{{queue=\"{}\",outcome=\"{outcome}\"}} {value}",
+                metric_escape(queue),
+            );
+        }
+        for ((queue, outcome), value) in &metrics.materialization_barriers {
+            let _ = writeln!(
+                output,
+                "celld_queue_materialization_barriers_total{{queue=\"{}\",outcome=\"{outcome}\"}} {value}",
+                metric_escape(queue),
+            );
+        }
+        for ((queue, outcome), histogram) in &metrics.activation_duration {
+            write_histogram(
+                output,
+                "celld_queue_activation_seconds",
+                &format!("queue=\"{}\",outcome=\"{outcome}\"", metric_escape(queue)),
+                histogram,
+            );
+        }
     }
 }
 
@@ -959,6 +1334,7 @@ impl QueueComponentReporter {
     }
 
     pub fn dependency_unavailable(&self, class: QueueErrorClass) {
+        self.status.record_dependency_failure(&self.id, class);
         self.transition(QueueComponentState::DependencyUnavailable, None, 0);
         let mut components = self
             .status
@@ -978,6 +1354,15 @@ impl QueueComponentReporter {
 
 fn millis(duration: Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)
+}
+
+fn unix_time_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
 }
 
 fn metric_escape(value: &str) -> String {
@@ -1033,9 +1418,11 @@ fn write_histogram_values(
         );
     }
     let _ = writeln!(output, "{name}_bucket{{{prefix}le=\"+Inf\"}} {}", count);
-    let braces = (!labels.is_empty())
-        .then(|| format!("{{{labels}}}"))
-        .unwrap_or_default();
+    let braces = if labels.is_empty() {
+        String::new()
+    } else {
+        format!("{{{labels}}}")
+    };
     let _ = writeln!(output, "{name}_sum{braces} {sum}");
     let _ = writeln!(output, "{name}_count{braces} {count}");
 }
@@ -1154,5 +1541,127 @@ mod tests {
         let settled = status.openmetrics();
         assert!(settled.contains("celld_queue_publisher_in_flight 0"));
         assert!(settled.contains("celld_queue_consumer_in_flight_messages{queue=\"jobs\"} 0"));
+    }
+
+    #[test]
+    fn capacity_terminal_and_dependency_accounting_are_distinct() {
+        let status = QueueRuntimeStatus::new();
+        assert!(status.record_capacity_observation(
+            "jobs",
+            "primary",
+            QueueCapacityObservation::new(10_000, 7, 10, 25, 100),
+        ));
+        assert!(!status.record_capacity_observation(
+            "jobs",
+            "primary",
+            QueueCapacityObservation::new(11_000, 8, 10, 25, 100),
+        ));
+        assert!(status.record_capacity_observation(
+            "jobs",
+            "primary",
+            QueueCapacityObservation::new(12_000, 9, 10, 25, 100),
+        ));
+        status.record_terminal_record("jobs", "expiry", "persisted");
+        status.record_terminal_record("jobs", "expiry", "source_settled");
+        status.record_terminal_record("jobs", "dlq", "persisted");
+        let consumer = status.register(QueueComponentId::consumer("jobs"));
+        consumer.dependency_unavailable(QueueErrorClass::Connectivity);
+
+        let json = status.json();
+        assert_eq!(json["capacity"]["jobs"]["primary"]["pressure"], "critical");
+        assert_eq!(json["capacity"]["jobs"]["primary"]["message_headroom"], 1);
+        assert_eq!(json["terminal_records"]["jobs:expiry:persisted"], 1);
+        assert_eq!(json["dependency_failures"]["consumer:jobs:connectivity"], 1);
+
+        let metrics = status.openmetrics();
+        assert!(metrics.contains(
+            "celld_queue_capacity_ratio{backend=\"nats\",queue=\"jobs\",stream=\"primary\",dimension=\"messages\"} 0.9"
+        ));
+        assert!(metrics.contains(
+            "celld_queue_capacity_pressure{backend=\"nats\",queue=\"jobs\",stream=\"primary\",level=\"critical\"} 1"
+        ));
+        assert!(metrics.contains(
+            "celld_queue_terminal_records_total{queue=\"jobs\",reason=\"expiry\",outcome=\"source_settled\"} 1"
+        ));
+        assert!(metrics.contains(
+            "celld_queue_dependency_failures_total{component=\"consumer\",queue=\"jobs\",class=\"connectivity\"} 1"
+        ));
+
+        status.clear_capacity_observations("jobs");
+        assert!(status.json()["capacity"]["jobs"].is_null());
+    }
+
+    #[test]
+    fn lifecycle_activity_status_and_veto_metrics_are_machine_readable() {
+        let status = QueueRuntimeStatus::new();
+        status.initialize_lifecycle_activity("jobs", 1);
+        status.record_publish_message("jobs", "accepted");
+        status.record_consumer_ack("jobs", "ack", "accepted");
+        status.record_consumer_ack("jobs", "nak", "accepted");
+        let activity = status.lifecycle_activity("jobs");
+        assert!(activity.ingress_at_ms.is_some());
+        assert!(activity.settlement_at_ms.is_some());
+        assert!(activity.redelivery_at_ms.is_some());
+
+        let decision = QueueIdleDecision {
+            observed_at_ms: 120_000,
+            last_activity_at_ms: 60_000,
+            last_activity_age_seconds: 60,
+            stable_observations: 2,
+            required_observations: 3,
+            would_quiesce: false,
+            vetoes: vec![QueueIdleVeto::AckPending],
+        };
+        for _ in 0..2 {
+            status.record_lifecycle_observation(
+                "jobs",
+                QueueLifecycleStatusEntry {
+                    record_status: "valid",
+                    state: QueueLifecycleState::Active,
+                    generation: Some(7),
+                    revision: Some(11),
+                    config_digest: Some("a".repeat(64)),
+                    operation: QueueHibernationOperationStatus {
+                        record_status: "valid",
+                        revision: Some(18),
+                        operation_id: Some("archive-jobs-1".to_string()),
+                        kind: Some("archive".to_string()),
+                        phase: Some("primary_archived".to_string()),
+                        lease: None,
+                        updated_at_ms: Some(120_000),
+                        repair_reason: None,
+                        invalid_record_sha256: None,
+                    },
+                    observation: decision.clone(),
+                },
+            );
+        }
+
+        let json = status.json();
+        assert_eq!(json["lifecycle"]["jobs"]["record_status"], "valid");
+        assert_eq!(json["lifecycle"]["jobs"]["state"], "active");
+        assert_eq!(json["lifecycle"]["jobs"]["generation"], 7);
+        assert_eq!(
+            json["lifecycle"]["jobs"]["operation"]["record_status"],
+            "valid"
+        );
+        assert_eq!(
+            json["lifecycle"]["jobs"]["operation"]["phase"],
+            "primary_archived"
+        );
+        assert_eq!(
+            json["lifecycle"]["jobs"]["observation"]["vetoes"][0],
+            "ack_pending"
+        );
+
+        let metrics = status.openmetrics();
+        assert!(metrics.contains(
+            "celld_queue_lifecycle_state{backend=\"nats\",queue=\"jobs\",state=\"active\"} 1"
+        ));
+        assert!(metrics
+            .contains("celld_queue_idle_stable_observations{backend=\"nats\",queue=\"jobs\"} 2"));
+        assert!(metrics.contains(
+            "celld_queue_idle_veto_total{backend=\"nats\",queue=\"jobs\",reason=\"ack_pending\"} 2"
+        ));
     }
 }

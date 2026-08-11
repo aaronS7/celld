@@ -7,6 +7,7 @@ use crate::deploy;
 use crate::js::WorkerConfigOptions;
 use crate::protocol::{consumer_artifact_id, DeployPointer, Manifest};
 use anyhow::{bail, Context};
+use celld_queue_core::model::{QueueConsumerConfig, QueuePolicy};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -439,7 +440,7 @@ async fn load_worker_from_pointer(
     let queue_policies = queue_policies(&manifest)?;
     let services = service_bindings(&manifest);
     let vars = worker_vars(&manifest)?;
-    let compat = crate::worker_compat(&manifest.raw_metadata);
+    let compat = crate::js::worker_compat(&manifest.raw_metadata);
     let assets = match &manifest.assets {
         Some(reference) => Some(
             crate::assets::AssetResolver::load(
@@ -509,8 +510,8 @@ pub struct LoadedDeployment {
     pub asset_binding: Option<String>,
     pub assets: Option<crate::assets::AssetResolver>,
     pub services: Vec<(String, String, Option<String>)>,
-    pub queue_consumers: Vec<crate::queue::QueueConsumerConfig>,
-    pub queue_policies: Vec<crate::queue::QueuePolicy>,
+    pub queue_consumers: Vec<QueueConsumerConfig>,
+    pub queue_policies: Vec<QueuePolicy>,
 }
 
 fn bindings<'a>(
@@ -627,7 +628,7 @@ fn service_bindings(manifest: &Manifest) -> Vec<(String, String, Option<String>)
         .collect()
 }
 
-fn queue_consumers(manifest: &Manifest) -> anyhow::Result<Vec<crate::queue::QueueConsumerConfig>> {
+fn queue_consumers(manifest: &Manifest) -> anyhow::Result<Vec<QueueConsumerConfig>> {
     let Some(value) = manifest
         .raw_metadata
         .get("queues")
@@ -638,7 +639,7 @@ fn queue_consumers(manifest: &Manifest) -> anyhow::Result<Vec<crate::queue::Queu
     serde_json::from_value(value.clone()).context("decode queue consumer metadata")
 }
 
-fn queue_policies(manifest: &Manifest) -> anyhow::Result<Vec<crate::queue::QueuePolicy>> {
+fn queue_policies(manifest: &Manifest) -> anyhow::Result<Vec<QueuePolicy>> {
     let Some(value) = manifest
         .raw_metadata
         .get("queues")

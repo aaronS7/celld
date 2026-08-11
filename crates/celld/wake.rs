@@ -25,6 +25,7 @@ use tracing::warn;
 /// Stay-resident threshold: alarms due sooner than this keep their cell
 /// resident when residency is cheaper than a wake cycle. Alarms further out
 /// hibernate behind an entry.
+#[cfg_attr(not(celld_internal_tests), allow(dead_code))]
 pub fn resident_ms() -> i64 {
     static MS: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
     *MS.get_or_init(|| {
@@ -235,12 +236,14 @@ impl WakeFlusher {
 
     /// Entries whose cells this node hibernated and whose due time has
     /// arrived — the tier-2 wake heap, derived from flusher state.
+    #[cfg_attr(not(celld_internal_tests), allow(dead_code))]
     pub fn due_cells(&self, now_ms: i64) -> Vec<String> {
         self.core.lock().unwrap().due_cells(now_ms)
     }
 
     /// A wake for `cell` resolved to a remote owner: its alarm is no longer
     /// this node's to track.
+    #[cfg_attr(not(celld_internal_tests), allow(dead_code))]
     pub fn forget(&self, cell: &str) {
         self.core.lock().unwrap().forget(cell);
     }

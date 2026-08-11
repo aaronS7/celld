@@ -2,6 +2,10 @@ use super::*;
 use crate::js::{Compat, WorkerConfigOptions};
 use crate::runtime::CohostedWorker;
 use anyhow::Context;
+use celld_queue_core::model::{
+    validate_consumer, QueuePolicy, MAX_MAX_AGE_SECONDS, MAX_MAX_BYTES, MAX_MAX_MESSAGES,
+    MIN_MAX_AGE_SECONDS, MIN_MAX_BYTES,
+};
 use serde::{Deserialize, Serialize};
 
 pub(super) const SCRIPT: &str = "__celld_queue_embedded";
@@ -347,7 +351,7 @@ pub(super) async fn start(
     let (publish_tx, publish_rx) = mpsc::channel(PUBLISH_CHANNEL_CAPACITY);
     let pending = Arc::new(Semaphore::new(settings.pending_bytes));
     let id_prefix = Arc::<str>::from(random_id_prefix());
-    if !js::set_queue_publisher(
+    if !runtime.host_services().install_queue_publisher(
         publish_tx,
         pending,
         id_prefix,

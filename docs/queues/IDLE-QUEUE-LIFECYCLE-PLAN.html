@@ -1,0 +1,1362 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="The remaining IQ-008 external qualification gate after celld idle queue lifecycle implementation passed its local R1/R3 matrix.">
+  <meta name="celld-plan-schema" content="celld.idle-queue-lifecycle/remaining-v1">
+  <title>celld idle queue lifecycle remaining gate</title>
+  <style>
+    :root {
+      --ink: #172235;
+      --ink-soft: #536176;
+      --paper: #f5f2e9;
+      --surface: #fffdf8;
+      --surface-2: #f0ece2;
+      --night: #111b2d;
+      --night-2: #1b2a43;
+      --line: #d9d3c7;
+      --line-dark: rgba(255,255,255,.14);
+      --blue: #2d6fb5;
+      --blue-soft: #e6f0fa;
+      --teal: #168b84;
+      --teal-soft: #e3f4f0;
+      --amber: #d98224;
+      --amber-soft: #fff0d8;
+      --coral: #e36248;
+      --coral-soft: #fdeae5;
+      --green: #2f8659;
+      --green-soft: #e4f3e9;
+      --violet: #675bbf;
+      --violet-soft: #eeeafd;
+      --red: #b74848;
+      --red-soft: #f9e7e7;
+      --shadow: 0 18px 48px rgba(17, 27, 45, .1);
+      --radius: 20px;
+      --sans: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 4% 5%, rgba(45, 111, 181, .13), transparent 25rem),
+        radial-gradient(circle at 95% 18%, rgba(217, 130, 36, .12), transparent 27rem),
+        var(--paper);
+      font-family: var(--sans);
+      line-height: 1.55;
+    }
+
+    a { color: inherit; }
+    button, input, select { font: inherit; }
+    button { cursor: pointer; }
+    code, pre { font-family: var(--mono); }
+    :focus-visible { outline: 3px solid #f1b365; outline-offset: 3px; }
+
+    .skip-link {
+      position: fixed;
+      z-index: 100;
+      top: .75rem;
+      left: .75rem;
+      padding: .7rem 1rem;
+      color: white;
+      background: var(--night);
+      border-radius: 10px;
+      transform: translateY(-160%);
+    }
+    .skip-link:focus { transform: translateY(0); }
+
+    .wrap, main, .nav-inner, footer > div {
+      width: min(1180px, 100%);
+      margin-inline: auto;
+    }
+
+    .hero {
+      position: relative;
+      overflow: hidden;
+      padding: clamp(3.8rem, 8vw, 7rem) 1.25rem 3.2rem;
+      color: white;
+      background:
+        linear-gradient(135deg, rgba(255,255,255,.035) 25%, transparent 25%) 0 0 / 52px 52px,
+        linear-gradient(140deg, var(--night), #182a46 68%, #263b5c);
+    }
+    .hero::before,
+    .hero::after {
+      content: "";
+      position: absolute;
+      border: 1px solid rgba(255,255,255,.13);
+      border-radius: 50%;
+    }
+    .hero::before { width: 33rem; height: 33rem; right: -12rem; top: -17rem; }
+    .hero::after { width: 20rem; height: 20rem; right: -1rem; top: -11rem; }
+    .hero .wrap { position: relative; z-index: 1; }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: .6rem;
+      margin: 0 0 1rem;
+      color: #a9ddd6;
+      font: 800 .76rem/1 var(--mono);
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+    .eyebrow::before { content: ""; width: 2rem; height: 2px; background: #f4a24f; }
+    h1 {
+      max-width: 920px;
+      margin: 0;
+      font-size: clamp(2.7rem, 7vw, 5.8rem);
+      line-height: .96;
+      letter-spacing: -.058em;
+    }
+    h1 span { color: #ffc177; }
+    .hero-copy {
+      max-width: 790px;
+      margin: 1.45rem 0 0;
+      color: #d7e1ee;
+      font-size: clamp(1.02rem, 2vw, 1.22rem);
+    }
+    .hero-meta, .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .7rem;
+      margin-top: 1.55rem;
+    }
+    .meta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: .5rem;
+      padding: .56rem .8rem;
+      color: #e8eef7;
+      background: rgba(255,255,255,.065);
+      border: 1px solid rgba(255,255,255,.13);
+      border-radius: 999px;
+      font: 650 .78rem/1.1 var(--mono);
+    }
+    .meta-pill b { color: white; }
+    .action {
+      padding: .73rem 1rem;
+      color: white;
+      background: transparent;
+      border: 1px solid rgba(255,255,255,.26);
+      border-radius: 11px;
+      font-weight: 760;
+      text-decoration: none;
+    }
+    .action.primary { color: var(--night); background: #ffc177; border-color: #ffc177; }
+    .action:hover { transform: translateY(-1px); border-color: white; }
+
+    .decision-strip {
+      margin-top: 2rem;
+      padding: 1rem 1.15rem;
+      color: #eef4fb;
+      background: rgba(9, 18, 33, .44);
+      border: 1px solid rgba(255,255,255,.13);
+      border-left: 4px solid #ffc177;
+      border-radius: 12px;
+    }
+    .decision-strip strong { color: white; }
+
+    .site-nav {
+      position: sticky;
+      z-index: 20;
+      top: 0;
+      background: rgba(245, 242, 233, .92);
+      border-bottom: 1px solid rgba(23, 34, 53, .12);
+      backdrop-filter: blur(14px);
+    }
+    .nav-inner {
+      display: flex;
+      gap: .35rem;
+      padding: .65rem 1.25rem;
+      overflow-x: auto;
+      scrollbar-width: thin;
+    }
+    .site-nav a {
+      flex: none;
+      padding: .48rem .72rem;
+      color: var(--ink-soft);
+      border-radius: 9px;
+      font-size: .84rem;
+      font-weight: 760;
+      text-decoration: none;
+    }
+    .site-nav a:hover { color: var(--ink); background: white; }
+
+    main { padding: 0 1.25rem 5rem; }
+    section { scroll-margin-top: 5rem; padding-top: clamp(3.8rem, 8vw, 6.5rem); }
+    .section-kicker {
+      margin: 0 0 .55rem;
+      color: var(--coral);
+      font: 850 .75rem/1 var(--mono);
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+    h2 {
+      margin: 0;
+      font-size: clamp(2rem, 5vw, 3.55rem);
+      line-height: 1.04;
+      letter-spacing: -.045em;
+    }
+    h3 { line-height: 1.2; }
+    .section-intro { max-width: 790px; margin: .85rem 0 2rem; color: var(--ink-soft); font-size: 1.05rem; }
+    .muted { color: var(--ink-soft); }
+
+    .decision-grid,
+    .two-col,
+    .wake-grid,
+    .handoff-grid {
+      display: grid;
+      grid-template-columns: 1.08fr .92fr;
+      gap: 1rem;
+    }
+    .panel {
+      padding: clamp(1.25rem, 3vw, 2rem);
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+    }
+    .panel h3 { margin-top: 0; }
+    .panel > :last-child { margin-bottom: 0; }
+    .decision-main { color: white; background: linear-gradient(145deg, #18304b, var(--night)); border: 0; }
+    .decision-main .label { color: #9edbd2; }
+    .decision-main h3 { font-size: clamp(1.5rem, 3vw, 2.3rem); letter-spacing: -.035em; }
+    .decision-main p { color: #d5e0ed; }
+    .label {
+      display: block;
+      margin-bottom: .65rem;
+      color: var(--coral);
+      font: 800 .7rem/1 var(--mono);
+      letter-spacing: .11em;
+      text-transform: uppercase;
+    }
+    .numbered {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: .75rem;
+      align-items: start;
+      margin-top: 1rem;
+    }
+    .numbered b:first-child {
+      display: grid;
+      width: 2rem;
+      height: 2rem;
+      place-items: center;
+      color: var(--night);
+      background: #ffc177;
+      border-radius: 50%;
+      font: 800 .75rem var(--mono);
+    }
+    .numbered p { margin: .22rem 0 0; }
+    .warning {
+      margin-top: 1rem;
+      padding: 1rem;
+      color: #713a16;
+      background: var(--amber-soft);
+      border: 1px solid #efc687;
+      border-radius: 12px;
+    }
+    .warning strong { color: #572b0f; }
+
+    .term-map {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: .85rem;
+      padding: 1.1rem;
+      color: white;
+      background: var(--night);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+    }
+    .term-map::before {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 9%;
+      right: 9%;
+      border-top: 2px dashed rgba(255,255,255,.18);
+    }
+    .term {
+      position: relative;
+      z-index: 1;
+      min-height: 145px;
+      padding: 1rem;
+      background: var(--night-2);
+      border: 1px solid var(--line-dark);
+      border-radius: 14px;
+    }
+    .term h3 { display: block; margin: 0 0 .35rem; color: white; font-size: 1rem; }
+    .term small { color: #b7c5d7; }
+    .term .tag { display: inline-block; margin-bottom: .8rem; color: #ffc177; font: 800 .68rem var(--mono); }
+
+    .invariants {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: .85rem;
+      margin-top: 1rem;
+    }
+    .invariant {
+      padding: 1.1rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-top: 4px solid var(--teal);
+      border-radius: 14px;
+    }
+    .invariant h3 { display: block; margin: 0 0 .3rem; font-size: 1rem; }
+    .invariant p { margin: 0; color: var(--ink-soft); font-size: .92rem; }
+
+    .simulator {
+      padding: 1rem;
+      color: white;
+      background: var(--night);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+    }
+    .state-track {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(145px, 1fr));
+      gap: .7rem;
+      overflow-x: auto;
+      padding-bottom: .35rem;
+    }
+    .state {
+      position: relative;
+      min-height: 160px;
+      padding: 1rem;
+      color: #bdc9d9;
+      background: #18263e;
+      border: 1px solid rgba(255,255,255,.1);
+      border-radius: 13px;
+      transition: transform .18s ease, border-color .18s ease, background .18s ease;
+    }
+    .state::after {
+      content: "→";
+      position: absolute;
+      top: 50%;
+      right: -.62rem;
+      color: #718199;
+      font-weight: 900;
+    }
+    .state:last-child::after { display: none; }
+    .state.active {
+      color: white;
+      background: linear-gradient(145deg, #24645f, #194c49);
+      border-color: #7ad1c6;
+      transform: translateY(-3px);
+    }
+    .state-id { color: #ffc177; font: 800 .68rem/1 var(--mono); }
+    .state h3 { margin: .65rem 0 .4rem; color: white; font-size: 1rem; }
+    .state p { margin: 0; font-size: .82rem; }
+    .sim-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .55rem;
+      margin-top: 1rem;
+      padding-top: 1rem;
+      border-top: 1px solid rgba(255,255,255,.12);
+    }
+    .sim-controls button {
+      padding: .56rem .76rem;
+      color: white;
+      background: #233651;
+      border: 1px solid rgba(255,255,255,.14);
+      border-radius: 9px;
+      font-weight: 700;
+    }
+    .sim-controls button:hover { border-color: #ffc177; }
+    .sim-readout { margin: .9rem 0 0; color: #d8e2ee; }
+    .sim-readout b { color: #ffc177; }
+
+    .transition-table,
+    .proof-table {
+      width: 100%;
+      margin-top: 1rem;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+    }
+    .transition-table th,
+    .transition-table td,
+    .proof-table th,
+    .proof-table td {
+      padding: .78rem .85rem;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid var(--line);
+    }
+    .transition-table th,
+    .proof-table th {
+      color: white;
+      background: var(--night-2);
+      font-size: .77rem;
+      letter-spacing: .05em;
+      text-transform: uppercase;
+    }
+    .transition-table tr:last-child td,
+    .proof-table tr:last-child td { border-bottom: 0; }
+    .transition-table code,
+    .proof-table code { font-size: .8rem; }
+
+    .policy-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: .85rem;
+    }
+    .policy-card {
+      padding: 1.15rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      box-shadow: 0 10px 28px rgba(17, 27, 45, .07);
+    }
+    .policy-card:nth-child(1) { border-top: 4px solid var(--teal); }
+    .policy-card:nth-child(2) { border-top: 4px solid var(--blue); }
+    .policy-card:nth-child(3) { border-top: 4px solid var(--amber); }
+    .policy-card:nth-child(4) { border-top: 4px solid var(--coral); }
+    .policy-card h3 { margin: 0 0 .45rem; font-size: 1rem; }
+    .policy-value { display: block; margin: .35rem 0 .7rem; color: var(--night); font: 850 1.4rem/1 var(--mono); }
+    .policy-card p { margin: 0; color: var(--ink-soft); font-size: .89rem; }
+    .policy-form {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr) auto;
+      gap: .75rem;
+      align-items: end;
+      margin-top: 1rem;
+      padding: 1rem;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+    }
+    .policy-form label { display: grid; gap: .35rem; color: var(--ink-soft); font-size: .78rem; font-weight: 750; }
+    .policy-form input,
+    .policy-form select {
+      width: 100%;
+      padding: .62rem .7rem;
+      color: var(--ink);
+      background: white;
+      border: 1px solid #cfc7b8;
+      border-radius: 9px;
+    }
+    .policy-form button {
+      padding: .68rem .85rem;
+      color: white;
+      background: var(--blue);
+      border: 0;
+      border-radius: 9px;
+      font-weight: 760;
+    }
+    .policy-summary {
+      margin-top: .75rem;
+      padding: .85rem 1rem;
+      color: #27445e;
+      background: var(--blue-soft);
+      border-radius: 11px;
+    }
+
+    .rule-list { display: grid; gap: .65rem; margin-top: 1rem; }
+    .rule {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: .75rem;
+      padding: .9rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+    }
+    .rule-mark {
+      display: grid;
+      width: 1.8rem;
+      height: 1.8rem;
+      place-items: center;
+      color: white;
+      background: var(--green);
+      border-radius: 50%;
+      font-weight: 900;
+    }
+    .rule.warn .rule-mark { background: var(--amber); }
+    .rule.stop .rule-mark { background: var(--red); }
+    .rule h3 { margin: 0; font-size: 1rem; }
+    .rule p { margin: .22rem 0 0; color: var(--ink-soft); }
+
+    .lane {
+      padding: 1.2rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      box-shadow: var(--shadow);
+    }
+    .lane h3 { margin-top: 0; }
+    .lane-steps { display: grid; gap: .55rem; counter-reset: lane; }
+    .lane-step {
+      position: relative;
+      padding: .8rem .8rem .8rem 3rem;
+      background: var(--surface-2);
+      border-radius: 10px;
+      counter-increment: lane;
+    }
+    .lane-step::before {
+      content: counter(lane);
+      position: absolute;
+      left: .8rem;
+      top: .72rem;
+      display: grid;
+      width: 1.55rem;
+      height: 1.55rem;
+      place-items: center;
+      color: white;
+      background: var(--blue);
+      border-radius: 50%;
+      font: 800 .68rem var(--mono);
+    }
+    .lane.hard .lane-step::before { background: var(--coral); }
+    .lane-step b { display: block; }
+    .lane-step small { color: var(--ink-soft); }
+    pre {
+      margin: 1rem 0 0;
+      padding: 1rem;
+      overflow-x: auto;
+      color: #dbe8f6;
+      background: var(--night);
+      border-radius: 13px;
+      font-size: .82rem;
+      line-height: 1.55;
+    }
+
+    .manifest {
+      padding: 1.15rem;
+      color: #dce8f5;
+      background: var(--night);
+      border-radius: 15px;
+      box-shadow: var(--shadow);
+    }
+    .manifest h3 { margin-top: 0; color: white; }
+    .manifest pre { margin: 0; padding: 0; background: transparent; }
+    .truth-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: .7rem;
+    }
+    .truth {
+      padding: 1rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 13px;
+    }
+    .truth h3 { display: block; margin: 0 0 .25rem; font-size: 1rem; }
+    .truth p { margin: 0; color: var(--ink-soft); font-size: .9rem; }
+
+    .task-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: .85rem;
+    }
+    .task {
+      position: relative;
+      padding: 1.15rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      box-shadow: 0 10px 30px rgba(17, 27, 45, .07);
+    }
+    .task.resolved { background: var(--green-soft); }
+    .task-top { display: flex; align-items: center; justify-content: space-between; gap: .7rem; }
+    .task-id { color: var(--coral); font: 850 .76rem var(--mono); }
+    .task h3 { margin: .65rem 0 .4rem; }
+    .task p { margin: 0; color: var(--ink-soft); }
+    .task details { margin-top: .85rem; }
+    .task summary { cursor: pointer; font-weight: 760; }
+    .task ul { margin-bottom: 0; padding-left: 1.2rem; }
+    .source-links { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .8rem; }
+    .source-links a {
+      padding: .3rem .45rem;
+      color: #315471;
+      background: var(--blue-soft);
+      border-radius: 7px;
+      font: 700 .69rem var(--mono);
+      text-decoration: none;
+    }
+
+    .proof-table td:first-child { font-weight: 760; }
+    .status-pill {
+      display: inline-flex;
+      padding: .28rem .48rem;
+      border-radius: 999px;
+      font: 800 .68rem var(--mono);
+      white-space: nowrap;
+    }
+    .status-pill.must { color: #713a16; background: var(--amber-soft); }
+    .status-pill.blocking { color: #7c3030; background: var(--red-soft); }
+    .status-pill.observe { color: #285b49; background: var(--green-soft); }
+
+    .metric-grid,
+    .rollout-grid,
+    .next-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: .85rem;
+    }
+    .metric,
+    .rollout,
+    .next-card {
+      padding: 1.1rem;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+    }
+    .metric h3 { margin: 0; line-height: 1.25; }
+    .metric code { color: var(--blue); font-size: .78rem; font-weight: 800; }
+    .metric p, .rollout p, .next-card p { margin-bottom: 0; color: var(--ink-soft); }
+    .rollout { position: relative; padding-top: 2.9rem; }
+    .rollout .phase {
+      position: absolute;
+      top: 1rem;
+      left: 1rem;
+      color: var(--coral);
+      font: 850 .7rem var(--mono);
+    }
+    .rollout h3, .next-card h3 { margin: 0; }
+
+    .agent-panel { color: white; background: linear-gradient(145deg, var(--night), #1b3452); border: 0; }
+    .agent-panel p, .agent-panel li { color: #d6e1ef; }
+    .agent-panel code { color: #ffc177; }
+    .agent-actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: 1rem; }
+    .agent-actions button {
+      padding: .6rem .78rem;
+      color: white;
+      background: rgba(255,255,255,.08);
+      border: 1px solid rgba(255,255,255,.18);
+      border-radius: 9px;
+      font-weight: 750;
+    }
+    .agent-actions button:hover { border-color: #ffc177; }
+    .copy-status { min-height: 1.2rem; margin-top: .7rem; color: #a9ddd6; font: 700 .76rem var(--mono); }
+
+    footer {
+      padding: 1.5rem 1.25rem;
+      color: #b8c5d7;
+      background: var(--night);
+    }
+    footer > div { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .7rem; }
+    footer strong { color: white; }
+    .toast {
+      position: fixed;
+      z-index: 80;
+      right: 1rem;
+      bottom: 1rem;
+      max-width: 300px;
+      padding: .75rem 1rem;
+      color: white;
+      background: var(--night);
+      border-radius: 10px;
+      box-shadow: var(--shadow);
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: .18s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 900px) {
+      .decision-grid, .two-col, .wake-grid, .handoff-grid { grid-template-columns: 1fr; }
+      .term-map { grid-template-columns: repeat(2, 1fr); }
+      .term-map::before { display: none; }
+      .invariants, .metric-grid, .rollout-grid, .next-grid { grid-template-columns: repeat(2, 1fr); }
+      .policy-grid { grid-template-columns: repeat(2, 1fr); }
+      .policy-form { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 640px) {
+      .hero { padding-top: 3.25rem; }
+      .invariants, .policy-grid, .policy-form, .task-grid, .truth-grid,
+      .metric-grid, .rollout-grid, .next-grid { grid-template-columns: 1fr; }
+      .term-map { grid-template-columns: 1fr; }
+      .transition-table, .proof-table { display: block; overflow-x: auto; white-space: nowrap; }
+      .transition-table td, .proof-table td { white-space: normal; min-width: 145px; }
+      footer > div { display: grid; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition: none !important; }
+    }
+    @media print {
+      .site-nav, .hero-actions, .sim-controls, .policy-form, .agent-actions, .toast { display: none !important; }
+      body { background: white; }
+      .hero { color: black; background: white; padding-bottom: 1rem; }
+      .hero-copy, .decision-strip { color: #333; }
+      .decision-strip { background: #f3f3f3; border-color: #aaa; }
+      section { padding-top: 2rem; break-inside: avoid; }
+      .panel, .task, .transition-table, .proof-table { box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to qualification gate</a>
+
+  <header class="hero">
+    <div class="wrap">
+      <p class="eyebrow">Queue lifecycle / remaining release gate</p>
+      <h1>Sleep the workers.<br><span>Keep the address.</span></h1>
+      <p class="hero-copy">The local implementation and R1/R3 transition matrix are complete. IQ-008 now carries only production-shaped soak, pilot SLO, and intended-environment evidence.</p>
+      <div class="hero-meta">
+        <span class="meta-pill"><b>Default</b> stream stays materialized</span>
+        <span class="meta-pill"><b>Delivery</b> at-least-once</span>
+        <span class="meta-pill"><b>Cold state</b> S3 manifest + optional snapshot</span>
+        <span class="meta-pill"><b>Status</b> external qualification</span>
+      </div>
+      <div class="hero-actions">
+        <a class="action primary" href="#work">Open IQ-008</a>
+        <a class="action" href="#state-machine">Simulate the lifecycle</a>
+        <button class="action" type="button" data-print>Print plan</button>
+      </div>
+      <div class="decision-strip"><strong>Key constraint:</strong> a NATS subject is only a routing name. If the JetStream stream is deleted, native NATS will not pause a first publish while celld recreates it. Full hibernation is safe only after the publish path owns an activation barrier—or a permanent landing stream captures wake-up traffic.</div>
+    </div>
+  </header>
+
+  <nav class="site-nav" aria-label="Plan sections">
+    <div class="nav-inner">
+      <a href="#decision">Decision</a>
+      <a href="#model">Model</a>
+      <a href="#state-machine">State machine</a>
+      <a href="#policy">Policy</a>
+      <a href="#wake">Wake path</a>
+      <a href="#storage">S3 boundary</a>
+      <a href="#work">IQ-008</a>
+      <a href="#proof">Proof</a>
+      <a href="#rollout">Rollout</a>
+      <a href="#handoff">Agent handoff</a>
+    </div>
+  </nav>
+
+  <main id="main">
+    <section id="decision">
+      <p class="section-kicker">01 · recommended decision</p>
+      <h2>Adopt two-stage dormancy.</h2>
+      <p class="section-intro">Most of the savings and operational simplicity arrive before deleting a stream. Make that safe stage the default, then treat full stream hibernation as a separately gated optimization.</p>
+
+      <div class="decision-grid">
+        <article class="panel decision-main">
+          <span class="label">Default behavior</span>
+          <h3>Keep the stream; idle the delivery machinery.</h3>
+          <p>An empty stream preserves the stable subject, resource identity, and first wake-up publish. After a quiet period, celld stops or dematerializes the consumer delivery path, while retention continues to control stored messages.</p>
+          <div class="numbered"><b>1</b><div><strong>Build on the existing retention contract.</strong><p>celld's provisioned streams already use WorkQueue retention and <code>DiscardNew</code>. Acknowledged messages are removed by settlement, so the lifecycle controller must not add a second idle-reaping path.</p></div></div>
+          <div class="numbered"><b>2</b><div><strong>Enter dormant.</strong><p>Require zero pending, zero ACK-pending, zero in-flight handler work, and a stable quiet window before reducing consumer/worker resources.</p></div></div>
+          <div class="numbered"><b>3</b><div><strong>Wake on publish.</strong><p>The stream accepts the message immediately. A celld activation signal recreates or resumes the consumer and begins delivery.</p></div></div>
+        </article>
+
+        <article class="panel">
+          <span class="label">Optional optimization</span>
+          <h3>Hibernate the stream only when HA-asset pressure justifies it.</h3>
+          <p>Full hibernation archives a declarative manifest, deletes the consumer and stream, and recreates them on demand. It is not the first implementation slice.</p>
+          <ul>
+            <li>Block until all publishers go through celld's activation-aware publisher.</li>
+            <li>Require an empty, drained queue for automatic hibernation.</li>
+            <li>Fence concurrent activators with generation + operation lease.</li>
+            <li>Fail the publish loudly if activation cannot reach ready state.</li>
+          </ul>
+          <div class="warning"><strong>Do not use <code>DiscardOld</code> as queue compaction.</strong> At a hard capacity boundary, reject new work and alert. Dropping the oldest unacknowledged message silently breaks the delivery contract.</div>
+        </article>
+      </div>
+    </section>
+
+    <section id="model">
+      <p class="section-kicker">02 · system model</p>
+      <h2>Preserve identity while materialization changes.</h2>
+      <p class="section-intro">The durable queue identity belongs in celld's declarative catalog. NATS resources are materializations of that identity, not the source of truth for whether a binding exists.</p>
+
+      <div class="term-map" role="group" aria-label="Queue binding to consumer flow">
+        <article class="term"><span class="tag">AUTHORITATIVE</span><h3>Queue binding</h3><small>Stable queue ID, generation, policy, producers, consumer deployment, lifecycle state.</small></article>
+        <article class="term"><span class="tag">ROUTING</span><h3>NATS subject</h3><small>A name used to publish. It does not wake or create a missing stream by itself.</small></article>
+        <article class="term"><span class="tag">DURABILITY</span><h3>JetStream stream</h3><small>Stores unacknowledged work and enforces age, bytes, message, replica, and discard limits.</small></article>
+        <article class="term"><span class="tag">DELIVERY</span><h3>Durable consumer</h3><small>Tracks pending work, ACK state, redelivery, and the handoff into the celld queue handler.</small></article>
+      </div>
+
+      <div class="invariants">
+        <article class="invariant"><h3>Binding outlives resources</h3><p>Deleting a stream must never delete the queue's catalog record, policy, or stable namespace.</p></article>
+        <article class="invariant"><h3>ACK is authoritative settlement</h3><p>Once acknowledged, a queue item is complete. Historical retention belongs in an audit/archive path, not the work queue.</p></article>
+        <article class="invariant"><h3>Wake-up is fenced</h3><p>Concurrent publishers coalesce behind one activation generation; stale activators cannot overwrite a newer plan.</p></article>
+        <article class="invariant"><h3>No silent capacity loss</h3><p>Hard limits apply backpressure. Expiry or operator deletion must emit an explicit terminal record.</p></article>
+        <article class="invariant"><h3>Restore is validated</h3><p>Manifest digest, stream configuration, queue generation, and archive checksum must match before ready.</p></article>
+        <article class="invariant"><h3>Unknown state fails closed</h3><p>If NATS, S3, or the coordinator is unavailable, celld does not claim activation or accept a publish it cannot durably place.</p></article>
+      </div>
+    </section>
+
+    <section id="state-machine">
+      <p class="section-kicker">03 · lifecycle state machine</p>
+      <h2>Every transition has a proof.</h2>
+      <p class="section-intro">Time alone never proves idleness. The controller observes queue state, fences control operations, and records a durable postcondition before advancing.</p>
+
+      <div class="simulator">
+        <div class="state-track" role="group" aria-label="Interactive queue lifecycle">
+          <article class="state active" data-state="active"><span class="state-id">01</span><h3>Active</h3><p>Stream and consumer ready; publishers and handlers operating.</p></article>
+          <article class="state" data-state="quiescing"><span class="state-id">02</span><h3>Quiescing</h3><p>New pulls paused; in-flight handler work drains behind a fence.</p></article>
+          <article class="state" data-state="dormant"><span class="state-id">03</span><h3>Dormant</h3><p>Stream remains addressable; consumer delivery resources are reduced.</p></article>
+          <article class="state" data-state="archiving"><span class="state-id">04</span><h3>Archiving</h3><p>Manifest or snapshot is written, checksummed, and verified.</p></article>
+          <article class="state" data-state="hibernated"><span class="state-id">05</span><h3>Hibernated</h3><p>Catalog survives; NATS stream and consumer are absent.</p></article>
+          <article class="state" data-state="activating"><span class="state-id">06</span><h3>Activating</h3><p>One owner restores/reconciles resources and proves readiness.</p></article>
+        </div>
+        <div class="sim-controls" role="group" aria-label="Lifecycle simulation controls">
+          <button type="button" data-event="idle">Idle proof passes</button>
+          <button type="button" data-event="dormant">Drain completes</button>
+          <button type="button" data-event="archive">Archive approved</button>
+          <button type="button" data-event="verified">Archive verified</button>
+          <button type="button" data-event="traffic">Traffic arrives</button>
+          <button type="button" data-event="ready">Activation ready</button>
+          <button type="button" data-event="reset">Reset</button>
+        </div>
+        <p class="sim-readout" aria-live="polite">Current state: <b>Active</b> · observe traffic and queue health.</p>
+      </div>
+
+      <table class="transition-table">
+        <thead><tr><th>Transition</th><th>Required evidence</th><th>Action</th><th>Abort condition</th></tr></thead>
+        <tbody>
+          <tr><td><code>active → quiescing</code></td><td>No ingress for threshold; no policy or deployment change; observations stable across N windows.</td><td>Acquire lifecycle lease, record generation, stop new pulls.</td><td>Any publish, plan change, health degradation, or lease loss.</td></tr>
+          <tr><td><code>quiescing → dormant</code></td><td><code>pending=0</code>, <code>ack_pending=0</code>, no handler in flight, DLQ policy satisfied.</td><td>Reduce consumer delivery resources; keep stream and subject materialized.</td><td>Drain deadline exceeded or work reappears.</td></tr>
+          <tr><td><code>dormant → active</code></td><td>Publish signal or manual activation; stream remains healthy.</td><td>Reconcile consumer, wait ready, release queued delivery.</td><td>Consumer/config mismatch or readiness timeout.</td></tr>
+          <tr><td><code>dormant → archiving</code></td><td>Feature enabled; idle exceeds archive threshold; all publishers activation-aware.</td><td>Pause, describe, write manifest, optionally snapshot, verify digest.</td><td>Any pending/in-flight work or unverifiable archive.</td></tr>
+          <tr><td><code>archiving → hibernated</code></td><td>Verified immutable archive and catalog CAS still matches generation.</td><td>Guarded delete of consumer then stream; persist terminal audit record.</td><td>Generation changes or deletion postcondition fails.</td></tr>
+          <tr><td><code>hibernated → activating</code></td><td>First publish/manual request wins activation lease.</td><td>Restore or recreate, reconcile config, wait for stream + consumer ready.</td><td>S3/NATS unavailable, corrupt archive, stale generation, timeout.</td></tr>
+          <tr><td><code>activating → active</code></td><td>Resource names/config digest match; health probes pass; publisher fence held.</td><td>Durably publish with event ID, then release waiting publishers.</td><td>Publish ACK absent or activation owner loses lease.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="policy">
+      <p class="section-kicker">04 · policy shape</p>
+      <h2>Make limits explicit and loss-intolerant.</h2>
+      <p class="section-intro">These are starting defaults for a pilot, not production claims. Every value belongs in the queue policy and must be validated against workload and recovery SLOs.</p>
+
+      <div class="policy-grid">
+        <article class="policy-card"><h3>Idle observation</h3><span class="policy-value">30 min × 3</span><p>Three stable observations after the last ingress, settlement, redelivery, or configuration change.</p></article>
+        <article class="policy-card"><h3>Dormant duration</h3><span class="policy-value">indefinite</span><p>Keep the empty stream until HA-asset pressure—not mere time—justifies hibernation.</p></article>
+        <article class="policy-card"><h3>Archive eligibility</h3><span class="policy-value">7 days</span><p>Opt-in only, queue empty, activation barrier deployed, archive store healthy.</p></article>
+        <article class="policy-card"><h3>Capacity action</h3><span class="policy-value">reject new</span><p>At the hard limit use backpressure and an alert; never silently evict unacknowledged work.</p></article>
+      </div>
+
+      <form class="policy-form" data-policy-form>
+        <label>Idle after
+          <select name="idle"><option value="15 minutes">15 minutes</option><option value="30 minutes" selected>30 minutes</option><option value="1 hour">1 hour</option><option value="6 hours">6 hours</option></select>
+        </label>
+        <label>Archive after
+          <select name="archive"><option value="disabled">disabled</option><option value="1 day">1 day</option><option value="7 days" selected>7 days</option><option value="30 days">30 days</option></select>
+        </label>
+        <label>Hard queue capacity (GiB)
+          <input name="capacity" type="number" min="1" max="1048576" value="10">
+        </label>
+        <button type="submit">Preview policy</button>
+      </form>
+      <div class="policy-summary" data-policy-summary aria-live="polite">Pilot preview: enter dormant after 30 minutes of proven quiet; consider hibernation after 7 days; reject new publishes above 10 GiB.</div>
+
+      <div class="rule-list">
+        <article class="rule"><span class="rule-mark">✓</span><div><h3>Preserve the retention contract.</h3><p>For a WorkQueue stream, ACK settlement already removes completed work. If acknowledged events must remain queryable, copy them to an audit stream or S3 before settlement.</p></div></article>
+        <article class="rule"><span class="rule-mark">✓</span><div><h3>Bound backlog by bytes, messages, and age.</h3><p>Use a soft watermark for alerts and scaling, then a hard watermark that rejects new work. Size for the required outage and catch-up window.</p></div></article>
+        <article class="rule warn"><span class="rule-mark">!</span><div><h3>Expiry is a terminal outcome.</h3><p>If unacknowledged work reaches <code>max_age</code>, emit a tombstone or move it to an explicit expiry/DLQ path before removal. Never let age-based loss be invisible.</p></div></article>
+        <article class="rule stop"><span class="rule-mark">×</span><div><h3>Do not archive-delete a nonempty queue automatically.</h3><p>Backlog archival and selective replay are a different workflow. The automatic hibernation gate requires zero pending and zero ACK-pending messages.</p></div></article>
+      </div>
+    </section>
+
+    <section id="wake">
+      <p class="section-kicker">05 · wake-up path</p>
+      <h2>Fast when dormant; fenced when hibernated.</h2>
+      <p class="section-intro">The two wake paths have different risk. Implement and ship the cheap path first, then prove the hard path under concurrency and dependency failure.</p>
+
+      <div class="wake-grid">
+        <article class="lane">
+          <span class="label">Stage 1 · recommended</span>
+          <h3>Dormant stream wake</h3>
+          <div class="lane-steps">
+            <div class="lane-step"><b>Publish reaches the existing stream</b><small>JetStream durably accepts the first message using the stable subject.</small></div>
+            <div class="lane-step"><b>Publisher emits activation hint</b><small>Queue ID + generation is sent to the lifecycle controller; hints are idempotent.</small></div>
+            <div class="lane-step"><b>Reconciler ensures the consumer</b><small>One operation recreates/resumes delivery and validates configuration.</small></div>
+            <div class="lane-step"><b>Consumer drains backlog</b><small>The first message was already safe, so wake latency affects processing—not durability.</small></div>
+          </div>
+        </article>
+
+        <article class="lane hard">
+          <span class="label">Stage 2 · gated</span>
+          <h3>Hibernated stream wake</h3>
+          <div class="lane-steps">
+            <div class="lane-step"><b>Publisher enters activation barrier</b><small>No direct NATS publish is attempted while the stream is absent.</small></div>
+            <div class="lane-step"><b>CAS elects one materializer</b><small>Concurrent publishers wait on the same queue generation and operation ID.</small></div>
+            <div class="lane-step"><b>Restore or recreate resources</b><small>Validate archive, reconcile stream/consumer configuration, then prove readiness.</small></div>
+            <div class="lane-step"><b>Publish and obtain durable ACK</b><small>Only after the ACK do waiting publishers observe success and the barrier opens.</small></div>
+          </div>
+        </article>
+      </div>
+
+      <pre><code>publish(queue_id, event_id, payload):
+  record = catalog.read(queue_id)
+
+  if record.state in [ACTIVE, DORMANT] and stream_exists(record):
+      ack = jetstream.publish(record.subject, payload, msg_id=event_id)
+      lifecycle.hint(queue_id, record.generation)
+      return ack
+
+  lease = lifecycle.activate_or_wait(queue_id, record.generation)
+  assert lease.current_generation == catalog.read(queue_id).generation
+  resources = restore_or_reconcile(record, lease.operation_id)
+  await resources.ready(deadline=publish_deadline)
+  return jetstream.publish(resources.subject, payload, msg_id=event_id)</code></pre>
+      <div class="warning"><strong>Producer rule:</strong> full hibernation is disabled if any producer can publish directly to the raw NATS subject. Either require the celld publisher boundary or introduce a permanent landing stream that captures and forwards wake-up traffic.</div>
+    </section>
+
+    <section id="storage">
+      <p class="section-kicker">06 · S3 boundary</p>
+      <h2>Archive proof, not an empty queue.</h2>
+      <p class="section-intro">When automatic hibernation requires an empty queue, there may be no message data worth snapshotting. S3 primarily preserves the declarative resource manifest and the audit trail. Full snapshots remain available for guarded manual backup/restore.</p>
+
+      <div class="two-col">
+        <article class="manifest">
+          <h3>Proposed immutable lifecycle manifest</h3>
+          <pre><code>{
+  "schema": "celld.queue-hibernation/v1",
+  "queue_id": "billing-events",
+  "generation": 42,
+  "state": "hibernated",
+  "subject": "celld.prod.billing-events",
+  "stream_name": "CELLD_PROD_BILLING_EVENTS",
+  "consumer_name": "billing-worker-v3",
+  "config_digest": "sha256:…",
+  "message_count": 0,
+  "ack_pending": 0,
+  "last_stream_sequence": 918221,
+  "snapshot": null,
+  "archived_at": "2026-08-08T00:00:00Z",
+  "operation_id": "01J…",
+  "manifest_sha256": "…"
+}</code></pre>
+        </article>
+
+        <div class="truth-grid">
+          <article class="truth"><h3>Queue catalog</h3><p>Authoritative identity, desired policy, lifecycle state, generation, and archive pointer.</p></article>
+          <article class="truth"><h3>JetStream</h3><p>Authoritative for live stream/consumer state and durable publish/ACK settlement.</p></article>
+          <article class="truth"><h3>S3 lifecycle prefix</h3><p>Immutable manifests, optional stream snapshots, checksums, and completed operation records.</p></article>
+          <article class="truth"><h3>Historical analytics</h3><p>A separate archive pipeline. Acknowledged queue data is not retained merely to support queue wake-up.</p></article>
+          <article class="truth"><h3>Restore choice</h3><p>Recreate from manifest for empty queues; restore snapshot only when a guarded backup intentionally contains data.</p></article>
+          <article class="truth"><h3>Corruption response</h3><p>Remain hibernated, expose repair-required state, and fail publishes until operator or reconciler repairs the archive.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section id="work">
+      <p class="section-kicker">07 · remaining release gate</p>
+      <h2>Local implementation is complete. IQ-008 moves to qualification.</h2>
+      <p class="section-intro">IQ-002 through IQ-007 and IQ-008’s deterministic R1/R3 transition matrix are resolved. This active plan now contains only evidence that requires production-shaped time, traffic, SLO budgets, and independent failure domains.</p>
+
+      <div class="task-grid">
+        <article class="task" id="IQ-008">
+          <div class="task-top"><span class="task-id">IQ-008 · RELEASE GATE</span><span class="status-pill must">external gate</span></div>
+          <h3>Qualify the lifecycle policy in its intended environment</h3>
+          <p>Run observe-only and dormant modes through a full production-shaped business cycle, measure activation and backlog recovery against explicit budgets, then repeat the transition evidence on independent machines with the intended object store and network paths.</p>
+          <details><summary>Remaining acceptance</summary><ul><li>Observe-only predictions, vetoes, and estimated savings remain stable through a complete business cycle.</li><li>Pilot activation latency and backlog recovery meet explicit pass/fail SLOs.</li><li>Independent-machine execution proves the intended S3-compatible provider and production routes.</li></ul></details>
+          <div class="source-links"><a href="05-failure-domain-testing.md">failure-domain plan</a><a href="../../examples/nats-queue-failure-domain/README.md">operator runner</a><a href="IMPLEMENTATION-AUDIT.md">readiness audit</a><a href="NEXT-STEPS.html">remaining-work roadmap</a></div>
+        </article>
+
+        <article class="task resolved">
+          <div class="task-top"><span class="task-id">IQ-002–IQ-008 · LOCAL</span><span class="status-pill observe">complete</span></div>
+          <h3>Preserve the resolved implementation evidence</h3>
+          <p>Durable lifecycle state, observe-only detection, consumer dormancy, publisher fencing, archive/delete/restore recovery, capacity and terminal accounting, lifecycle-CAS/current-operation handoff recovery, restored-primary leader failover, and exact 100-publisher settlement all pass locally.</p>
+          <details><summary>Authoritative local evidence</summary><ul><li>R1 crashes and resumes every durable archive, delete, and restore phase, including all three two-record handoffs.</li><li>Local R3 replaces a restored-primary leader, resumes the same operation in one lifecycle generation, and clears the consumed archive pointer.</li><li>The S3-compatible harness proves immutable objects, manifest-last visibility, outage recovery, deletion, and restoration.</li></ul></details>
+          <div class="source-links"><a href="04-queue-lifecycle.md">lifecycle design and status</a><a href="../../examples/nats-queue/run-lifecycle-tests.sh">phase-crash matrix</a><a href="../../examples/nats-queue/run-distributed-control-tests.sh">R1/R3 matrix</a><a href="../../examples/nats-queue/run-hibernation-s3-tests.sh">S3-compatible proof</a></div>
+        </article>
+      </div>
+    </section>
+
+    <section id="proof">
+      <p class="section-kicker">08 · correctness and operations</p>
+      <h2>Test the boundaries, not the happy path.</h2>
+      <p class="section-intro">The release gate is an accounting proof across transition windows. The deterministic local rows below pass in R1 and local R3; the production soak remains open. A queue that wakes eventually but loses or falsely acknowledges the first message is not correct.</p>
+
+      <table class="proof-table">
+        <thead><tr><th>Scenario</th><th>Expected invariant</th><th>Gate</th></tr></thead>
+        <tbody>
+          <tr><td>ACK immediately before idle observation</td><td>Settled work resets the candidate; a full new idle interval is required before transition.</td><td><span class="status-pill observe">local pass</span></td></tr>
+          <tr><td>Publish during quiescing</td><td>Transition aborts or publish lands durably; no gap between pull fence and stream availability.</td><td><span class="status-pill observe">R1/R3 pass</span></td></tr>
+          <tr><td>100 concurrent dormant wake publishes</td><td>All durable ACKs accounted; one consumer reconciliation; duplicates bounded by event IDs.</td><td><span class="status-pill observe">R1/R3 pass</span></td></tr>
+          <tr><td>Publish during hibernated activation</td><td>All callers wait behind one generation; none bypass to an absent stream.</td><td><span class="status-pill observe">R1/R3 pass</span></td></tr>
+          <tr><td>S3 disappears during restore validation</td><td>The same operation remains resumable; dependency loss is not sealed as corruption.</td><td><span class="status-pill observe">R1/R3 pass</span></td></tr>
+          <tr><td>NATS leader changes during restore</td><td>The same operation resumes in one lifecycle generation, proves exact resources, and clears its consumed archive pointer.</td><td><span class="status-pill observe">local R3 pass</span></td></tr>
+          <tr><td>Hard capacity reached</td><td>New publish fails explicitly; oldest unacknowledged message remains intact.</td><td><span class="status-pill observe">local pass</span></td></tr>
+          <tr><td>Config changes while hibernated</td><td>Generation bump invalidates the old manifest, materializes desired policy, and requires exact repair.</td><td><span class="status-pill observe">R1/R3 pass</span></td></tr>
+          <tr><td>Observe-only production soak</td><td>Predicted transitions, veto reasons, and estimated savings are stable before mutation.</td><td><span class="status-pill must">external gate</span></td></tr>
+        </tbody>
+      </table>
+
+      <div class="metric-grid" style="margin-top: 1rem">
+        <article class="metric"><h3><code>celld_queue_lifecycle_state</code></h3><p>One-hot gauge by queue, deployment, backend, and state; avoid high-cardinality operation IDs.</p></article>
+        <article class="metric"><h3><code>celld_queue_last_activity_seconds</code></h3><p>Age since ingress, settlement, redelivery, or plan mutation—the maximum controls idleness.</p></article>
+        <article class="metric"><h3><code>celld_queue_idle_veto_total</code></h3><p>Counts pending, ACK-pending, in-flight, unhealthy, plan-change, DLQ, and lease vetoes.</p></article>
+        <article class="metric"><h3><code>celld_queue_activation_seconds</code></h3><p>Histogram from first activation request through ready resource and durable publish ACK.</p></article>
+        <article class="metric"><h3><code>celld_queue_transition_total</code></h3><p>Transition, outcome, and backend counters, paired with a durable audit record.</p></article>
+        <article class="metric"><h3><code>celld_queue_capacity_ratio</code></h3><p>Bytes and message utilization with soft watermark alerting and recovery headroom.</p></article>
+      </div>
+    </section>
+
+    <section id="rollout">
+      <p class="section-kicker">09 · qualification sequence</p>
+      <h2>Soak, measure, qualify, then decide.</h2>
+      <p class="section-intro">The implementation sequence has landed. The remaining sequence promotes it through reversible production evidence; full hibernation stays disabled until the measured gates pass.</p>
+
+      <div class="rollout-grid">
+        <article class="rollout"><span class="phase">LOCAL COMPLETE</span><h3>Protocol foundation</h3><p>State derivation, dormant consumers, the publisher barrier, archive recovery, accounting, and deterministic fault evidence are implemented.</p></article>
+        <article class="rollout"><span class="phase">EXTERNAL 1</span><h3>Observe-only soak</h3><p>Compare predicted transitions, vetoes, and savings with operators and real traffic for at least one full business cycle.</p></article>
+        <article class="rollout"><span class="phase">EXTERNAL 2</span><h3>Dormant-consumer pilot</h3><p>Enable one low-risk queue class, retain streams, and keep the instant always-active rollback.</p></article>
+        <article class="rollout"><span class="phase">SLO GATE</span><h3>Measure activation</h3><p>Set pass budgets for activation latency, backlog recovery, timeout rate, and exact terminal accounting.</p></article>
+        <article class="rollout"><span class="phase">INTENDED ENV</span><h3>Repeat across failure domains</h3><p>Use independent machines, the intended object store, and production network paths before enabling stream hibernation.</p></article>
+        <article class="rollout"><span class="phase">ROLLBACK</span><h3>Reconcile active</h3><p>Disable automation, bump generation, materialize all declared streams and consumers, and wait for fleet-wide ready acknowledgement.</p></article>
+      </div>
+
+      <h3 style="margin-top: 2rem">What should happen next</h3>
+      <div class="next-grid">
+        <article class="next-card"><span class="label">First</span><h3>Run the full-cycle soak</h3><p>Capture predicted state, veto labels, queue costs, traffic classes, and false-positive or false-negative transitions without mutating resources.</p></article>
+        <article class="next-card"><span class="label">Then</span><h3>Publish explicit pilot budgets</h3><p>Define activation, backlog, timeout, settlement, and rollback pass thresholds before enabling dormant mode.</p></article>
+        <article class="next-card"><span class="label">Before release</span><h3>Use the intended environment</h3><p>Repeat the signed evidence on independent machines against the intended object store and production routes.</p></article>
+        <article class="next-card"><span class="label">Decision</span><h3>Decide whether deletion pays</h3><p>Compare measured HA-asset savings with activation latency, archive cost, operational complexity, and added failure modes.</p></article>
+      </div>
+    </section>
+
+    <section id="handoff">
+      <p class="section-kicker">10 · machine-readable handoff</p>
+      <h2>The page now routes only external work.</h2>
+      <p class="section-intro">The embedded plan contains one open item. Completed implementation detail lives in the implementation audit and executable local suites instead of remaining as selectable tasks.</p>
+
+      <div class="handoff-grid">
+        <article class="panel agent-panel">
+          <h3>Follow-up protocol</h3>
+          <ol>
+            <li>Parse <code>script#agent-plan</code>; do not infer task status from styling.</li>
+            <li>Begin with <code>IQ-008.remaining_gates</code>; do not reopen the completed local implementation unless external evidence exposes a defect.</li>
+            <li>Preserve the passing local suites and exact accounting oracle while collecting production evidence.</li>
+            <li>Keep stream hibernation disabled until every external gate has an explicit passing artifact.</li>
+            <li>Update visible HTML, embedded JSON, artifact references, and the review date together when the gate changes.</li>
+          </ol>
+          <div class="agent-actions">
+            <button type="button" data-copy-plan>Copy plan JSON</button>
+            <button type="button" data-download-plan>Download plan JSON</button>
+            <button type="button" data-copy-prompt>Copy qualification prompt</button>
+          </div>
+          <div class="copy-status" aria-live="polite"></div>
+        </article>
+        <article class="panel">
+          <span class="label">Resolved policy</span>
+          <h3>Do not reopen settled design choices</h3>
+          <ul>
+            <li>Dormancy deletes and exactly recreates the durable consumer while retaining the stream.</li>
+            <li>Lifecycle-enabled publishers cannot bypass the materialization barrier.</li>
+            <li>Activation time is part of publisher success and its inherited deadline.</li>
+            <li>Expiry creates an explicit durable terminal record before source settlement.</li>
+            <li>Restore validates the archive and desired configuration before clearing its pointer.</li>
+            <li>S3 stores manifests and snapshots; JetStream remains the live broker.</li>
+          </ul>
+          <p><strong>The remaining product decision is empirical:</strong> whether measured HA-asset savings justify stream deletion after the soak and pilot meet their budgets.</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div>
+      <span><strong>celld idle queue lifecycle</strong> · remaining release gate · 2026-08-09</span>
+      <span>Schema: <code>celld.idle-queue-lifecycle/remaining-v1</code></span>
+    </div>
+  </footer>
+
+  <div class="toast" role="status" aria-live="polite"></div>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema": "celld.idle-queue-lifecycle/remaining-v1",
+    "updated_at": "2026-08-09",
+    "status": "external_gate",
+    "status_vocabulary": ["complete", "external_gate"],
+    "goal": "Reduce idle JetStream queue cost while preserving at-least-once delivery and the first wake-up publish.",
+    "decision": {
+      "default": "Keep the stream materialized and reduce consumer or worker resources after a fenced idle proof.",
+      "optional": "Delete the stream only after activation-aware publishing, durable archive operations, and bypass prevention are proven.",
+      "capacity": "Use soft alerts and hard reject-new backpressure; never silently evict unacknowledged work.",
+      "archive": "Store queue manifests and optional snapshots in S3; do not use S3 as the live broker."
+    },
+    "invariants": [
+      "The queue catalog outlives JetStream resources.",
+      "Acknowledged work is settled and historical retention is a separate archive concern.",
+      "Automatic hibernation requires zero pending, zero ACK-pending, and zero in-flight work.",
+      "A hibernated queue accepts no publish outside the activation barrier.",
+      "Capacity and expiry never cause silent loss.",
+      "Unknown or unverifiable lifecycle state fails closed."
+    ],
+    "states": ["active", "quiescing", "dormant", "archiving", "hibernated", "activating", "repair_required"],
+    "suggested_defaults": {
+      "idle_after": "30m",
+      "stable_observations": 3,
+      "archive_after": "7d",
+      "archive_enabled": false,
+      "hard_capacity_action": "discard_new_and_alert"
+    },
+    "work_items": [
+      {
+        "id": "IQ-002",
+        "priority": "P0",
+        "title": "Add the durable lifecycle record",
+        "status": "complete",
+        "completed_at": "2026-08-08",
+        "dependencies": [],
+        "acceptance_evidence": [
+          "CAS rejects stale controllers and operator repair rejects stale revision or generation guards.",
+          "A real policy-only reconcile advances lifecycle generation while reusing deploy-1 and leaving live resources unchanged.",
+          "Partial or corrupt bytes decode only as repair_required; reconcile seals corruption evidence and exact-guard repair restores active."
+        ],
+        "source_evidence": [
+          "crates/celld/queue/lifecycle.rs",
+          "crates/celld/queue/admin.rs",
+          "examples/nats-queue/run-provisioning-tests.sh"
+        ]
+      },
+      {
+        "id": "IQ-003",
+        "priority": "P0",
+        "title": "Build an observe-only idle detector",
+        "status": "complete",
+        "completed_at": "2026-08-08",
+        "dependencies": [],
+        "acceptance_evidence": [
+          "The pure detector receives observations by value and never writes lifecycle or JetStream state.",
+          "Every incomplete-evidence and safety veto has a stable reason label in status and OpenMetrics.",
+          "Three separated observation windows are required, with reset tests for flapping and clock regression."
+        ],
+        "source_evidence": [
+          "crates/celld/queue/lifecycle.rs",
+          "crates/celld/queue.rs",
+          "crates/celld/queue/status.rs",
+          "examples/nats-queue/run-demo.sh"
+        ]
+      },
+      {
+        "id": "IQ-004",
+        "priority": "P0",
+        "title": "Ship consumer dormancy",
+        "status": "complete",
+        "completed_at": "2026-08-08",
+        "dependencies": ["IQ-002", "IQ-003"],
+        "acceptance_evidence": [
+          "A signed fleet delivery fence completes before only the durable consumer is deleted; the primary stream and publish subject remain materialized.",
+          "The first controller-offline wake publish receives its JetStream persistence ACK before activation and retained-stream polling recovers the missed hint.",
+          "A second live-hint cycle preserves exact acknowledged-message accounting and lifecycle generation fencing in R1 and local R3.",
+          "The always-active rollback recreates and validates every opted consumer and resumes fleet delivery without changing the plan."
+        ],
+        "source_evidence": [
+          "crates/celld/queue/admin.rs",
+          "crates/celld/queue/lifecycle.rs",
+          "crates/celld/queue.rs",
+          "crates/celld/queue/status.rs",
+          "examples/nats-queue/run-distributed-control-tests.sh"
+        ]
+      },
+      {
+        "id": "IQ-005",
+        "priority": "P1",
+        "title": "Fence activation in the publisher",
+        "status": "complete",
+        "completed_at": "2026-08-08",
+        "dependencies": ["IQ-002", "IQ-004"],
+        "acceptance_evidence": [
+          "Every lifecycle-enabled publish obtains the sole ensure_materialized permit before touching the raw JetStream subject; archiving and hibernated states block before persistence, and invalid state fails closed.",
+          "Final event IDs are fixed before local enqueue and remain stable across caller and internal lost-ACK retries.",
+          "One inherited 100-600000 ms deadline bounds admission, persistence retries, materialization coalescing, activation polling, and result delivery; expiry returns QUEUE_TIMEOUT rather than false success.",
+          "R1 and local R3 prove one leader under 100 concurrent first publishers, one lifecycle generation advance, exactly 100 new stream sequences, and a deduplicated timed-out message that later settles once."
+        ],
+        "source_evidence": [
+          "crates/celld/js.rs",
+          "crates/celld/queue.rs",
+          "crates/celld/queue/status.rs",
+          "examples/nats-queue/run-distributed-control-tests.sh"
+        ]
+      },
+      {
+        "id": "IQ-006",
+        "priority": "P1",
+        "title": "Persist archive/delete/restore operations",
+        "status": "complete",
+        "completed_at": "2026-08-08",
+        "dependencies": ["IQ-002", "IQ-005"],
+        "acceptance_evidence": [
+          "Archive, delete, and restore persist every guarded phase and resume the same operation ID after an injected crash or expired-lease takeover.",
+          "Immutable chunks, manifest-last publication, SHA-256 verification, exact resource postconditions, and fail-closed repair prevent corrupt or stale archives from becoming ready.",
+          "R1 proves a lifecycle generation change after delete authorization and before the first destructive phase leaves the stream and consumer intact; MinIO plus a severable proxy proves the S3-compatible outage path."
+        ],
+        "source_evidence": [
+          "crates/celld/queue/hibernation.rs",
+          "crates/celld/queue/admin.rs",
+          "examples/nats-queue/run-lifecycle-tests.sh",
+          "examples/nats-queue/run-hibernation-s3-tests.sh"
+        ]
+      },
+      {
+        "id": "IQ-007",
+        "priority": "P1",
+        "title": "Complete capacity telemetry and terminal accounting",
+        "status": "complete",
+        "completed_at": "2026-08-08",
+        "dependencies": ["IQ-003"],
+        "acceptance_evidence": [
+          "Pure integer-boundary tests and the runnable demo prove a 70 percent warning, 90 percent critical threshold, and explicit recovery headroom before hard rejection.",
+          "Logical expiry requires a consumer and durably publishes a stable failure_kind=expired DLQ record before source settlement; native broker max-age deletion is disabled so accepted work cannot vanish without a terminal record.",
+          "Runtime JSON and OpenMetrics distinguish primary/DLQ capacity, expiry, ordinary DLQ transfer, hard capacity rejection, and dependency failures."
+        ],
+        "source_evidence": [
+          "crates/celld/queue/accounting.rs",
+          "crates/celld/queue/status.rs",
+          "crates/celld/queue.rs",
+          "examples/nats-queue/run-demo.sh"
+        ]
+      },
+      {
+        "id": "IQ-008",
+        "priority": "release_gate",
+        "title": "Prove transitions under failure",
+        "status": "external_gate",
+        "dependencies": ["IQ-004", "IQ-005", "IQ-006", "IQ-007"],
+        "local_transition_matrix": "complete",
+        "local_acceptance_evidence": [
+          "R1 and local R3 pass ACK/idle reset, publish-during-quiescing, 100-way dormant and hibernated activation, S3 validation loss, stale-lease takeover, corrupt operation fencing, and hibernated configuration change.",
+          "Local R3 kills the restored primary leader, elects a replacement, rejoins the killed replica from disk, resumes the same restore operation in one lifecycle generation, clears the archive pointer, and settles 100 publishers exactly once.",
+          "The R1 crash/resume harness passes every durable archive/delete/restore phase and each lifecycle-CAS/current-operation handoff; the MinIO fault harness passes the object-store outage boundary."
+        ],
+        "remaining_gates": [
+          "Production-shaped observe-only and dormant-mode soak over at least one full business cycle.",
+          "Pilot activation-latency and backlog-recovery SLOs with explicit pass budgets.",
+          "Independent-machine execution against the intended S3-compatible object store and production network paths."
+        ],
+        "source_evidence": [
+          "examples/nats-queue/run-distributed-control-tests.sh",
+          "examples/nats-queue/run-lifecycle-tests.sh",
+          "examples/nats-queue/run-hibernation-s3-tests.sh",
+          "crates/celld/queue/lifecycle.rs",
+          "crates/celld/queue/admin.rs",
+          "docs/queues/05-failure-domain-testing.md",
+          "docs/queues/IMPLEMENTATION-AUDIT.md"
+        ]
+      }
+    ],
+    "rollout": ["observe_only", "dormant_consumers", "activation_barrier", "hibernation_pilot", "capacity_automation"],
+    "completed_tasks": ["IQ-002", "IQ-003", "IQ-004", "IQ-005", "IQ-006", "IQ-007"],
+    "open_tasks": ["IQ-008"],
+    "next_action": "Run the IQ-008 production-shaped observe-only and dormant soak, publish explicit pilot SLO budgets, then repeat the evidence on independent machines against the intended object store and production network paths."
+  }
+  </script>
+
+  <script>
+    (() => {
+      "use strict";
+
+      const states = ["active", "quiescing", "dormant", "archiving", "hibernated", "activating"];
+      const stateLabels = {
+        active: "Active",
+        quiescing: "Quiescing",
+        dormant: "Dormant",
+        archiving: "Archiving",
+        hibernated: "Hibernated",
+        activating: "Activating"
+      };
+      const stateNotes = {
+        active: "observe traffic and queue health.",
+        quiescing: "pause new pulls and prove the drain barrier.",
+        dormant: "keep the stream; wait for traffic or an archive decision.",
+        archiving: "write and verify the immutable lifecycle manifest.",
+        hibernated: "hold the catalog identity; all publishes require activation.",
+        activating: "restore or reconcile resources, prove ready, then publish."
+      };
+      let currentState = "active";
+
+      const readout = document.querySelector(".sim-readout");
+      const renderState = () => {
+        document.querySelectorAll("[data-state]").forEach((node) =>
+          node.classList.toggle("active", node.dataset.state === currentState));
+        readout.innerHTML = `Current state: <b>${stateLabels[currentState]}</b> · ${stateNotes[currentState]}`;
+      };
+
+      document.querySelectorAll("[data-event]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const event = button.dataset.event;
+          if (event === "reset") currentState = "active";
+          else if (event === "idle" && currentState === "active") currentState = "quiescing";
+          else if (event === "dormant" && currentState === "quiescing") currentState = "dormant";
+          else if (event === "archive" && currentState === "dormant") currentState = "archiving";
+          else if (event === "verified" && currentState === "archiving") currentState = "hibernated";
+          else if (event === "traffic" && currentState === "dormant") currentState = "active";
+          else if (event === "traffic" && currentState === "hibernated") currentState = "activating";
+          else if (event === "ready" && currentState === "activating") currentState = "active";
+          renderState();
+        });
+      });
+
+      const policyForm = document.querySelector("[data-policy-form]");
+      const policySummary = document.querySelector("[data-policy-summary]");
+      policyForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const values = new FormData(policyForm);
+        const idle = values.get("idle");
+        const archive = values.get("archive");
+        const capacity = values.get("capacity");
+        const archiveText = archive === "disabled" ? "keep streams materialized" : `consider hibernation after ${archive}`;
+        policySummary.textContent = `Pilot preview: enter dormant after ${idle} of proven quiet; ${archiveText}; reject new publishes above ${capacity} GiB.`;
+      });
+
+      const planText = document.getElementById("agent-plan").textContent.trim();
+      const plan = JSON.parse(planText);
+      const prettyPlan = JSON.stringify(plan, null, 2);
+      const status = document.querySelector(".copy-status");
+      const toast = document.querySelector(".toast");
+      const announce = (message) => {
+        status.textContent = message;
+        toast.textContent = message;
+        toast.classList.add("show");
+        window.setTimeout(() => toast.classList.remove("show"), 1800);
+      };
+      const copy = async (text, message) => {
+        try {
+          await navigator.clipboard.writeText(text);
+          announce(message);
+        } catch (_) {
+          const area = document.createElement("textarea");
+          area.value = text;
+          area.setAttribute("readonly", "");
+          area.style.position = "fixed";
+          area.style.opacity = "0";
+          document.body.append(area);
+          area.select();
+          document.execCommand("copy");
+          area.remove();
+          announce(message);
+        }
+      };
+
+      document.querySelector("[data-copy-plan]").addEventListener("click", () => copy(prettyPlan, "Plan JSON copied."));
+      document.querySelector("[data-download-plan]").addEventListener("click", () => {
+        const blob = new Blob([prettyPlan + "\n"], { type: "application/json" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = "celld-idle-queue-lifecycle-remaining-gate.json";
+        link.click();
+        URL.revokeObjectURL(link.href);
+        announce("Plan JSON downloaded.");
+      });
+      document.querySelector("[data-copy-prompt]").addEventListener("click", () => {
+        const prompt = [
+          "Use docs/queues/IDLE-QUEUE-LIFECYCLE-PLAN.html as the authoritative IQ-008 qualification brief.",
+          "Parse script#agent-plan and begin with the external_gate work item; do not reopen completed local tasks unless external evidence exposes a defect.",
+          "Preserve deterministic transition tests and exact accounting while running the production-shaped soak, pilot SLO, and intended-environment gates.",
+          "Update visible HTML, embedded JSON, artifact references, and the review date together when status changes."
+        ].join(" ");
+        copy(prompt, "Qualification prompt copied.");
+      });
+      document.querySelector("[data-print]").addEventListener("click", () => window.print());
+    })();
+  </script>
+</body>
+</html>

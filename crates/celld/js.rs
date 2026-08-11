@@ -9,14 +9,22 @@
 //! async in JS, synchronous underneath — the ops are sync Rust, wrapped in
 //! `async` by the JS harness.
 use crate::asyncrt;
+use crate::host::{
+    AssetCallReq, DoCallReq, GateReq, HostServices, OutboundWsReq, QueueDispatchReq,
+    QueuePublishError, QueuePublishReq, RpcCallReq, SvcCallReq, SvcRpcReq, WsPull, WsPullReceiver,
+};
+use crate::host::{
+    FetchRequest, HttpChunkStream, HttpResponse, RequestId, RpcData, WsDispatch, WsIn, WsOut,
+};
+use crate::runtime::{CellActivityGuard, WorkerJob, WorkerPool};
 use crate::storage;
 use anyhow::{anyhow, Context, Result};
+use celld_queue_core::contracts::{QueueEventInput, QueueEventResult};
 use futures_util::StreamExt as _;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
 use v8::{ValueDeserializerHelper, ValueSerializerHelper};
@@ -31,349 +39,6 @@ macro_rules! exc {
     };
 }
 
-/// A cross-node dispatch: the isolate hit `env.NS.get(id)` for a cell this node
-/// does not own. The op hands this to the tokio runtime, which resolves the
-/// owner and HTTP-proxies the fetch, replying on `reply` (an async oneshot the
-/// async-op future awaits — the JS thread is never blocked).
-pub struct DoCallReq {
-    pub request_id: Option<RequestId>,
-    pub cancel: Option<tokio::sync::oneshot::Receiver<()>>,
-    pub scope: String,
-    pub name: Option<String>,
-    pub url: String,
-    pub method: String,
-    pub body: Vec<u8>,
-    pub headers: Vec<(String, String)>,
-    pub reply: tokio::sync::oneshot::Sender<Result<HttpResponse>>,
-}
-static DO_CALL_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<DoCallReq>> = OnceLock::new();
-
-/// An output-gate request for the co-hosted (same-isolate) Durable Object fast
-/// path. That path runs a resident DO's `fetch` inline, bypassing
-/// `dispatch_do_call` where the gate lives; the inline handler samples the
-/// cell's committed-write position and, on a write, asks the actor to hold the
-/// inline response here until the cell is durable. `position` is the sampled
-/// committed-write position (the same signal the routed gate uses).
-pub struct GateReq {
-    pub scope: String,
-    pub position: u64,
-    pub reply: tokio::sync::oneshot::Sender<Result<(), celld_logic::RequestError>>,
-}
-static GATE_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<GateReq>> = OnceLock::new();
-pub fn set_gate_tx(tx: tokio::sync::mpsc::UnboundedSender<GateReq>) {
-    let _ = GATE_TX.set(tx);
-}
-
-/// A service-binding call: `env.NAME.fetch()`. Unlike a Durable Object call
-/// there is no identity to resolve — any isolate running `script` will do — so
-/// the runtime hands this straight to that script's worker pool.
-pub struct SvcCallReq {
-    /// Fires when the caller's request signal aborts, so the router stops
-    /// waiting on the target instead of leaving the call outstanding.
-    pub cancel: Option<tokio::sync::oneshot::Receiver<()>>,
-    pub script: String,
-    pub url: String,
-    pub method: String,
-    pub body: Vec<u8>,
-    pub headers: Vec<(String, String)>,
-    pub reply: tokio::sync::oneshot::Sender<Result<HttpResponse>>,
-}
-static SVC_CALL_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<SvcCallReq>> = OnceLock::new();
-
-/// A Worker assets-binding call. The script name selects the immutable asset
-/// index loaded for that Worker; unlike ingress this never falls back into the
-/// Worker and therefore cannot recurse.
-pub struct AssetCallReq {
-    pub script: String,
-    pub url: String,
-    pub method: String,
-    pub headers: Vec<(String, String)>,
-    pub reply: tokio::sync::oneshot::Sender<Result<HttpResponse>>,
-}
-static ASSET_CALL_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<AssetCallReq>> = OnceLock::new();
-
-/// A queue producer call from `env.NAME.send()` or `sendBatch()`. Payloads are
-/// JSON-encoded and size-checked before the selected backend persists them.
-pub struct QueuePublishReq {
-    pub id: String,
-    pub queue: String,
-    pub messages: Vec<Vec<u8>>,
-    /// Final NATS message IDs, derived once at the binding boundary and kept
-    /// unchanged through materialization waits and ambiguous publish retries.
-    pub event_ids: Vec<String>,
-    /// One absolute deadline inherited by admission, persistence, retries,
-    /// and any backend-specific materialization barrier.
-    pub deadline: tokio::time::Instant,
-    pub reply: tokio::sync::oneshot::Sender<Result<(), QueuePublishError>>,
-    pub(crate) metrics: crate::queue::QueueRequestMetricGuard,
-    /// Holds the publisher's byte budget until persistence or failure settles.
-    pub pending_bytes: tokio::sync::OwnedSemaphorePermit,
-}
-
-/// A backend-neutral queue delivery passed to a Worker's native `queue()`
-/// handler. Bodies remain JSON-only until the producer binding grows
-/// structured-clone support.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueueEventInput {
-    pub queue: String,
-    pub messages: Vec<QueueEventMessage>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueueEventMessage {
-    pub id: String,
-    #[serde(rename = "timestamp")]
-    pub timestamp_ms: i64,
-    pub attempts: u32,
-    pub body: serde_json::Value,
-}
-
-/// Explicit decisions staged by the Worker plus the final handler outcome.
-/// Backends apply the handler outcome only to messages absent from both
-/// explicit lists.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueueEventResult {
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure_kind: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub failure_detail: Option<String>,
-    #[serde(default)]
-    pub explicit_acks: Vec<String>,
-    #[serde(default)]
-    pub explicit_retries: Vec<QueueRetryDecision>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QueueRetryDecision {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delay_seconds: Option<u32>,
-}
-
-/// Trusted host dispatch used only by the embedded queue Worker's private
-/// binding. Ordinary Workers have no authorization entries for this op.
-pub struct QueueDispatchReq {
-    pub queue: String,
-    pub script: String,
-    pub input: QueueEventInput,
-    pub reply: tokio::sync::oneshot::Sender<Result<QueueEventResult>>,
-}
-
-static QUEUE_DISPATCH_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<QueueDispatchReq>> =
-    OnceLock::new();
-
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct QueuePublishError {
-    pub code: &'static str,
-    pub message: String,
-    pub retryable: bool,
-}
-
-impl QueuePublishError {
-    pub fn new(code: &'static str, message: impl Into<String>, retryable: bool) -> Self {
-        Self {
-            code,
-            message: message.into(),
-            retryable,
-        }
-    }
-}
-
-impl std::fmt::Display for QueuePublishError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let payload = serde_json::to_string(self).map_err(|_| std::fmt::Error)?;
-        write!(formatter, "__CELLD_QUEUE_ERROR__:{payload}")
-    }
-}
-
-#[derive(Clone)]
-struct QueuePublisher {
-    tx: tokio::sync::mpsc::Sender<QueuePublishReq>,
-    pending: Arc<tokio::sync::Semaphore>,
-    id_prefix: Arc<str>,
-    request_timeout: Duration,
-    status: crate::queue::QueueRuntimeStatus,
-}
-
-static QUEUE_PUBLISHER: OnceLock<QueuePublisher> = OnceLock::new();
-static QUEUE_PUBLISH_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-
-/// An RPC call on a named `WorkerEntrypoint` of another script. Arguments and
-/// the result cross as V8 structured-clone bytes.
-pub struct SvcRpcReq {
-    pub script: String,
-    pub entrypoint: String,
-    pub method: String,
-    pub args: Vec<u8>,
-    pub reply: tokio::sync::oneshot::Sender<Result<Vec<u8>>>,
-}
-static SVC_RPC_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<SvcRpcReq>> = OnceLock::new();
-pub fn set_svc_rpc_tx(tx: tokio::sync::mpsc::UnboundedSender<SvcRpcReq>) {
-    let _ = SVC_RPC_TX.set(tx);
-}
-pub fn set_svc_call_tx(tx: tokio::sync::mpsc::UnboundedSender<SvcCallReq>) {
-    let _ = SVC_CALL_TX.set(tx);
-}
-pub fn set_asset_call_tx(tx: tokio::sync::mpsc::UnboundedSender<AssetCallReq>) {
-    let _ = ASSET_CALL_TX.set(tx);
-}
-pub fn set_queue_publisher(
-    tx: tokio::sync::mpsc::Sender<QueuePublishReq>,
-    pending: Arc<tokio::sync::Semaphore>,
-    id_prefix: Arc<str>,
-    request_timeout: Duration,
-    status: crate::queue::QueueRuntimeStatus,
-) -> bool {
-    QUEUE_PUBLISHER
-        .set(QueuePublisher {
-            tx,
-            pending,
-            id_prefix,
-            request_timeout,
-            status,
-        })
-        .is_ok()
-}
-pub fn set_queue_dispatch_tx(tx: tokio::sync::mpsc::UnboundedSender<QueueDispatchReq>) {
-    let _ = QUEUE_DISPATCH_TX.set(tx);
-}
-pub fn set_do_call_tx(tx: tokio::sync::mpsc::UnboundedSender<DoCallReq>) {
-    let _ = DO_CALL_TX.set(tx);
-}
-
-/// Hand a Durable Object call to the dispatcher. Public HTTP ingress uses the
-/// same queue a Worker's `env.NAME.get(id).fetch()` does, so both resolve
-/// ownership, forward, and redispatch by one policy rather than two.
-#[must_use]
-pub fn submit_do_call(call: DoCallReq) -> bool {
-    DO_CALL_TX.get().is_some_and(|tx| tx.send(call).is_ok())
-}
-
-/// The arm-time wake-entry gate, output-gate style (matching Durable
-/// Objects): `setAlarm()` resolves optimistically on the committed local
-/// write — it never yields the cell's event scheduling to remote I/O — and
-/// the cell's response edge is withheld until every pending wake-entry PUT
-/// has landed. Invariant: an arm the caller has OBSERVED acknowledged
-/// (received the response) is covered by a durable entry.
-pub struct ArmGate {
-    pub bucket: crate::bucket::Bucket,
-    pub flusher: Arc<crate::wake::WakeFlusher>,
-}
-static ARM_GATE: OnceLock<ArmGate> = OnceLock::new();
-pub fn set_arm_gate(gate: ArmGate) {
-    let _ = ARM_GATE.set(gate);
-}
-
-/// Whether this node still holds a wake entry for `cell`.
-pub fn wake_entry_tracked(cell: &str) -> bool {
-    ARM_GATE.get().is_some_and(|gate| gate.flusher.tracks(cell))
-}
-
-/// Adopt the wake entry a restored alarm implies, so consuming that alarm
-/// deletes it rather than orphaning it.
-pub fn adopt_wake_entry(cell: &str, at_ms: i64) {
-    if let Some(gate) = ARM_GATE.get() {
-        gate.flusher.adopt(cell, at_ms);
-    }
-}
-
-/// Bring the bucket's wake entry for `cell` into line with its alarm.
-///
-/// Arming writes an entry; something has to take it away again once the alarm
-/// has been consumed, or the entry outlives its alarm and every later due scan
-/// finds it and wakes a cell with nothing to do. `consume_durable` gates that
-/// final delete on the consuming commit being replicated -- removing the hint
-/// while the commit that consumed the alarm is still only local would lose
-/// both the alarm and the record that could have revived it.
-pub async fn reconcile_wake_entry(cell: &str, next_alarm_ms: i64, consume_durable: bool) {
-    let Some(gate) = ARM_GATE.get() else {
-        return;
-    };
-    gate.flusher
-        .reconcile(&gate.bucket, cell, next_alarm_ms, consume_durable)
-        .await;
-}
-
-type ArmGateRx = tokio::sync::oneshot::Receiver<Result<(), String>>;
-static PENDING_ARM_GATES: OnceLock<Mutex<HashMap<String, Vec<ArmGateRx>>>> = OnceLock::new();
-fn pending_arm_gates() -> &'static Mutex<HashMap<String, Vec<ArmGateRx>>> {
-    PENDING_ARM_GATES.get_or_init(Default::default)
-}
-
-/// A committed alarm tightened the durable wake bound: launch the entry PUT
-/// and register it against the cell's output gate. No-op when the bound
-/// already covers it or no gate is configured (unit tests).
-fn spawn_arm_gate(cell: &str, at_ms: i64) {
-    let Some(gate) = ARM_GATE.get() else { return };
-    let Some(celld_logic::wake::Op::Put { key, due_ms }) = gate.flusher.arm_op(cell, at_ms) else {
-        return;
-    };
-    let cell_ = cell.to_string();
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    {
-        let mut pending = pending_arm_gates().lock().unwrap();
-        let gates = pending.entry(cell_.clone()).or_default();
-        // Arms with no response edge to drain them (alarm handlers,
-        // WebSocket events) must not accumulate: drop already-settled gates.
-        gates.retain_mut(|gate| {
-            matches!(
-                gate.try_recv(),
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
-            )
-        });
-        gates.push(rx);
-    }
-    asyncrt::op_handle().spawn(async move {
-        let gate = ARM_GATE.get().unwrap();
-        // The core may have demanded this PUT because the tracked entry's
-        // consume-delete is already on the wire; the PUT must land after
-        // that delete, not race it (S3 orders concurrent same-key writes
-        // arbitrarily).
-        gate.flusher.await_no_inflight_delete(&cell_).await;
-        let body = format!("{{\"cell\":{cell_:?},\"due_ms\":{due_ms}}}");
-        let result = gate
-            .bucket
-            .put(&key, body.into_bytes())
-            .await
-            .map(|_| gate.flusher.confirm_arm(&cell_, due_ms, key))
-            .map_err(|e| format!("setAlarm wake entry: {e}"));
-        let _ = tx.send(result);
-    });
-}
-
-/// Await the cell's pending wake-entry PUTs — the output-gate drain a
-/// response edge performs before releasing its reply. An error means an arm
-/// the response would acknowledge is not durably covered; the caller must
-/// fail the response rather than lie (the flusher retries the entry).
-pub async fn drain_arm_gates(cell: &str) -> Result<(), String> {
-    let gates = pending_arm_gates().lock().unwrap().remove(cell);
-    let Some(gates) = gates else { return Ok(()) };
-    for gate in gates {
-        match gate.await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Err("wake-entry gate task dropped".into()),
-        }
-    }
-    Ok(())
-}
-
-pub type RequestId = u128;
-
-#[derive(Clone, Copy)]
-pub struct FetchRequest<'a> {
-    pub url: &'a str,
-    pub method: &'a str,
-    pub body: &'a [u8],
-    pub headers: &'a [(String, String)],
-    pub request_id: Option<RequestId>,
-}
-
 /// Allocate an id for an ingress or service-binding request so it can be
 /// aborted mid-flight.
 pub fn next_request_id() -> RequestId {
@@ -382,13 +47,6 @@ pub fn next_request_id() -> RequestId {
 
 static NEXT_DO_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static DO_REQUEST_PROCESS_PREFIX: OnceLock<u64> = OnceLock::new();
-static DO_CALL_CANCELS: OnceLock<
-    std::sync::Mutex<HashMap<RequestId, tokio::sync::oneshot::Sender<()>>>,
-> = OnceLock::new();
-fn do_call_cancels(
-) -> &'static std::sync::Mutex<HashMap<RequestId, tokio::sync::oneshot::Sender<()>>> {
-    DO_CALL_CANCELS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-}
 
 fn next_do_request_id() -> RequestId {
     let prefix = *DO_REQUEST_PROCESS_PREFIX.get_or_init(|| {
@@ -408,78 +66,24 @@ pub fn parse_request_id(value: &str) -> Option<RequestId> {
     u128::from_str_radix(value, 16).ok()
 }
 
-struct DoCallCancelGuard(RequestId);
+struct DoCallCancelGuard {
+    request_id: RequestId,
+    runtime_state: Arc<ActorRuntimeState>,
+}
 
 impl Drop for DoCallCancelGuard {
     fn drop(&mut self) {
-        do_call_cancels().lock().unwrap().remove(&self.0);
+        self.runtime_state
+            .do_call_cancels
+            .lock()
+            .unwrap()
+            .remove(&self.request_id);
     }
-}
-
-/// An RPC payload crossing the host boundary. JS stubs marshal by V8
-/// structured clone (`V8`); the legacy cross-node JSON envelope and the test
-/// harness use `Json`. `__dispatchRpc` answers in the flavor it was asked in.
-pub enum RpcData {
-    Json(String),
-    V8(Vec<u8>),
 }
 
 /// A native Durable Object RPC call (`stub.someMethod(...args)`).
 /// Routing/activation is identical to fetch calls.
-pub struct RpcCallReq {
-    pub scope: String,
-    pub name: Option<String>,
-    pub method: String,
-    pub args: RpcData,
-    pub reply: tokio::sync::oneshot::Sender<Result<RpcData>>,
-}
-static RPC_CALL_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<RpcCallReq>> = OnceLock::new();
-pub fn set_rpc_call_tx(tx: tokio::sync::mpsc::UnboundedSender<RpcCallReq>) {
-    let _ = RPC_CALL_TX.set(tx);
-}
-
-pub struct OutboundWsReq {
-    pub scope: String,
-    pub id: u64,
-    pub url: String,
-    pub protocols: Vec<String>,
-    /// Present for an isolate-polled (Worker) socket. Created and registered
-    /// on the JS thread before the request is sent, so `__ws_next` can never
-    /// run ahead of its own queue.
-    pub pull: Option<WsPullSender>,
-    /// Extra request headers, for the `fetch()` upgrade form.
-    pub headers: Vec<(String, String)>,
-    /// A `fetch()` upgrade wants the whole handshake outcome, including the
-    /// ordinary response a server that declines to upgrade sent instead.
-    pub want_response: bool,
-    pub reply: tokio::sync::oneshot::Sender<Result<OutboundWsOpen>>,
-}
-
-/// The ordinary HTTP response a server sent instead of upgrading. `fetch()`
-/// returns it verbatim rather than turning it into a connection error.
-pub struct DeclinedUpgrade {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-}
-
-/// What an outbound handshake produced.
-pub struct OutboundWsOpen {
-    pub protocol: Option<String>,
-    pub declined: Option<DeclinedUpgrade>,
-}
-static OUTBOUND_WS_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<OutboundWsReq>> =
-    OnceLock::new();
-pub fn set_outbound_ws_tx(tx: tokio::sync::mpsc::UnboundedSender<OutboundWsReq>) {
-    let _ = OUTBOUND_WS_TX.set(tx);
-}
-
 static NEXT_TIMER_ID: AtomicU64 = AtomicU64::new(1);
-static TIMER_CANCELS: OnceLock<std::sync::Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>> =
-    OnceLock::new();
-fn timer_cancels() -> &'static std::sync::Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>> {
-    TIMER_CANCELS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-}
 static NEXT_HTTP_STREAM_ID: AtomicU64 = AtomicU64::new(1);
 enum HttpStreamSource {
     Response(reqwest::Response),
@@ -519,21 +123,6 @@ fn response_stream_writers() -> &'static std::sync::Mutex<HashMap<u64, ResponseS
     RESPONSE_STREAM_WRITERS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
 }
 
-pub type HttpChunkStream =
-    Pin<Box<dyn futures_util::Stream<Item = Result<Vec<u8>, String>> + Send>>;
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct WsTarget {
-    pub id: u64,
-    pub scope: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer_node: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer_addr: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub peer_epoch: Option<u64>,
-}
-
 /// Encode a cell/service response for the JS side. A text body crosses as a
 /// JS string (cheap, lossless), binary as a byte array, and a streaming body
 /// by id — serializing a Vec<u8> as a JSON number array is the dominant cost
@@ -559,21 +148,6 @@ fn encode_http_response(mut response: HttpResponse, ws_target: bool) -> String {
     obj.to_string()
 }
 
-pub struct HttpResponse {
-    pub status: u16,
-    pub body: Vec<u8>,
-    /// A final Worker response that directly forwards an outbound fetch body.
-    /// Main hands this reqwest stream to Axum without materializing it.
-    pub stream: Option<HttpChunkStream>,
-    pub headers: Vec<(String, String)>,
-    pub ws: Option<WsTarget>,
-    /// The cell's committed-write position after the handler ran, for a local
-    /// Durable Object request. The shell gates the response on durability when
-    /// this advanced past the cell's last seen position. `None` for responses
-    /// with no cell storage (Worker, asset, or proxied remote).
-    pub write_position: Option<u64>,
-}
-
 /// Jobs accepted by one resident cell isolate. While a handler awaits an
 /// outbound operation, the isolate may service another event, matching the
 /// Durable Objects event-loop semantics and allowing RPC call-backs (A→B→A).
@@ -591,6 +165,7 @@ pub enum CellJob {
     /// Run the worker's `export default fetch` INSIDE this cell isolate. When
     /// the worker routes `env.NS.get(id)` to a scope this isolate owns, the DO
     /// call resolves in-isolate, avoiding the `__do_call` host round trip.
+    #[allow(dead_code)]
     WorkerFetch {
         request_id: RequestId,
         url: String,
@@ -599,12 +174,12 @@ pub enum CellJob {
         headers: Vec<(String, String)>,
         /// Keeps the landing cell unavailable to another top-level Worker
         /// request until this event, including post-response work, is done.
-        inline_activity: crate::CellActivityGuard,
+        inline_activity: CellActivityGuard,
         /// If this job is observed while another event is already driving the
         /// landing isolate, run it on the ordinary stateless Worker pool. A
         /// Worker fetch cannot be nested in the same V8 isolate, but its DO
         /// calls may safely re-enter this cell through the normal host path.
-        fallback_workers: Arc<crate::WorkerPool>,
+        fallback_workers: Arc<WorkerPool>,
         reply: tokio::sync::oneshot::Sender<Result<HttpResponse>>,
     },
     Rpc {
@@ -645,42 +220,6 @@ pub enum CellJob {
     Shutdown,
 }
 
-/// Outbound WebSocket traffic from a DO's `ws.send`/`ws.close`. The host holds
-/// the socket in a task decoupled from the isolate (so the cell can hibernate
-/// while the socket lives); `ws.send` routes here by wsId.
-pub enum WsOut {
-    Text(String),
-    Binary(Vec<u8>),
-    Close(u16, String),
-}
-
-/// The result of delivering one `webSocketMessage`. `frames` are the outbound
-/// frames the handler produced, captured by the output gate; `write_position`
-/// is the cell's committed-write count after the handler when it advanced past
-/// where it stood before — i.e. the handler wrote, and its frames must be held
-/// until that position is durable. `None` means no write: flush the frames.
-pub struct WsDispatch {
-    pub frames: Vec<(u64, WsOut)>,
-    pub write_position: Option<u64>,
-}
-
-/// One inbound event on a socket the ISOLATE polls, rather than one the host
-/// pushes into a cell.
-///
-/// A Durable Object socket must survive between events and wake a hibernated
-/// cell, so its frames arrive as `CellJob`s. A Worker socket cannot work that
-/// way: the stateless pool has no addressable isolate, and `asyncrt`'s region
-/// aborts every pending op when the request ends. That is not a limitation to
-/// route around — it is exactly the lifetime Cloudflare gives a Worker socket,
-/// which lives and dies with its `IoContext`. So the isolate pulls, the same
-/// way it already pulls a streamed response body.
-pub enum WsPull {
-    Open(String),
-    Text(String),
-    Binary(Vec<u8>),
-    Close(u16, String, bool),
-}
-
 /// Tags for the byte frame `__ws_next` resolves with. A tagged buffer keeps a
 /// binary message on its fast path instead of base64 through a JSON envelope.
 const WS_PULL_TAG_TEXT: u8 = 0;
@@ -711,9 +250,6 @@ impl WsPull {
         framed
     }
 }
-
-pub type WsPullReceiver = tokio::sync::mpsc::UnboundedReceiver<WsPull>;
-pub type WsPullSender = tokio::sync::mpsc::UnboundedSender<WsPull>;
 
 /// One socket's inbound queue. Shared so an op can await it without holding
 /// the registry lock; one isolate polls a given socket serially.
@@ -776,10 +312,6 @@ fn ws_region_track(id: u64) {
         }
         WS_PULL_PENDING.with(|pending| pending.borrow_mut().push(id));
     });
-}
-pub enum WsIn {
-    Text(String),
-    Binary(Vec<u8>),
 }
 struct WsMeta {
     scope: String,
@@ -848,6 +380,7 @@ fn decrement_regular_ws(scope: &str) {
         counts.remove(scope);
     }
 }
+#[cfg_attr(not(celld_internal_tests), allow(dead_code))]
 pub fn has_regular_websocket(scope: &str) -> bool {
     regular_ws_counts()
         .lock()
@@ -1596,7 +1129,7 @@ fn handle_reentrant_job(
                 celld_logic::schedule::route_worker_fetch(true),
                 celld_logic::schedule::Route::RescheduleToPool,
             );
-            let _ = fallback_workers.send(crate::WorkerJob::Fetch {
+            let _ = fallback_workers.send(WorkerJob::Fetch {
                 queued_at: Instant::now(),
                 url,
                 method,
@@ -2034,6 +1567,46 @@ pub struct Compat {
     pub websocket_standard_binary_type: bool,
 }
 
+/// Derive the JS adapter's compatibility switches from manifest metadata.
+pub(crate) fn worker_compat(metadata: &serde_json::Value) -> Compat {
+    let flags = metadata
+        .get("compatibility_flags")
+        .and_then(serde_json::Value::as_array);
+    let has_flag = |name: &str| {
+        flags.is_some_and(|flags| {
+            flags
+                .iter()
+                .any(|flag| flag.as_str().is_some_and(|flag| flag == name))
+        })
+    };
+    let date = metadata
+        .get("compatibility_date")
+        .and_then(serde_json::Value::as_str);
+    let switch = |enable: &str, disable: &str, since: &str| {
+        if has_flag(enable) {
+            return true;
+        }
+        if has_flag(disable) {
+            return false;
+        }
+        date.is_some_and(|date| date >= since)
+    };
+    Compat {
+        delete_all_deletes_alarm: switch(
+            "delete_all_deletes_alarm",
+            "delete_all_preserves_alarm",
+            "2026-02-24",
+        ),
+        js_rpc: has_flag("js_rpc"),
+        fetcher_get_put_delete: !switch(
+            "fetcher_no_get_put_delete",
+            "fetcher_has_get_put_delete",
+            "2024-03-26",
+        ),
+        websocket_standard_binary_type: has_flag("websocket_standard_binary_type"),
+    }
+}
+
 pub struct WorkerConfig {
     src: String,
     script_name: String,
@@ -2168,6 +1741,7 @@ pub struct Worker {
     inner: Option<WorkerIsolate>,
     config: Arc<WorkerConfig>,
     owned: Arc<[String]>,
+    host_services: Arc<HostServices>,
 }
 
 pub struct WorkerIsolate {
@@ -2219,9 +1793,15 @@ enum EgressPolicy {
 struct ActorRuntimeState {
     termination: std::sync::Mutex<Option<ExecutionTermination>>,
     pending_puts: std::sync::Mutex<PendingPuts>,
+    do_call_cancels: std::sync::Mutex<HashMap<RequestId, tokio::sync::oneshot::Sender<()>>>,
+    timer_cancels: std::sync::Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,
     worker_exit_requested: AtomicBool,
     egress: EgressPolicy,
     queue_dispatch: HashSet<(String, String)>,
+}
+
+fn isolate_host_services(scope: &mut v8::PinScope) -> Option<Arc<HostServices>> {
+    scope.get_slot::<Arc<HostServices>>().cloned()
 }
 
 struct ExecutionTermination {
@@ -2337,14 +1917,22 @@ impl Worker {
     #[cfg(test)]
     pub fn load(options: WorkerConfigOptions, owned: &[String]) -> Result<Worker> {
         let config = Arc::new(WorkerConfig::new(options));
-        Self::load_config(config, owned)
+        Self::load_config(config, owned, HostServices::disconnected())
     }
 
-    pub fn load_config(config: Arc<WorkerConfig>, owned: &[String]) -> Result<Worker> {
-        Self::load_config_owned(config, Arc::from(owned.to_vec()))
+    pub fn load_config(
+        config: Arc<WorkerConfig>,
+        owned: &[String],
+        host_services: Arc<HostServices>,
+    ) -> Result<Worker> {
+        Self::load_config_owned(config, Arc::from(owned.to_vec()), host_services)
     }
 
-    fn load_config_owned(config: Arc<WorkerConfig>, owned: Arc<[String]>) -> Result<Worker> {
+    fn load_config_owned(
+        config: Arc<WorkerConfig>,
+        owned: Arc<[String]>,
+        host_services: Arc<HostServices>,
+    ) -> Result<Worker> {
         let src = config.src.as_str();
         let script_name = config.script_name.as_str();
         let do_classes = config.do_classes.as_slice();
@@ -2370,6 +1958,7 @@ impl Worker {
             Arc::as_ptr(&heap_limit_state) as *mut HeapLimitState as *mut std::ffi::c_void;
         isolate.set_slot(heap_limit_state);
         isolate.set_slot(runtime_state.clone());
+        isolate.set_slot(host_services.clone());
         isolate.add_near_heap_limit_callback(near_heap_limit, heap_limit_state_ptr);
         let (context, fetch, queue) = {
             v8::scope!(let hs, &mut isolate);
@@ -2522,6 +2111,7 @@ impl Worker {
             }),
             config,
             owned,
+            host_services,
         })
     }
 
@@ -2540,8 +2130,9 @@ impl Worker {
     fn reload_isolate(&mut self) -> Result<()> {
         let config = self.config.clone();
         let owned = self.owned.clone();
+        let host_services = self.host_services.clone();
         drop(self.inner.take());
-        let replacement = Self::load_config_owned(config, owned)?;
+        let replacement = Self::load_config_owned(config, owned, host_services)?;
         self.inner = replacement.inner;
         Ok(())
     }
@@ -3298,10 +2889,9 @@ fn op_svc_rpc(
     let method = args.get(2).to_rust_string_lossy(scope);
     let call_args = view_bytes(args.get(3)).unwrap_or_default();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let sent = SVC_RPC_TX
-        .get()
-        .map(|t| {
-            t.send(SvcRpcReq {
+    let sent = isolate_host_services(scope).is_some_and(|services| {
+        services
+            .submit_service_rpc(SvcRpcReq {
                 script,
                 entrypoint,
                 method,
@@ -3309,8 +2899,7 @@ fn op_svc_rpc(
                 reply: tx,
             })
             .is_ok()
-        })
-        .unwrap_or(false);
+    });
     let id = asyncrt::enqueue(async move {
         if !sent {
             return Err("no service binding channel".into());
@@ -3361,22 +2950,26 @@ fn op_svc_call_impl(
     let (request_id, cancel, cancel_guard) = if cancellable {
         let request_id = next_do_request_id();
         let (cancel_sender, cancel_receiver) = tokio::sync::oneshot::channel();
-        do_call_cancels()
+        let runtime_state = actor_runtime_state(scope);
+        runtime_state
+            .do_call_cancels
             .lock()
             .unwrap()
             .insert(request_id, cancel_sender);
         (
             Some(request_id),
             Some(cancel_receiver),
-            Some(DoCallCancelGuard(request_id)),
+            Some(DoCallCancelGuard {
+                request_id,
+                runtime_state,
+            }),
         )
     } else {
         (None, None, None)
     };
-    let sent = SVC_CALL_TX
-        .get()
-        .map(|t| {
-            t.send(SvcCallReq {
+    let sent = isolate_host_services(scope).is_some_and(|services| {
+        services
+            .submit_service_call(SvcCallReq {
                 cancel,
                 script,
                 url,
@@ -3386,8 +2979,7 @@ fn op_svc_call_impl(
                 reply: tx,
             })
             .is_ok()
-        })
-        .unwrap_or(false);
+    });
     let id = asyncrt::enqueue(async move {
         let _cancel_guard = cancel_guard;
         if !sent {
@@ -3557,7 +3149,7 @@ fn op_loader_load(
     }
     // Honor the WorkerCode's declared compatibility (workerd worker_compat
     // reads snake_case keys); Code Mode workers keep RPC on regardless.
-    let mut compat = crate::worker_compat(&serde_json::json!({
+    let mut compat = worker_compat(&serde_json::json!({
         "compatibility_date": code.get("compatibilityDate"),
         "compatibility_flags": code.get("compatibilityFlags"),
     }));
@@ -3582,11 +3174,14 @@ fn op_loader_load(
         .with_loader_env(loader_env)
         .with_loader_modules(loader_modules),
     );
+    let Some(host_services) = isolate_host_services(scope) else {
+        return loader_throw(scope, "worker loader: host services are unavailable");
+    };
     let (tx, rx) = std::sync::mpsc::channel::<LoaderJob>();
     loader_registry().lock().unwrap().insert(id, tx);
     std::thread::spawn(move || {
         asyncrt::init();
-        let mut w = match Worker::load_config(config, &[]) {
+        let mut w = match Worker::load_config(config, &[], host_services) {
             Ok(w) => w,
             Err(e) => return drain_loader_load_error(rx, &format!("{e}")),
         };
@@ -3773,17 +3368,15 @@ fn op_gate_write(
         .map(|n| n.value() as u64)
         .unwrap_or(0);
     let (tx, receive) = tokio::sync::oneshot::channel();
-    let sent = GATE_TX
-        .get()
-        .map(|gate| {
-            gate.send(GateReq {
+    let sent = isolate_host_services(scope).is_some_and(|services| {
+        services
+            .submit_gate(GateReq {
                 scope: cell,
                 position,
                 reply: tx,
             })
             .is_ok()
-        })
-        .unwrap_or(false);
+    });
     let id = asyncrt::enqueue(async move {
         if !sent {
             return Err("no output-gate channel".into());
@@ -3831,22 +3424,26 @@ fn op_do_call_impl(
     let (request_id, cancel, cancel_guard) = if cancellable {
         let request_id = next_do_request_id();
         let (cancel_sender, cancel_receiver) = tokio::sync::oneshot::channel();
-        do_call_cancels()
+        let runtime_state = actor_runtime_state(scope);
+        runtime_state
+            .do_call_cancels
             .lock()
             .unwrap()
             .insert(request_id, cancel_sender);
         (
             Some(request_id),
             Some(cancel_receiver),
-            Some(DoCallCancelGuard(request_id)),
+            Some(DoCallCancelGuard {
+                request_id,
+                runtime_state,
+            }),
         )
     } else {
         (None, None, None)
     };
-    let sent = DO_CALL_TX
-        .get()
-        .map(|t| {
-            t.send(DoCallReq {
+    let sent = isolate_host_services(scope).is_some_and(|services| {
+        services
+            .submit_do_call(DoCallReq {
                 request_id,
                 cancel,
                 scope: cell,
@@ -3858,8 +3455,7 @@ fn op_do_call_impl(
                 reply: tx,
             })
             .is_ok()
-        })
-        .unwrap_or(false);
+    });
     let id = asyncrt::enqueue(async move {
         let _cancel_guard = cancel_guard;
         if !sent {
@@ -3891,7 +3487,12 @@ fn op_do_call_cancel(
     let Some(request_id) = parse_request_id(&request_id) else {
         return;
     };
-    if let Some(cancel) = do_call_cancels().lock().unwrap().remove(&request_id) {
+    if let Some(cancel) = actor_runtime_state(scope)
+        .do_call_cancels
+        .lock()
+        .unwrap()
+        .remove(&request_id)
+    {
         let _ = cancel.send(());
     }
 }
@@ -3909,10 +3510,9 @@ fn op_rpc_call(
     let method = args.get(2).to_rust_string_lossy(scope);
     let args = RpcData::V8(view_bytes(args.get(3)).unwrap_or_default());
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let sent = RPC_CALL_TX
-        .get()
-        .map(|t| {
-            t.send(RpcCallReq {
+    let sent = isolate_host_services(scope).is_some_and(|services| {
+        services
+            .submit_rpc_call(RpcCallReq {
                 scope: cell,
                 name,
                 method,
@@ -3920,8 +3520,7 @@ fn op_rpc_call(
                 reply: tx,
             })
             .is_ok()
-        })
-        .unwrap_or(false);
+    });
     let id = asyncrt::enqueue(async move {
         if !sent {
             return Err("no RPC channel".into());
@@ -4026,9 +3625,9 @@ fn op_asset_fetch(
     let headers: Vec<(String, String)> =
         serde_json::from_str(&args.get(3).to_rust_string_lossy(scope)).unwrap_or_default();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let sent = ASSET_CALL_TX.get().is_some_and(|sender| {
-        sender
-            .send(AssetCallReq {
+    let sent = isolate_host_services(scope).is_some_and(|services| {
+        services
+            .submit_asset_call(AssetCallReq {
                 script,
                 url,
                 method,
@@ -4098,10 +3697,9 @@ fn op_queue_dispatch(
         (true, Err(error)) => asyncrt::enqueue(async move { Err::<String, String>(error) }),
         (true, Ok(input)) => {
             let (tx, rx) = tokio::sync::oneshot::channel();
-            let sent = QUEUE_DISPATCH_TX.get().is_some_and(|sender| {
-                sender
-                    .send(QueueDispatchReq {
-                        queue,
+            let sent = isolate_host_services(scope).is_some_and(|services| {
+                services
+                    .submit_queue_dispatch(QueueDispatchReq {
                         script,
                         input,
                         reply: tx,
@@ -4167,7 +3765,10 @@ fn op_queue_send(
             })
             .collect()
     })();
-    let publisher = QUEUE_PUBLISHER.get().cloned();
+    let host_services = isolate_host_services(scope);
+    let publisher = host_services
+        .as_ref()
+        .and_then(|services| services.queue_publisher());
     let id = match parsed {
         Err(error) => asyncrt::enqueue(async move {
             if let Some(publisher) = publisher {
@@ -4188,6 +3789,14 @@ fn op_queue_send(
                     QueuePublishError::new(
                         "QUEUE_CONFIGURATION",
                         "no queue publisher is configured",
+                        false,
+                    )
+                    .to_string()
+                })?;
+                let host_services = host_services.ok_or_else(|| {
+                    QueuePublishError::new(
+                        "QUEUE_CONFIGURATION",
+                        "queue host services are unavailable",
                         false,
                     )
                     .to_string()
@@ -4223,7 +3832,7 @@ fn op_queue_send(
                             )
                             .to_string()
                         })?;
-                    let sequence = QUEUE_PUBLISH_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+                    let sequence = host_services.next_queue_publish_sequence();
                     let id = format!("{}-{sequence}", publisher.id_prefix);
                     let event_ids = (0..messages.len())
                         .map(|index| {
@@ -4260,13 +3869,12 @@ fn op_queue_send(
                         .to_string()
                     })?;
                     enqueue.send(QueuePublishReq {
-                        id,
                         queue: queue.clone(),
                         messages,
                         event_ids,
                         deadline,
                         reply: tx,
-                        pending_bytes: permit,
+                        _pending_bytes: permit,
                         metrics,
                     });
                     submitted = true;
@@ -4609,13 +4217,22 @@ fn op_timer(
     let timer_id = args.get(0).integer_value(scope).unwrap_or(0).max(0) as u64;
     let ms = args.get(1).number_value(scope).unwrap_or(0.0).max(0.0) as u64;
     let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel();
-    timer_cancels().lock().unwrap().insert(timer_id, cancel_tx);
+    let runtime_state = actor_runtime_state(scope);
+    runtime_state
+        .timer_cancels
+        .lock()
+        .unwrap()
+        .insert(timer_id, cancel_tx);
     let id = asyncrt::enqueue(async move {
         tokio::select! {
             _ = tokio::time::sleep(std::time::Duration::from_millis(ms)) => {}
             _ = &mut cancel_rx => {}
         }
-        timer_cancels().lock().unwrap().remove(&timer_id);
+        runtime_state
+            .timer_cancels
+            .lock()
+            .unwrap()
+            .remove(&timer_id);
         Ok(String::new())
     });
     let p = promise_for(scope, id);
@@ -4637,7 +4254,12 @@ fn op_timer_cancel(
     _rv: v8::ReturnValue<v8::Value>,
 ) {
     let timer_id = args.get(0).integer_value(scope).unwrap_or(0).max(0) as u64;
-    if let Some(cancel) = timer_cancels().lock().unwrap().remove(&timer_id) {
+    if let Some(cancel) = actor_runtime_state(scope)
+        .timer_cancels
+        .lock()
+        .unwrap()
+        .remove(&timer_id)
+    {
         let _ = cancel.send(());
     }
 }
@@ -5643,9 +5265,9 @@ fn op_ws_upgrade(
         pull_tx
     });
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let sent = OUTBOUND_WS_TX.get().is_some_and(|sender| {
-        sender
-            .send(OutboundWsReq {
+    let sent = isolate_host_services(scope).is_some_and(|services| {
+        services
+            .submit_outbound_websocket(OutboundWsReq {
                 scope: cell,
                 id,
                 url,
@@ -5741,9 +5363,9 @@ fn op_ws_connect(
         pull_tx
     });
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let sent = OUTBOUND_WS_TX.get().is_some_and(|sender| {
-        sender
-            .send(OutboundWsReq {
+    let sent = isolate_host_services(scope).is_some_and(|services| {
+        services
+            .submit_outbound_websocket(OutboundWsReq {
                 scope: cell,
                 id,
                 url,
@@ -6163,6 +5785,50 @@ fn op_process_exit(
     scope.terminate_execution();
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_CONSOLE_CAPTURE: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+struct TestConsoleCapture {
+    active: bool,
+}
+
+#[cfg(test)]
+impl TestConsoleCapture {
+    fn begin() -> Self {
+        TEST_CONSOLE_CAPTURE.with(|capture| {
+            let mut capture = capture.borrow_mut();
+            assert!(capture.is_none(), "a console capture is already active");
+            *capture = Some(Vec::new());
+        });
+        Self { active: true }
+    }
+
+    fn finish(mut self) -> Vec<String> {
+        let messages = TEST_CONSOLE_CAPTURE.with(|capture| {
+            capture
+                .borrow_mut()
+                .take()
+                .expect("no console capture is active")
+        });
+        self.active = false;
+        messages
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestConsoleCapture {
+    fn drop(&mut self) {
+        if self.active {
+            TEST_CONSOLE_CAPTURE.with(|capture| {
+                capture.borrow_mut().take();
+            });
+        }
+    }
+}
+
 fn op_log(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
@@ -6171,7 +5837,14 @@ fn op_log(
     let msg: Vec<String> = (0..args.length())
         .map(|i| args.get(i).to_rust_string_lossy(scope))
         .collect();
-    tracing::info!(target: "cell_console", "{}", msg.join(" "));
+    let message = msg.join(" ");
+    #[cfg(test)]
+    TEST_CONSOLE_CAPTURE.with(|capture| {
+        if let Some(capture) = capture.borrow_mut().as_mut() {
+            capture.push(message.clone());
+        }
+    });
+    tracing::info!(target: "cell_console", "{message}");
 }
 fn op_heap_limit_excessively_exceeded(
     scope: &mut v8::PinScope,
@@ -6363,7 +6036,11 @@ fn op_storage_transaction_control(
         Err(error) => throw_storage_error(scope, "transaction", error),
         // An outermost commit published a dirty alarm: register its
         // wake-entry PUT against the cell's output gate.
-        Ok(Some(at)) if at >= 0 => spawn_arm_gate(&cell, at),
+        Ok(Some(at)) if at >= 0 => {
+            if let Some(services) = isolate_host_services(scope) {
+                services.spawn_arm_gate(&cell, at);
+            }
+        }
         Ok(_) => {}
     }
 }
@@ -6979,7 +6656,11 @@ fn op_alarm_set(
         // Committed immediately: register the wake-entry PUT against the
         // cell's output gate. Inside an explicit transaction (`Ok(None)`)
         // the gate registers at that transaction's commit instead.
-        Ok(Some(committed)) if committed >= 0 => spawn_arm_gate(&s, committed),
+        Ok(Some(committed)) if committed >= 0 => {
+            if let Some(services) = isolate_host_services(scope) {
+                services.spawn_arm_gate(&s, committed);
+            }
+        }
         Ok(_) => {}
     }
 }
@@ -8581,7 +8262,8 @@ export default {
             }"#
             .to_string(),
         ));
-        let mut worker = Worker::load_config(Arc::new(config), &[]).unwrap();
+        let mut worker =
+            Worker::load_config(Arc::new(config), &[], HostServices::disconnected()).unwrap();
         let body = fetch_json(&mut worker);
         let expected_id = &crate::build_metadata::current().id;
 
@@ -8591,6 +8273,47 @@ export default {
         assert_eq!(body["frozen"], true);
         assert_eq!(body["moduleUserValue"], true);
         assert_eq!(body["configuredAliasAbsent"], true);
+    }
+
+    #[test]
+    fn version_metadata_example_logs_both_binding_names() {
+        init_engine_for_tests();
+        let project: serde_json::Value = serde_json::from_str(include_str!(
+            "../../examples/version-metadata/wrangler.jsonc"
+        ))
+        .unwrap();
+        let alias = project["version_metadata"]["binding"].as_str().unwrap();
+        assert_eq!(alias, "CF_VERSION_METADATA");
+
+        let source = include_str!("../../examples/version-metadata/index.js");
+        let mut worker_options = options(source, Some(alias));
+        worker_options.do_classes.clear();
+        worker_options.bindings.clear();
+
+        let console_capture = TestConsoleCapture::begin();
+        let mut worker = Worker::load(worker_options, &[]).unwrap();
+        let console = console_capture.finish();
+        let metadata = crate::build_metadata::current();
+        let encoded = serde_json::to_string(&serde_json::json!({
+            "id": metadata.id,
+            "tag": metadata.tag,
+            "timestamp": metadata.timestamp,
+        }))
+        .unwrap();
+
+        assert_eq!(
+            console,
+            vec![
+                format!("env.CELLD_VERSION_METADATA {encoded}"),
+                format!("env.CF_VERSION_METADATA {encoded}"),
+            ]
+        );
+
+        let body = fetch_json(&mut worker);
+        assert_eq!(body["celld"]["id"], metadata.id);
+        assert_eq!(body["cloudflare"]["id"], metadata.id);
+        assert_eq!(body["sameObject"], true);
+        assert_eq!(body["frozen"], true);
     }
 }
 

@@ -1,0 +1,628 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Agent-ready plan to thin celld main.rs, establish an internal composition root, centralize startup configuration, and replace JavaScript host globals with injected capabilities.">
+  <title>celld · composition root and host contracts plan</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f2f0e9;
+      --panel: #fffefa;
+      --ink: #192127;
+      --muted: #5e686d;
+      --navy: #172e43;
+      --indigo: #4355a3;
+      --indigo-soft: #e5e8f8;
+      --cyan: #147e88;
+      --cyan-soft: #dceff0;
+      --green: #26735d;
+      --green-soft: #dff0e9;
+      --amber: #a4611d;
+      --amber-soft: #f7e7cf;
+      --red: #994a43;
+      --red-soft: #f5dfdc;
+      --line: rgb(25 33 39 / 15%);
+      --shadow: 0 18px 48px rgb(26 38 50 / 9%);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 7% 7%, rgb(67 85 163 / 10%), transparent 29rem),
+        radial-gradient(circle at 92% 18%, rgb(20 126 136 / 9%), transparent 27rem),
+        var(--paper);
+      font: 16px/1.62 var(--sans);
+    }
+    a { color: var(--indigo); text-underline-offset: .17em; }
+    a:hover { color: var(--cyan); }
+    code { font-family: var(--mono); }
+    :not(pre) > code { padding: .12rem .33rem; border-radius: .32rem; background: rgb(25 33 39 / 7%); }
+    pre { margin: 0; padding: 1rem; overflow: auto; border-radius: .72rem; color: #edf5fa; background: #172b3d; font: .82rem/1.55 var(--mono); white-space: pre-wrap; }
+    button, .button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.65rem; padding: .62rem .88rem; border: 1px solid currentColor; border-radius: .52rem; color: inherit; background: transparent; font: inherit; font-weight: 760; text-decoration: none; cursor: pointer; }
+    button:hover, .button:hover { transform: translateY(-1px); }
+    .button.primary, button.primary { color: white; border-color: var(--navy); background: var(--navy); }
+    .skip-link { position: fixed; left: .7rem; top: .7rem; z-index: 30; transform: translateY(-180%); padding: .55rem .8rem; color: white; background: var(--navy); }
+    .skip-link:focus { transform: none; }
+    .wrap { width: min(1160px, calc(100% - 2rem)); margin-inline: auto; }
+    header { padding: 4.9rem 0 3.5rem; color: white; background: linear-gradient(122deg, #172e43, #344779 58%, #147e88); }
+    .eyebrow, .section-kicker, .task-id { display: block; margin: 0 0 .72rem; color: #aab8ff; font: 800 .74rem/1.2 var(--mono); letter-spacing: .13em; text-transform: uppercase; }
+    h1, h2 { font-family: Georgia, "Times New Roman", serif; font-weight: 500; }
+    h1 { max-width: 1000px; margin: 0; font-size: clamp(2.75rem, 6.8vw, 6.15rem); line-height: .95; letter-spacing: -.054em; }
+    h1 span { color: #91e0df; }
+    .hero-copy { max-width: 860px; margin: 1.4rem 0 0; color: #e0e8f0; font-size: 1.15rem; }
+    .meta, .actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+    .meta { margin: 1.5rem 0 0; padding: 0; list-style: none; }
+    .meta li { padding: .42rem .7rem; border: 1px solid rgb(255 255 255 / 22%); border-radius: 999px; background: rgb(255 255 255 / 8%); }
+    .actions { margin-top: 1.45rem; }
+    header .button { color: white; border-color: rgb(255 255 255 / 55%); }
+    header .button.primary { color: var(--navy); border-color: white; background: white; }
+    nav { position: sticky; top: 0; z-index: 10; border-bottom: 1px solid var(--line); background: rgb(242 240 233 / 94%); backdrop-filter: blur(14px); }
+    nav .wrap { display: flex; gap: 1.1rem; overflow-x: auto; }
+    nav a { padding: .82rem 0; color: var(--muted); font-size: .84rem; font-weight: 770; text-decoration: none; white-space: nowrap; }
+    nav a:hover { color: var(--ink); }
+    main { padding-bottom: 5rem; }
+    section { padding-top: 4.2rem; scroll-margin-top: 3.8rem; }
+    h2 { max-width: 900px; margin: 0; font-size: clamp(2.05rem, 4vw, 3.55rem); line-height: 1.04; letter-spacing: -.038em; }
+    h3 { margin: 0 0 .45rem; font-size: 1.08rem; }
+    p { margin: .55rem 0; }
+    .section-intro { max-width: 860px; margin: 1rem 0 1.55rem; color: var(--muted); }
+    .decision, .callout, .handoff { padding: 1.4rem 1.5rem; border: 1px solid var(--line); border-radius: .82rem; background: var(--panel); box-shadow: var(--shadow); }
+    .decision { border-left: .45rem solid var(--indigo); }
+    .callout.warning { border-left: .45rem solid var(--amber); background: var(--amber-soft); box-shadow: none; }
+    .callout.danger { border-left: .45rem solid var(--red); background: var(--red-soft); box-shadow: none; }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; }
+    .card { padding: 1.12rem; border: 1px solid var(--line); border-radius: .72rem; background: var(--panel); }
+    .card p, .card li { color: var(--muted); font-size: .91rem; }
+    .card ul { margin: .6rem 0 0; padding-left: 1.15rem; }
+    .shape { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .65rem; }
+    .shape article { position: relative; min-height: 8.7rem; padding: 1rem; border: 1px solid var(--line); border-radius: .67rem; background: var(--panel); }
+    .shape article:not(:last-child)::after { position: absolute; content: "→"; right: -.52rem; top: 44%; z-index: 2; color: var(--cyan); font-weight: 900; }
+    .shape span { display: block; margin-bottom: .4rem; color: var(--indigo); font: 800 .69rem/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; }
+    .shape p { color: var(--muted); font-size: .84rem; }
+    .tasks { display: grid; gap: 1rem; }
+    .task { padding: 1.25rem; border: 1px solid var(--line); border-radius: .76rem; background: var(--panel); box-shadow: 0 10px 28px rgb(26 38 50 / 5%); }
+    .task-head { display: grid; grid-template-columns: 7rem minmax(0, 1fr) 10rem; gap: 1rem; align-items: start; }
+    .task-id { margin: .2rem 0 0; color: var(--indigo); }
+    .task-head h3 { margin-top: .04rem; font-size: 1.15rem; }
+    .badge { justify-self: end; padding: .27rem .58rem; border-radius: 999px; font: 800 .69rem/1.2 var(--mono); text-transform: uppercase; }
+    .badge.ready { color: #176153; background: var(--green-soft); }
+    .badge.blocked { color: #74420d; background: var(--amber-soft); }
+    .task-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; margin-top: 1rem; }
+    .task-body > div { padding: .9rem; border: 1px solid var(--line); border-radius: .62rem; background: #faf9f5; }
+    .task-body h4 { margin: 0 0 .45rem; color: var(--navy); font-size: .82rem; letter-spacing: .06em; text-transform: uppercase; }
+    .task-body ul { margin: 0; padding-left: 1.12rem; color: var(--muted); font-size: .89rem; }
+    .files { grid-column: 1 / -1; }
+    .contract-wrap { overflow-x: auto; border-radius: .72rem; box-shadow: 0 0 0 1px var(--line); }
+    table { width: 100%; min-width: 780px; border-collapse: collapse; background: var(--panel); font-size: .89rem; }
+    th, td { padding: .8rem .85rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: var(--navy); background: var(--indigo-soft); font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; }
+    tr:last-child td { border-bottom: 0; }
+    .checklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .68rem; margin: 0; padding: 0; list-style: none; }
+    .checklist li { position: relative; padding: .78rem .86rem .78rem 2.45rem; border: 1px solid var(--line); border-radius: .62rem; background: var(--panel); }
+    .checklist li::before { position: absolute; left: .86rem; content: "✓"; color: var(--green); font-weight: 900; }
+    .handoff { display: grid; grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); gap: 1rem; color: #e4ebf2; background: linear-gradient(135deg, #172e43, #293d68); }
+    .handoff h3 { color: white; }
+    .handoff p, .handoff li { color: #ccd7e2; }
+    .handoff a { color: #aebcff; }
+    .handoff button { color: white; border-color: rgb(255 255 255 / 50%); }
+    footer { padding: 1.4rem 0; border-top: 1px solid var(--line); color: var(--muted); }
+    .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; padding: .65rem .85rem; border-radius: .5rem; color: white; background: var(--navy); opacity: 0; transform: translateY(.6rem); transition: .18s ease; pointer-events: none; }
+    .toast.show { opacity: 1; transform: none; }
+    @media (max-width: 1000px) { .shape { grid-template-columns: repeat(3, minmax(0, 1fr)); } .shape article::after { display: none; } }
+    @media (max-width: 860px) { .grid { grid-template-columns: 1fr 1fr; } .task-head { grid-template-columns: 6rem minmax(0, 1fr); } .badge { grid-column: 2; justify-self: start; } .handoff { grid-template-columns: 1fr; } }
+    @media (max-width: 620px) { .grid, .shape, .task-body, .checklist, .task-head { grid-template-columns: 1fr; } .badge { grid-column: 1; } .files { grid-column: 1; } }
+    @media print { nav, .actions, .toast, .skip-link { display: none !important; } body { background: white; } header { padding: 2rem 0; color: var(--ink); background: white; } .hero-copy { color: var(--muted); } section, .task { break-inside: avoid; } }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "name": "celld composition root and host contracts implementation plan",
+    "dateModified": "2026-08-09",
+    "version": "1.0"
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema": "celld.composition-plan/v1",
+    "title": "Composition root and host contracts",
+    "updated_at": "2026-08-09",
+    "status": "complete",
+    "repository_root": "/home/exedev/celld",
+    "parent_plan": "docs/architecture/ABSTRACTION-ROADMAP.html",
+    "baseline_evidence": "docs/architecture/ABSTRACTION-BASELINE.md",
+    "progress_evidence": "docs/architecture/ABSTRACTION-PROGRESS.md",
+    "goal": "Make main.rs a minimal executable entrypoint, give composition code an internal library home, parse startup configuration once, move neutral host contracts out of js.rs, and replace process-global host wiring with per-runtime capabilities.",
+    "non_goals": [
+      "Do not change celld-logic decisions or effect ordering.",
+      "Do not rewrite the runtime around dynamic trait objects.",
+      "Do not move queue backend implementation into this workstream.",
+      "Do not eliminate test-only failpoints that intentionally read environment variables.",
+      "Do not combine the source relocation with feature changes."
+    ],
+    "target_modules": [
+      "crates/celld/app/mod.rs",
+      "crates/celld/app/cli.rs",
+      "crates/celld/app/config.rs",
+      "crates/celld/app/actor.rs",
+      "crates/celld/app/effects.rs",
+      "crates/celld/app/ingress.rs",
+      "crates/celld/host/mod.rs",
+      "crates/celld/host/contracts.rs",
+      "crates/celld/host/services.rs"
+    ],
+    "invariants": [
+      "The executable still creates exactly one serial actor that is the only production caller of celld_logic::on_event.",
+      "Effect execution remains exhaustive; no wildcard arm hides new effects.",
+      "CLI syntax, exit behavior, help/version output, environment precedence, HTTP/WebSocket behavior, and startup ordering remain compatible.",
+      "Worker and loaded-worker authorization stays per configuration; service injection does not widen capability access.",
+      "A test may construct more than one runtime without sharing host channels through process-global state."
+    ],
+    "tasks": [
+      {
+        "id": "CP-000",
+        "title": "Capture composition and host-wiring baseline",
+        "status": "complete",
+        "depends_on": [],
+        "files": ["crates/celld/main.rs", "crates/celld/lib.rs", "crates/celld/js.rs", "crates/celld/runtime.rs"],
+        "scope": [
+          "Record current git status and overlapping diffs.",
+          "Inventory Action, Message, Actor, AppHandle, the on_event call sites, Effect execution, JS set_* installers, and startup environment reads.",
+          "Run the baseline verification commands without changing source."
+        ],
+        "acceptance": [
+          "The next task has an explicit list of externally visible behavior and global host registries.",
+          "The baseline command outputs and any existing failures are recorded.",
+          "No source file is modified."
+        ],
+        "verify": ["cargo check --workspace --all-targets", "cargo test -p celld-logic", "cargo test -p celld --lib"]
+      },
+      {
+        "id": "CP-001",
+        "title": "Move executable implementation behind one library entrypoint",
+        "status": "complete",
+        "depends_on": ["CP-000"],
+        "files": ["crates/celld/main.rs", "crates/celld/lib.rs", "crates/celld/app/mod.rs"],
+        "scope": [
+          "Move the existing executable implementation into crates/celld/app/mod.rs as a mechanical relocation.",
+          "Change self-crate paths from celld:: to crate:: only where required by the move.",
+          "Expose one small library entrypoint such as celld::run() and make main.rs call only that entrypoint."
+        ],
+        "acceptance": [
+          "main.rs contains only the executable entrypoint and no CLI, ingress, actor, or adapter implementation.",
+          "No function is redesigned or split in the relocation commit.",
+          "Behavioral and workspace tests match CP-000."
+        ],
+        "verify": ["cargo fmt --all -- --check", "cargo check --workspace --all-targets", "cargo test -p celld --lib"]
+      },
+      {
+        "id": "CP-002",
+        "title": "Separate CLI parsing and startup configuration",
+        "status": "complete",
+        "depends_on": ["CP-001"],
+        "files": ["crates/celld/app/mod.rs", "crates/celld/app/cli.rs", "crates/celld/app/config.rs", "crates/celld/startup.rs"],
+        "scope": [
+          "Move Action, process argument parsing, and help rendering into app/cli.rs.",
+          "Introduce a validated startup configuration value assembled once at the composition edge.",
+          "Move startup environment parsing from app/mod.rs into app/config.rs while preserving exact defaults and precedence.",
+          "Leave operation-time test failpoints and adapter-specific secret loading in their owning adapters until separately designed."
+        ],
+        "acceptance": [
+          "No ordinary startup setting is reparsed from the environment after composition.",
+          "CLI help, version, diagnose, deploy, connect, disconnect, and queues dispatch remain compatible.",
+          "Invalid configuration reports the same or more specific error before side effects start."
+        ],
+        "verify": ["cargo test -p celld --lib", "cargo check --workspace --all-targets", "cargo run -p celld -- --help", "cargo run -p celld -- --version"]
+      },
+      {
+        "id": "CP-003",
+        "title": "Separate actor, effect execution, and ingress modules",
+        "status": "complete",
+        "depends_on": ["CP-002"],
+        "files": ["crates/celld/app/mod.rs", "crates/celld/app/actor.rs", "crates/celld/app/effects.rs", "crates/celld/app/ingress.rs"],
+        "scope": [
+          "Move Message, Actor state, and the actor mailbox loop into app/actor.rs.",
+          "Move exhaustive celld_logic::Effect execution into app/effects.rs without introducing a broad trait-object executor.",
+          "Move HTTP, peer, WebSocket, and management request adaptation into app/ingress.rs.",
+          "Keep app/mod.rs responsible for construction, task ownership, startup order, and shutdown."
+        ],
+        "acceptance": [
+          "Exactly one production path invokes celld_logic::on_event.",
+          "The Effect match remains exhaustive and preserves completion-event ordering.",
+          "Ingress contains protocol adaptation but no lifecycle decisions.",
+          "The composition root visibly constructs dependencies and supervises task lifetimes."
+        ],
+        "verify": ["cargo test -p celld-logic", "cargo test -p celld --lib", "cargo check --workspace --all-targets"]
+      },
+      {
+        "id": "CP-004",
+        "title": "Give neutral host contracts one owner outside js.rs",
+        "status": "complete",
+        "depends_on": ["CP-001"],
+        "files": ["crates/celld/js.rs", "crates/celld/lib.rs", "crates/celld/host/mod.rs", "crates/celld/host/contracts.rs", "crates/celld/queue/contracts.rs", "crates/celld/runtime.rs"],
+        "scope": [
+          "Move backend-neutral QueueEventInput, QueueEventMessage, QueueEventResult, and QueueRetryDecision into queue/contracts.rs so the future queue core can own them.",
+          "Move host request/response records whose purpose is cross-module dispatch into host/contracts.rs.",
+          "Keep V8 handles, isolate state, Tokio permits, timers, metrics guards, and concrete publishers in js.rs or runtime modules.",
+          "Use temporary internal re-exports only to keep the move reviewable; remove them before CP-007."
+        ],
+        "acceptance": [
+          "The moved DTOs compile without v8 and do not import crate::js.",
+          "Serialization names and queue handler behavior remain byte-for-byte compatible.",
+          "There is one canonical definition for each moved record.",
+          "js.rs consumes contracts as an adapter rather than defining the queue domain vocabulary."
+        ],
+        "verify": ["cargo test -p celld --lib queue::", "cargo check --workspace --all-targets", "rg -n 'pub struct QueueEvent(Input|Message|Result)|pub struct QueueRetryDecision' crates/celld/js.rs"]
+      },
+      {
+        "id": "CP-005",
+        "title": "Construct per-runtime host services and migrate global channels",
+        "status": "complete",
+        "depends_on": ["CP-003", "CP-004"],
+        "files": ["crates/celld/app/mod.rs", "crates/celld/host/services.rs", "crates/celld/js.rs", "crates/celld/runtime.rs"],
+        "scope": [
+          "Create a concrete cloneable HostServices bundle composed of narrow channel handles; do not introduce one catch-all object-safe trait.",
+          "Construct channels before RuntimeManager and pass Arc<HostServices> through RuntimeManager to Worker::load_config and the V8 isolate slot.",
+          "Represent legitimately late-bound queue publisher and arm-gate handles with instance-owned cells or watches, not process-global statics.",
+          "Migrate one channel family per commit and delete its setter/static when the family is complete.",
+          "Ensure loaded workers inherit the same service bundle while retaining their existing authorization checks."
+        ],
+        "acceptance": [
+          "Two runtime instances in one process can be tested without channel cross-talk.",
+          "No migrated op consults a process-global sender.",
+          "Missing or stopped services produce explicit host errors instead of panics or hanging promises.",
+          "Queue publisher installation and arm-gate startup ordering remain correct."
+        ],
+        "verify": ["cargo test -p celld --lib", "cargo check --workspace --all-targets", "rg -n 'static .*OnceLock.*Sender|pub fn set_.*_tx' crates/celld/js.rs"]
+      },
+      {
+        "id": "CP-006",
+        "title": "Narrow the library surface and relocate temporary root types",
+        "status": "complete",
+        "depends_on": ["CP-005"],
+        "files": ["crates/celld/lib.rs", "crates/celld/runtime.rs", "crates/celld/host/mod.rs", "crates/celld/app/mod.rs"],
+        "scope": [
+          "Inventory every external consumer before changing visibility.",
+          "Make implementation modules private or crate-private now that the binary enters through celld::run().",
+          "Move WorkerJob, WorkerPool, CellActivityGuard, and compatibility helpers from the crate root to their cohesive owning modules.",
+          "Expose only deliberate library entrypoints and types required by workspace consumers or conformance tests."
+        ],
+        "acceptance": [
+          "lib.rs is a small facade rather than a list of public implementation modules.",
+          "No public item exists solely so main.rs can access it.",
+          "Existing workspace and conformance consumers compile without reaching new internals.",
+          "No catch-all prelude or common module replaces the old root surface."
+        ],
+        "verify": ["cargo check --workspace --all-targets", "cargo test --workspace", "rg -n '^pub mod ' crates/celld/lib.rs"]
+      },
+      {
+        "id": "CP-007",
+        "title": "Close compatibility shims and record the new boundary",
+        "status": "complete",
+        "depends_on": ["CP-006"],
+        "files": ["crates/celld/lib.rs", "crates/celld/js.rs", "crates/celld/host", "crates/celld/queue.rs", "crates/celld/runtime.rs", "docs/architecture/COMPOSITION-ROOT-AND-HOST-CONTRACTS-PLAN.html", "docs/architecture/ABSTRACTION-PROGRESS.md"],
+        "scope": [
+          "Remove temporary re-exports and dead global installers introduced only for migration.",
+          "Add boundary-focused tests for per-runtime services and startup configuration.",
+          "Update this plan's embedded task statuses and add exact verification evidence."
+        ],
+        "acceptance": [
+          "No temporary compatibility path remains undocumented.",
+          "The composition and host-contract architecture is evident from module imports and tests.",
+          "CP-004 unblocks queue-core extraction; CP-005 completes the independent host-service boundary."
+        ],
+        "verify": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace"]
+      }
+    ],
+    "migration_order": ["service and asset calls", "queue dispatch", "RPC and Durable Object calls", "gate and arm gate", "outbound WebSocket", "queue publisher"],
+    "stop_conditions": [
+      "A source-only move changes CLI output, environment precedence, protocol bytes, or effect ordering.",
+      "A service bundle would bypass an existing Worker authorization check.",
+      "A required channel cannot be constructed before RuntimeManager without a startup redesign not covered by the task.",
+      "A touched file has overlapping user changes that cannot be preserved safely.",
+      "A new global is proposed as an intermediate replacement for an existing global."
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to implementation plan</a>
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">Detail plan CP · 2026-08-09</p>
+      <h1>One composition root. <span>Explicit host capabilities.</span></h1>
+      <p class="hero-copy">
+        A behavior-preserving route from a large binary implementation and process-global JavaScript wiring to a small executable entrypoint, internal application modules, validated startup input, and per-runtime services.
+      </p>
+      <ul class="meta">
+        <li><b>Tasks:</b> CP-000 → CP-007</li>
+        <li><b>Primary hotspots:</b> main.rs · js.rs · runtime.rs</li>
+        <li><b>Extraction gate:</b> CP-004</li>
+        <li><b>Status:</b> ready for handoff</li>
+      </ul>
+      <div class="actions">
+        <a class="button primary" href="#tasks">Open task packets</a>
+        <a class="button" href="ABSTRACTION-ROADMAP.html">Master roadmap</a>
+        <a class="button" href="QUEUE-CORE-EXTRACTION-PLAN.html">Queue-core plan</a>
+        <button type="button" data-print>Print / save PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Plan sections">
+    <div class="wrap">
+      <a href="#outcome">Outcome</a>
+      <a href="#shape">Target modules</a>
+      <a href="#rules">Rules</a>
+      <a href="#tasks">Tasks</a>
+      <a href="#globals">Global migration</a>
+      <a href="#done">Definition of done</a>
+      <a href="#handoff">Handoff</a>
+    </div>
+  </nav>
+
+  <main id="content" class="wrap">
+    <section id="outcome">
+      <p class="section-kicker">Required outcome</p>
+      <h2>Make construction visible and host access instance-bound.</h2>
+      <p class="section-intro">
+        Moving lines out of <code>main.rs</code> is not the goal by itself. The result must make startup inputs, task ownership, decision execution, ingress adaptation, and Worker host capabilities independently understandable and testable.
+      </p>
+      <div class="decision">
+        <p><strong>Completion signal:</strong> <code>main.rs</code> calls one library entrypoint; <code>app/mod.rs</code> visibly constructs dependencies; the actor remains the sole decision-core driver; V8 ops resolve services from their runtime or isolate; and <code>lib.rs</code> no longer exports implementation modules for the binary's convenience.</p>
+      </div>
+    </section>
+
+    <section id="shape">
+      <p class="section-kicker">Target module shape</p>
+      <h2>A facade, a composition root, and cohesive internal owners.</h2>
+      <p class="section-intro">Names may adjust to existing conventions, but ownership and dependency direction are acceptance criteria.</p>
+      <div class="shape" aria-label="Target module flow">
+        <article><span>Executable</span><h3><code>main.rs</code></h3><p>Calls <code>celld::run()</code>. No implementation.</p></article>
+        <article><span>Facade</span><h3><code>lib.rs</code></h3><p>Exports deliberate entrypoints, not every adapter.</p></article>
+        <article><span>Compose</span><h3><code>app/mod.rs</code></h3><p>Constructs services, actors, runtimes, tasks, and shutdown.</p></article>
+        <article><span>Decide</span><h3><code>actor.rs</code></h3><p>Owns mailbox and the only production <code>on_event</code> call.</p></article>
+        <article><span>Adapt</span><h3><code>ingress.rs</code></h3><p>Translates HTTP, peer, management, and WebSocket input.</p></article>
+        <article><span>Serve</span><h3><code>host/*</code></h3><p>Owns contracts and per-runtime capability handles consumed by JS.</p></article>
+      </div>
+      <div class="grid" style="margin-top: 1rem">
+        <article class="card"><h3><code>app/cli.rs</code></h3><p>Process arguments, <code>Action</code>, help/version routing. No runtime construction.</p></article>
+        <article class="card"><h3><code>app/config.rs</code></h3><p>Validated startup environment and defaults. No operational I/O.</p></article>
+        <article class="card"><h3><code>app/effects.rs</code></h3><p>Exhaustive effect execution and typed completion delivery. No independent policy.</p></article>
+      </div>
+    </section>
+
+    <section id="rules">
+      <p class="section-kicker">Guardrails</p>
+      <h2>Preserve behavior first; improve ownership in reviewable slices.</h2>
+      <div class="grid">
+        <article class="card"><h3>Mechanical means mechanical</h3><p>The first relocation does not rename, redesign, split, or clean up functions beyond path changes required to compile.</p></article>
+        <article class="card"><h3>No mega service trait</h3><p><code>HostServices</code> is a concrete bundle of narrow handles. Tests may replace a handle; the runtime does not become a locator of arbitrary objects.</p></article>
+        <article class="card"><h3>Authorization stays local</h3><p>Passing a sender into an isolate does not grant its use. Existing binding and egress checks remain the authority.</p></article>
+      </div>
+      <div class="callout warning" style="margin-top: 1rem">
+        <h3>Environment scope</h3>
+        <p>Centralize ordinary startup configuration here. Do not blindly move secret handoff, re-exec key removal, test failpoints, or values intentionally sampled at operation time. For each remaining environment read, document why startup snapshotting would be incorrect.</p>
+      </div>
+    </section>
+
+    <section id="tasks">
+      <p class="section-kicker">Executable task packets</p>
+      <h2>Each task can be handed to one agent with an explicit proof.</h2>
+      <p class="section-intro">Statuses describe dependency readiness in a fresh run. An agent must revalidate worktree overlap before taking ownership.</p>
+      <div class="tasks">
+        <article class="task">
+          <div class="task-head"><span class="task-id">CP-000</span><div><h3>Capture composition and host-wiring baseline</h3><p>Completed in <a href="ABSTRACTION-BASELINE.md"><code>ABSTRACTION-BASELINE.md</code></a>.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Scope</h4><ul><li>Inventory <code>Action</code>, <code>Message</code>, <code>Actor</code>, <code>AppHandle</code>, <code>on_event</code>, and Effect execution.</li><li>List every <code>js::set_*</code> installer, global sender, and startup environment read.</li><li>Record current failures separately from introduced failures.</li></ul></div>
+            <div><h4>Acceptance</h4><ul><li>No source changes.</li><li>Baseline commands and results are attached.</li><li>Every later task has a behavior inventory.</li></ul></div>
+            <div class="files"><h4>Files / verification</h4><p><code>main.rs</code> <code>lib.rs</code> <code>js.rs</code> <code>runtime.rs</code></p><pre>cargo check --workspace --all-targets
+cargo test -p celld-logic
+cargo test -p celld --lib</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">CP-001</span><div><h3>Move implementation behind one library entrypoint</h3><p>Complete; see <a href="ABSTRACTION-PROGRESS.md"><code>ABSTRACTION-PROGRESS.md</code></a>.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Scope</h4><ul><li>Move binary implementation to <code>app/mod.rs</code>.</li><li>Change self paths only as required.</li><li>Expose <code>celld::run()</code>; reduce <code>main.rs</code> to calling it.</li></ul></div>
+            <div><h4>Acceptance</h4><ul><li>No function redesign or feature change.</li><li>Startup and shutdown order are unchanged.</li><li>Baseline tests match CP-000.</li></ul></div>
+            <div class="files"><h4>Files / stop condition</h4><p><code>main.rs</code> <code>lib.rs</code> <code>app/mod.rs</code></p><p>Stop if the move requires changing public behavior or obscuring an existing worktree edit.</p></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">CP-002</span><div><h3>Separate CLI and validated startup configuration</h3><p>Complete; see <a href="ABSTRACTION-PROGRESS.md"><code>ABSTRACTION-PROGRESS.md</code></a>.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Scope</h4><ul><li>Move process parsing and help routing to <code>app/cli.rs</code>.</li><li>Create <code>app/config.rs</code> and parse ordinary startup environment once.</li><li>Preserve defaults, precedence, and errors.</li></ul></div>
+            <div><h4>Acceptance</h4><ul><li>Runtime code receives validated values.</li><li>Help/version/diagnose and command routing remain compatible.</li><li>Intentional operation-time reads are documented.</li></ul></div>
+            <div class="files"><h4>Verification</h4><pre>cargo test -p celld --lib
+cargo check --workspace --all-targets
+cargo run -p celld -- --help
+cargo run -p celld -- --version</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">CP-003</span><div><h3>Separate actor, effects, and ingress</h3><p>Actor, exhaustive effect execution, ingress adaptation, and composition now have explicit module owners; verification and behavior hashes match the baseline.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Scope</h4><ul><li>Actor mailbox and state → <code>actor.rs</code>.</li><li>Exhaustive effect execution → <code>effects.rs</code>.</li><li>HTTP, peer, WebSocket, and management adaptation → <code>ingress.rs</code>.</li></ul></div>
+            <div><h4>Acceptance</h4><ul><li>One production <code>on_event</code> caller.</li><li>No wildcard Effect match.</li><li>Ingress contains no lifecycle policy.</li><li>Composition owns supervision and shutdown.</li></ul></div>
+            <div class="files"><h4>Verification</h4><pre>cargo test -p celld-logic
+cargo test -p celld --lib
+cargo check --workspace --all-targets</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">CP-004</span><div><h3>Move neutral contracts out of <code>js.rs</code></h3><p>Queue and host values now have canonical contract owners, exact wire-shape tests, and no forbidden adapter dependency.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Move</h4><ul><li>Queue delivery input, message, result, and retry records → <code>queue/contracts.rs</code>.</li><li>Cross-module host request/response records → <code>host/contracts.rs</code>.</li><li>Preserve serialized field names and errors.</li></ul></div>
+            <div><h4>Keep effectful</h4><ul><li>V8 handles and isolate state.</li><li>Tokio deadlines, permits, adapter-tied reply channels.</li><li>Metrics guards and concrete publishers.</li></ul></div>
+            <div class="files"><h4>Extraction gate</h4><p>Future queue-core DTOs compile without V8, and <code>js.rs</code> consumes them as an adapter.</p><pre>cargo test -p celld --lib queue::
+cargo check --workspace --all-targets</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">CP-005</span><div><h3>Inject per-runtime host services</h3><p>Runtime-owned channels and late capabilities now reach every isolate without process-global installers.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Construction</h4><ul><li>Build channels before <code>RuntimeManager</code>.</li><li>Pass <code>Arc&lt;HostServices&gt;</code> through runtime → Worker → isolate slot.</li><li>Use instance-owned late-bound handles for queue publisher and arm gate.</li></ul></div>
+            <div><h4>Acceptance</h4><ul><li>Multiple runtimes cannot cross-talk.</li><li>Missing services reject explicitly.</li><li>Loaded-worker authorization is unchanged.</li><li>Each migrated global and setter is deleted.</li></ul></div>
+            <div class="files"><h4>Migration rule</h4><p>One channel family per commit. Do not retain a silent global fallback after that family is migrated.</p><pre>cargo test -p celld --lib
+cargo check --workspace --all-targets
+rg -n 'static .*OnceLock.*Sender|pub fn set_.*_tx' crates/celld/js.rs</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">CP-006</span><div><h3>Narrow <code>lib.rs</code> and relocate root types</h3><p>The library now exposes only the executable entrypoint; implementation modules and runtime helpers are internal.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Scope</h4><ul><li>Inventory real external consumers.</li><li>Make implementation modules private or crate-private.</li><li>Move WorkerPool, WorkerJob, activity guard, and compatibility helpers to owning modules.</li></ul></div>
+            <div><h4>Acceptance</h4><ul><li>No public item exists only for the binary.</li><li>No prelude or common junk drawer appears.</li><li>Workspace and conformance consumers compile.</li></ul></div>
+            <div class="files"><h4>Verification</h4><pre>cargo check --workspace --all-targets
+cargo test --workspace
+rg -n '^pub mod ' crates/celld/lib.rs</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">CP-007</span><div><h3>Remove migration shims and close the plan</h3><p>The boundary is durable in tests, imports, and the final migration ledger.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Outcome</h4><ul><li>All temporary JS contract re-exports and global installers are gone.</li><li>Remaining re-exports are deliberate private-module facades or the future queue-core API.</li><li>Two service-bundle tests and six pure startup/CLI tests fix the boundary behavior.</li></ul></div>
+            <div><h4>Acceptance</h4><ul><li>No undocumented compatibility path remains.</li><li>Host imports point from runtime/JS adapters into neutral contracts and runtime-owned services.</li><li>CP-004 and QX-007 leave queue-core extraction ready.</li></ul></div>
+            <div class="files"><h4>Closeout</h4><pre>cargo fmt --all -- --check                 # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+cargo test --workspace                         # passed
+cargo check --workspace --all-targets           # passed
+git diff --check                                # passed</pre></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="globals">
+      <p class="section-kicker">Global migration ledger</p>
+      <h2>Replace installation APIs with owned runtime paths.</h2>
+      <p class="section-intro">Final CP-007 ledger: every sender-valued process global and installer below is retired. Eager channels are constructed at the composition root; the two genuinely late services live in instance-owned cells with no global fallback.</p>
+      <div class="contract-wrap">
+        <table>
+          <thead><tr><th>Family</th><th>Retired process-global path</th><th>Owned runtime path</th><th>Focused proof</th></tr></thead>
+          <tbody>
+            <tr><td>Service + assets</td><td><code>SVC_CALL_TX</code>, <code>SVC_RPC_TX</code>, <code>ASSET_CALL_TX</code> — removed</td><td>Eager narrow senders in each <code>HostServices</code></td><td>Two bundles route only to their own receivers; a stopped receiver returns an explicit error.</td></tr>
+            <tr><td>Queue dispatch</td><td><code>QUEUE_DISPATCH_TX</code> — removed</td><td>Runtime-owned queue-dispatch sender after the embedded-binding authorization check</td><td>Ordinary Workers still cannot obtain the embedded private binding.</td></tr>
+            <tr><td>DO + RPC</td><td><code>DO_CALL_TX</code>, <code>RPC_CALL_TX</code> — removed</td><td>Eager request-router senders; cancellation maps live in <code>ActorRuntimeState</code></td><td>Cancellation and request-ID semantics remain covered by the workspace suite.</td></tr>
+            <tr><td>Gates</td><td><code>GATE_TX</code>, <code>ARM_GATE</code> — removed</td><td>Eager gate sender plus instance-owned <code>OnceLock&lt;ArmGate&gt;</code></td><td>Startup installs the arm gate before gate-dependent work; duplicates fail closed.</td></tr>
+            <tr><td>WebSocket</td><td><code>OUTBOUND_WS_TX</code> — removed</td><td>Eager outbound-WebSocket sender in each <code>HostServices</code></td><td>Authorization, cancellation, and close behavior remain runtime-scoped.</td></tr>
+            <tr><td>Queue publisher</td><td><code>QUEUE_PUBLISHER</code> — removed</td><td>Instance-owned <code>OnceLock&lt;QueuePublisher&gt;</code>, sequence, and limits</td><td>Two bundles install independently; duplicate installation fails closed and pre-readiness remains typed.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout" style="margin-top: 1rem">
+        <h3>Compatibility audit</h3>
+        <p>The CP-004 temporary JS contract re-exports and every <code>set_*_tx</code> installer are gone. The remaining <code>pub use</code> sites are intentional: <code>lib.rs</code> exposes only <code>run</code>; the private <code>host</code> module offers a crate-internal contract/service facade; the private <code>queue</code> module offers its admin, lifecycle, and status facade; and <code>queue/model</code> defines the deliberate API that QX-008 moves into queue core. None is a capability fallback or a second canonical definition.</p>
+      </div>
+    </section>
+
+    <section id="done">
+      <p class="section-kicker">Definition of done</p>
+      <h2>The new structure must be testable, not merely tidy.</h2>
+      <ul class="checklist">
+        <li><code>main.rs</code> is a minimal entrypoint.</li>
+        <li><code>app/mod.rs</code> visibly owns construction and supervision.</li>
+        <li>One production actor invokes <code>on_event</code>.</li>
+        <li>Effect execution remains exhaustive.</li>
+        <li>Ordinary startup environment is parsed once.</li>
+        <li>Neutral queue contracts no longer live in <code>js.rs</code>.</li>
+        <li>Migrated host operations use per-runtime services.</li>
+        <li>Multiple runtimes can coexist without cross-talk.</li>
+        <li><code>lib.rs</code> exposes only deliberate API.</li>
+        <li>Workspace format, check, clippy, and tests pass.</li>
+      </ul>
+      <div class="callout danger" style="margin-top: 1rem">
+        <h3>Stop and escalate</h3>
+        <p>Stop if a task changes effect order, capability authorization, CLI or environment semantics, wire bytes, or startup and shutdown ownership. Those are behavioral changes and require their own design rather than being hidden in an abstraction refactor.</p>
+      </div>
+    </section>
+
+    <section id="handoff">
+      <p class="section-kicker">Copy-ready agent prompt</p>
+      <h2>Assign exactly one CP task.</h2>
+      <div class="handoff">
+        <div>
+          <h3>Use this prompt</h3>
+          <p>Replace <code>&lt;CP-TASK&gt;</code>. For CP-005, also name the single channel family being migrated in that commit.</p>
+          <div class="actions">
+            <button type="button" data-copy="#cp-prompt">Copy CP prompt</button>
+            <a class="button" href="ABSTRACTION-ROADMAP.html#handoff">Master handoff rules</a>
+          </div>
+        </div>
+        <pre id="cp-prompt">Implement &lt;CP-TASK&gt; from docs/architecture/COMPOSITION-ROOT-AND-HOST-CONTRACTS-PLAN.html in /home/exedev/celld.
+
+Read first:
+- /home/exedev/AGENTS.md
+- docs/architecture/ABSTRACTION-ROADMAP.html
+- this plan's visible task packet and embedded agent-plan JSON
+
+Preflight:
+- Run git status --short.
+- Inspect every overlapping diff before editing; preserve all unrelated user work.
+- Revalidate symbols and paths because the branch is active.
+- State the exact task ID and, for CP-005, the one channel family in scope.
+
+Implementation constraints:
+- Preserve the Event → State → Effect architecture and the single production on_event caller.
+- Keep source-only moves separate from behavior changes.
+- Do not introduce a broad service-locator trait, a new process global, or a common/types module.
+- Do not widen Worker or loaded-worker capabilities.
+- Stop if CLI output, environment precedence, effect ordering, protocol bytes, or startup ownership would change.
+
+Verification:
+- Run all commands listed by the task.
+- Also run cargo fmt --all -- --check and cargo check --workspace --all-targets.
+
+Return:
+- Outcome and task ID.
+- Files changed.
+- Invariants preserved.
+- Commands and exact pass/fail results.
+- Existing failures or externally gated tests.
+- Remaining risks and the next unblocked CP or QX task.
+
+Do not claim completion without evidence for every acceptance item.</pre>
+      </div>
+    </section>
+  </main>
+
+  <footer><div class="wrap">Detail plan CP · controlled by <a href="ABSTRACTION-ROADMAP.html">the abstraction roadmap</a>.</div></footer>
+  <div class="toast" role="status" aria-live="polite">Copied</div>
+  <script>
+    const toast = document.querySelector('.toast');
+    function showToast(message) {
+      toast.textContent = message;
+      toast.classList.add('show');
+      window.setTimeout(() => toast.classList.remove('show'), 1400);
+    }
+    document.querySelectorAll('[data-copy]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const target = document.querySelector(button.dataset.copy);
+        try {
+          await navigator.clipboard.writeText(target.textContent.trim());
+          showToast('CP handoff prompt copied');
+        } catch (_) {
+          showToast('Clipboard unavailable — select the prompt manually');
+        }
+      });
+    });
+    document.querySelectorAll('[data-print]').forEach((button) => button.addEventListener('click', () => window.print()));
+  </script>
+</body>
+</html>

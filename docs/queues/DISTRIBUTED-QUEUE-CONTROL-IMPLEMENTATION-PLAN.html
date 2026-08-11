@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>celld · distributed queue control remaining gate</title>
+  <meta name="description" content="The remaining external production-qualification gate for celld distributed queue control.">
+  <style>
+    :root {
+      --ink: #19231f;
+      --muted: #5c6862;
+      --paper: #f7f4ec;
+      --panel: #fffdf7;
+      --line: #d8d3c8;
+      --green: #1c6b50;
+      --green-soft: #dceee5;
+      --amber: #a15717;
+      --amber-soft: #f7e5c9;
+      --blue: #245d83;
+      --blue-soft: #dceaf3;
+      --shadow: 0 18px 50px rgb(25 35 31 / 10%);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 5%, rgb(36 93 131 / 10%), transparent 32rem),
+        radial-gradient(circle at 92% 20%, rgb(28 107 80 / 10%), transparent 28rem),
+        var(--paper);
+      font: 16px/1.6 Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    a { color: var(--blue); }
+    code {
+      padding: .12rem .35rem;
+      border-radius: .35rem;
+      background: rgb(25 35 31 / 7%);
+      font-size: .92em;
+    }
+    pre {
+      margin: 0;
+      padding: 1rem;
+      overflow: auto;
+      color: #edf7f1;
+      background: #17251f;
+      border-radius: .75rem;
+      font-size: .86rem;
+    }
+
+    .skip-link {
+      position: absolute;
+      left: -999px;
+      top: .5rem;
+      z-index: 10;
+      padding: .6rem .85rem;
+      color: white;
+      background: var(--ink);
+    }
+    .skip-link:focus { left: .5rem; }
+
+    .wrap { width: min(1120px, calc(100% - 2rem)); margin-inline: auto; }
+    header { padding: 4.5rem 0 3rem; }
+    .eyebrow, .section-kicker {
+      margin: 0 0 .7rem;
+      color: var(--green);
+      font-size: .78rem;
+      font-weight: 800;
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+    h1 {
+      max-width: 900px;
+      margin: 0;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: clamp(2.8rem, 7vw, 6.2rem);
+      font-weight: 500;
+      letter-spacing: -.055em;
+      line-height: .95;
+    }
+    h1 span { color: var(--green); }
+    .hero-copy {
+      max-width: 760px;
+      margin: 1.5rem 0 0;
+      color: var(--muted);
+      font-size: 1.16rem;
+    }
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .65rem;
+      margin: 1.6rem 0 0;
+      padding: 0;
+      list-style: none;
+    }
+    .meta li {
+      padding: .45rem .75rem;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: rgb(255 253 247 / 75%);
+    }
+    .meta b { color: var(--green); }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: .65rem; margin-top: 1.5rem; }
+    button, .button {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2.7rem;
+      padding: .65rem .9rem;
+      border: 1px solid var(--ink);
+      border-radius: .55rem;
+      color: var(--ink);
+      background: transparent;
+      font: inherit;
+      font-weight: 750;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    button.primary, .button.primary { color: white; background: var(--ink); }
+    button:hover, .button:hover { transform: translateY(-1px); }
+
+    nav {
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      border-block: 1px solid var(--line);
+      background: rgb(247 244 236 / 92%);
+      backdrop-filter: blur(14px);
+    }
+    nav .wrap { display: flex; gap: 1rem; overflow-x: auto; }
+    nav a {
+      padding: .8rem 0;
+      color: var(--muted);
+      font-size: .85rem;
+      font-weight: 750;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    nav a:hover { color: var(--ink); }
+
+    main { padding-bottom: 5rem; }
+    section { padding-top: 4rem; }
+    h2 {
+      max-width: 800px;
+      margin: 0;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: clamp(2rem, 4vw, 3.5rem);
+      font-weight: 500;
+      letter-spacing: -.035em;
+      line-height: 1.05;
+    }
+    h3 { margin: 0 0 .45rem; font-size: 1.05rem; }
+    .section-intro { max-width: 780px; margin: 1rem 0 1.5rem; color: var(--muted); }
+
+    .gate {
+      padding: 1.5rem;
+      border: 1px solid #dfbd8f;
+      border-left: .45rem solid var(--amber);
+      border-radius: .8rem;
+      background: var(--amber-soft);
+      box-shadow: var(--shadow);
+    }
+    .gate-top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .8rem; }
+    .gate-id { color: var(--amber); font-weight: 850; letter-spacing: .08em; }
+    .badge {
+      align-self: flex-start;
+      padding: .22rem .55rem;
+      border-radius: 999px;
+      color: #70400f;
+      background: white;
+      font-size: .75rem;
+      font-weight: 850;
+      text-transform: uppercase;
+    }
+    .gate h3 { margin-top: .6rem; font-size: 1.55rem; }
+    .gate p { max-width: 850px; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1rem;
+    }
+    .card {
+      padding: 1.1rem;
+      border: 1px solid var(--line);
+      border-radius: .75rem;
+      background: var(--panel);
+      box-shadow: 0 10px 30px rgb(25 35 31 / 6%);
+    }
+    .card p { margin: .4rem 0 0; color: var(--muted); }
+    .card strong { color: var(--green); }
+
+    .steps { display: grid; gap: .7rem; counter-reset: steps; }
+    .step {
+      position: relative;
+      padding: 1rem 1rem 1rem 3.4rem;
+      border: 1px solid var(--line);
+      border-radius: .7rem;
+      background: var(--panel);
+      counter-increment: steps;
+    }
+    .step::before {
+      content: counter(steps);
+      position: absolute;
+      left: 1rem;
+      top: .95rem;
+      display: grid;
+      width: 1.65rem;
+      height: 1.65rem;
+      place-items: center;
+      border-radius: 50%;
+      color: white;
+      background: var(--green);
+      font-size: .8rem;
+      font-weight: 850;
+    }
+    .step p { margin: .25rem 0 0; color: var(--muted); }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      font-size: .9rem;
+    }
+    th, td { padding: .8rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: var(--muted); background: #efede6; font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; }
+    tr:last-child td { border-bottom: 0; }
+
+    .acceptance {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .75rem;
+      margin: 0;
+      padding: 0;
+      list-style: none;
+    }
+    .acceptance li {
+      position: relative;
+      padding: .85rem .9rem .85rem 2.6rem;
+      border: 1px solid var(--line);
+      border-radius: .65rem;
+      background: var(--panel);
+    }
+    .acceptance li::before {
+      content: "✓";
+      position: absolute;
+      left: .9rem;
+      color: var(--green);
+      font-weight: 900;
+    }
+
+    .boundary {
+      margin-top: 1rem;
+      padding: 1rem;
+      border: 1px solid #b9cedc;
+      border-radius: .7rem;
+      background: var(--blue-soft);
+    }
+    .cleanup {
+      margin-top: 1rem;
+      padding: 1rem;
+      border: 1px dashed var(--line);
+      border-radius: .7rem;
+      color: var(--muted);
+    }
+
+    footer {
+      padding: 1.4rem 0;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: .85rem;
+    }
+    .toast {
+      position: fixed;
+      right: 1rem;
+      bottom: 1rem;
+      padding: .7rem .9rem;
+      border-radius: .5rem;
+      color: white;
+      background: var(--ink);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .18s ease;
+    }
+    .toast.show { opacity: 1; }
+
+    @media (max-width: 760px) {
+      header { padding-top: 3rem; }
+      .grid, .acceptance { grid-template-columns: 1fr; }
+      table { display: block; overflow-x: auto; }
+    }
+    @media print {
+      nav, .hero-actions, .toast { display: none !important; }
+      body { background: white; }
+      .card, .gate, .step { break-inside: avoid; box-shadow: none; }
+    }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Project",
+    "name": "celld distributed queue control production qualification",
+    "description": "The remaining external production gate after local distributed queue-control implementation completed.",
+    "dateModified": "2026-08-09",
+    "version": "3.0"
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema": "celld.distributed-queue-control/remaining-v1",
+    "title": "celld distributed queue control — remaining release gate",
+    "updated_at": "2026-08-09",
+    "status": "external_gate",
+    "goal": "Produce signed production evidence for distributed pause, drain, and consumer handoff on independent failure domains.",
+    "status_vocabulary": ["external_gate", "deferred"],
+    "resolved_evidence": {
+      "implementation_audit": "docs/queues/IMPLEMENTATION-AUDIT.md",
+      "authority": "docs/queues/DISTRIBUTED-QUEUE-CONTROL-ADR.md",
+      "local_suite": "examples/nats-queue/run-distributed-control-tests.sh"
+    },
+    "open_items": [
+      {
+        "id": "Q-011",
+        "title": "Prove the production envelope",
+        "status": "external_gate",
+        "objective": "Run the implemented protocol on the intended three-machine topology and produce signed correctness, recovery, and SLO evidence.",
+        "required_topology": [
+          "Exactly three documented failure domains with independent machines and JetStream filesystems.",
+          "Production TLS/mTLS, credentials, DNS, routes, limits, service management, and monitoring.",
+          "The intended S3-compatible object store and production network paths.",
+          "A load-balanced traced workload endpoint, durable correctness oracle, operator signing key, and explicit SLO budgets."
+        ],
+        "workflows": [
+          "Distributed pause and resume.",
+          "Controller-restarted drain.",
+          "Three-epoch consumer handoff."
+        ],
+        "faults": [
+          "celld death during publish, control ACK, handler dispatch, and settlement.",
+          "NATS leader/member loss, asymmetric partition, quorum recovery, and complete restart.",
+          "Disk latency, capacity thresholds, filesystem exhaustion, backup, and isolated restore.",
+          "Credential and certificate rotation or revocation.",
+          "Client, route, DNS, and object-store disruption.",
+          "Rolling upgrade, rollback, and restored older queue state."
+        ],
+        "outputs": [
+          "Operator-signed result JSON.",
+          "Logs, metrics, topology, versions, and configuration hashes.",
+          "Message-ID reconciliation and explicit SLO decision."
+        ],
+        "source_evidence": [
+          "docs/queues/05-failure-domain-testing.md",
+          "examples/nats-queue-failure-domain/README.md"
+        ]
+      }
+    ],
+    "deferred_cleanup": [
+      {
+        "id": "QUEUE-COMPAT-CLEANUP",
+        "status": "deferred",
+        "title": "Remove legacy generation aliases after fleet migration and rollback closure"
+      }
+    ],
+    "next_action": "Validate an operator inventory, then execute and sign the three-machine release run.",
+    "completion_definition": "Q-011 closes only when signed evidence proves message accounting, control postconditions, replica recovery, and SLOs on the intended production topology."
+  }
+  </script>
+</head>
+
+<body>
+  <a class="skip-link" href="#main">Skip to remaining work</a>
+
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">celld · distributed queue control</p>
+      <h1>The code is complete.<br><span>One external gate remains.</span></h1>
+      <p class="hero-copy">
+        Resolved DQC task descriptions have been removed from this active plan.
+        The remaining work is production qualification on independent failure
+        domains with signed correctness and SLO evidence.
+      </p>
+      <ul class="meta">
+        <li><b>0</b> implementation phases open</li>
+        <li><b>1</b> external release gate</li>
+        <li><b>Q-011</b> production envelope</li>
+      </ul>
+      <div class="hero-actions">
+        <a class="button primary" href="#gate">Open Q-011</a>
+        <button type="button" data-copy-plan>Copy plan JSON</button>
+        <a class="button" href="DISTRIBUTED-QUEUE-CONTROL-IMPLEMENTATION-PLAN.md">Markdown plan</a>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Plan sections">
+    <div class="wrap">
+      <a href="#gate">Q-011</a>
+      <a href="#topology">Topology</a>
+      <a href="#run">Execution</a>
+      <a href="#faults">Faults</a>
+      <a href="#acceptance">Acceptance</a>
+      <a href="#handoff">Handoff</a>
+    </div>
+  </nav>
+
+  <main id="main" class="wrap">
+    <section id="gate">
+      <p class="section-kicker">01 · active item</p>
+      <h2>Prove the production envelope.</h2>
+      <p class="section-intro">
+        Local R1/R3 proves protocol behavior inside one host. Q-011 proves that
+        the same guarantees survive real host, disk, route, and object-store
+        failure boundaries.
+      </p>
+      <article class="gate">
+        <div class="gate-top">
+          <span class="gate-id">Q-011</span>
+          <span class="badge">external gate</span>
+        </div>
+        <h3>Run and sign the three-machine qualification.</h3>
+        <p>
+          Exercise distributed pause/resume, controller-restarted drain, and
+          three-epoch handoff under sustained traced traffic and reversible
+          infrastructure faults. Produce evidence that an operator can verify
+          without trusting the test runner's summary.
+        </p>
+      </article>
+      <div class="boundary">
+        <strong>Boundary:</strong> three VM processes are not automatically
+        three failure domains. The inventory must include provider-backed
+        placement evidence; celld cannot infer physical independence from
+        inside a VM.
+      </div>
+    </section>
+
+    <section id="topology">
+      <p class="section-kicker">02 · required topology</p>
+      <h2>Use the environment you intend to support.</h2>
+      <p class="section-intro">Substituting loopback, shared disks, or a test object store leaves the gate open.</p>
+      <div class="grid">
+        <article class="card"><h3>Failure domains</h3><p><strong>Exactly three</strong> documented machine, disk, and placement domains with independent JetStream filesystems.</p></article>
+        <article class="card"><h3>Production security</h3><p>TLS/mTLS, credentials, DNS, service users, limits, monitoring, rotation, and revocation match the release candidate.</p></article>
+        <article class="card"><h3>Durable dependencies</h3><p>The intended S3-compatible provider, real routes and latency, a surviving load balancer, and a durable correctness oracle.</p></article>
+      </div>
+    </section>
+
+    <section id="run">
+      <p class="section-kicker">03 · execution</p>
+      <h2>Validate, rehearse, execute, verify.</h2>
+      <div class="steps">
+        <article class="step"><h3>Complete the inventory</h3><p>Name hosts, domains, JetStream devices, endpoints, reversible commands, workload/oracle contracts, and SLO budgets. Keep credentials outside the file.</p></article>
+        <article class="step"><h3>Run the non-destructive check</h3><p>Reject placeholders, duplicate domains, unreachable endpoints, unsafe commands, and incomplete evidence before fault injection.</p></article>
+        <article class="step"><h3>Rehearse recovery</h3><p>Confirm every stop, partition, rotation, restore, and restart action has a tested inverse and an operator watching the run.</p></article>
+        <article class="step"><h3>Execute traced workflows and faults</h3><p>Keep queue-control workflows active while injecting one reversible failure at a time; return all replicas current between cases.</p></article>
+        <article class="step"><h3>Sign and retain evidence</h3><p>Verify the result signature, hashes, topology, logs, metrics, message reconciliation, and SLO verdict; retain failures for analysis.</p></article>
+      </div>
+      <div style="margin-top:1rem">
+        <pre><code>./examples/nats-queue-failure-domain/run-inventory.py \
+  /secure/path/queue-inventory.json --check
+
+./examples/nats-queue-failure-domain/run-inventory.py \
+  /secure/path/queue-inventory.json --execute \
+  --signing-key /secure/path/release-result-key.pem \
+  --output /var/lib/celld-results/queue-r3-$(date +%s)</code></pre>
+      </div>
+    </section>
+
+    <section id="faults">
+      <p class="section-kicker">04 · fault matrix</p>
+      <h2>Cross control workflows with real failures.</h2>
+      <p class="section-intro">Run one fault at a time first. Combined faults come only after every single-fault recovery is repeatable.</p>
+      <table>
+        <thead><tr><th>Area</th><th>Required cases</th><th>Queue-control proof</th></tr></thead>
+        <tbody>
+          <tr><td>celld</td><td>Death during publish, control ACK, handler dispatch, settlement, and coordinator wait.</td><td>No false completion; durable operation resumes; stale handler stays fenced.</td></tr>
+          <tr><td>NATS</td><td>Leader/member loss, route partition, quorum loss/recovery, complete restart.</td><td>CAS remains linearizable; acknowledged work survives; replicas return current.</td></tr>
+          <tr><td>Disk and capacity</td><td>Latency, thresholds, filesystem full, backup, isolated restore.</td><td>Explicit backpressure; no silent eviction; restored state matches signed manifest.</td></tr>
+          <tr><td>Security</td><td>Credential revoke/rotation and server/client certificate or CA rotation.</td><td>Least privilege remains effective without losing control convergence.</td></tr>
+          <tr><td>Network and bucket</td><td>Client path, NATS route, DNS, S3 latency/outage.</td><td>Membership freshness fails closed; exclusion waits for lease evidence; repair is explicit.</td></tr>
+          <tr><td>Maintenance</td><td>Rolling upgrades, rollback, and restored older queue state.</td><td>Old nodes block activation; KV authority never silently falls back to metadata.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="acceptance">
+      <p class="section-kicker">05 · acceptance</p>
+      <h2>Close Q-011 only with verifiable evidence.</h2>
+      <ul class="acceptance">
+        <li>No successfully acknowledged message is lost.</li>
+        <li>Every test ID is pending, completed, or deliberately dead-lettered.</li>
+        <li>Duplicate delivery never repeats the application effect.</li>
+        <li>No stale consumer revision starts after committed handoff.</li>
+        <li>Pause, drain, and handoff expose their full distributed evidence.</li>
+        <li>One member or celld machine can fail within the availability budget.</li>
+        <li>All stream, consumer, and KV replicas return current after recovery.</li>
+        <li>Capacity, security, upgrade, backup, and restore cases meet their budgets.</li>
+        <li>Operator-signed artifacts contain hashes, topology, metrics, and reconciliation.</li>
+        <li>Publish, failover, recovery, oldest-age, and restore SLOs are explicit.</li>
+      </ul>
+    </section>
+
+    <section id="handoff">
+      <p class="section-kicker">06 · handoff</p>
+      <h2>The next action belongs to the qualification environment.</h2>
+      <p class="section-intro">
+        Use the operator inventory and failure-domain runner. Do not reopen a
+        DQC code phase unless the external evidence exposes a protocol defect.
+      </p>
+      <div class="grid">
+        <article class="card"><h3>Test plan</h3><p><a href="05-failure-domain-testing.md">Read Task 5</a> for stages, fault coverage, and ownership.</p></article>
+        <article class="card"><h3>Operator runner</h3><p><a href="../../examples/nats-queue-failure-domain/README.md">Prepare and execute the three-machine gate</a>.</p></article>
+        <article class="card"><h3>Resolved evidence</h3><p><a href="IMPLEMENTATION-AUDIT.md">Use the implementation audit</a> instead of retaining completed task descriptions here.</p></article>
+      </div>
+      <div class="cleanup">
+        <strong>Deferred cleanup:</strong> remove legacy generation aliases and
+        development metadata compatibility only after production migration and
+        the rollback window close. It is not a Q-011 blocker.
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">celld distributed queue control · external release gate · 2026-08-09</div>
+  </footer>
+  <div class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      "use strict";
+      const toast = document.querySelector(".toast");
+      const showToast = (message) => {
+        toast.textContent = message;
+        toast.classList.add("show");
+        window.setTimeout(() => toast.classList.remove("show"), 1500);
+      };
+      const copy = async (value, label) => {
+        try {
+          await navigator.clipboard.writeText(value);
+          showToast(label);
+        } catch {
+          showToast("Clipboard unavailable");
+        }
+      };
+      document.querySelector("[data-copy-plan]").addEventListener("click", () => {
+        const source = document.querySelector("#agent-plan").textContent.trim();
+        copy(JSON.stringify(JSON.parse(source), null, 2), "Plan JSON copied");
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="The remaining celld queue roadmap: external production qualification for Q-011 and IQ-008, plus explicitly deferred tracks.">
+  <title>celld queue roadmap — remaining work</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f5f1e8;
+      --paper-deep: #e9e1d2;
+      --ink: #17212a;
+      --ink-soft: #53606a;
+      --navy: #102a43;
+      --teal: #087e78;
+      --teal-soft: #d9eeea;
+      --amber: #d88924;
+      --amber-soft: #faead0;
+      --blue: #246b9e;
+      --blue-soft: #dcebf5;
+      --line: rgba(23, 33, 42, .15);
+      --white: #fffdf8;
+      --shadow: 0 18px 48px rgba(28, 38, 45, .11);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 8%, rgba(8, 126, 120, .09), transparent 24rem),
+        linear-gradient(180deg, #fbf8f1 0, var(--paper) 38rem);
+      font: 16px/1.6 var(--sans);
+    }
+    a { color: var(--blue); text-decoration-thickness: .08em; text-underline-offset: .18em; }
+    a:hover { color: var(--teal); }
+    button { font: inherit; }
+    code { font: .9em var(--mono); }
+
+    .skip-link {
+      position: fixed;
+      top: .75rem;
+      left: .75rem;
+      z-index: 20;
+      padding: .55rem .8rem;
+      border-radius: .45rem;
+      color: white;
+      background: var(--navy);
+      transform: translateY(-180%);
+    }
+    .skip-link:focus { transform: none; }
+
+    .hero {
+      position: relative;
+      overflow: hidden;
+      padding: 5.4rem 1.25rem 4.2rem;
+      color: white;
+      background: linear-gradient(135deg, #0d263b 0%, #11465a 58%, #087e78 100%);
+    }
+    .hero::before,
+    .hero::after {
+      position: absolute;
+      content: "";
+      border: 1px solid rgba(255,255,255,.14);
+      border-radius: 50%;
+    }
+    .hero::before { width: 34rem; height: 34rem; top: -19rem; right: -10rem; }
+    .hero::after { width: 22rem; height: 22rem; right: 4rem; bottom: -17rem; }
+    .wrap { width: min(1120px, 100%); margin: 0 auto; }
+    .hero .wrap { position: relative; z-index: 1; }
+    .eyebrow,
+    .kicker {
+      margin: 0 0 .8rem;
+      color: #91d9d2;
+      font: 800 .76rem/1.2 var(--mono);
+      letter-spacing: .12em;
+      text-transform: uppercase;
+    }
+    h1 {
+      max-width: 900px;
+      margin: 0;
+      font-size: clamp(2.8rem, 7vw, 6.5rem);
+      line-height: .94;
+      letter-spacing: -.055em;
+    }
+    h1 span { color: #f5bd68; }
+    .hero-copy {
+      max-width: 760px;
+      margin: 1.5rem 0 0;
+      color: #d9e9ec;
+      font-size: clamp(1.02rem, 2vw, 1.26rem);
+    }
+    .metrics,
+    .actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+    .metrics { margin: 2rem 0 0; padding: 0; list-style: none; }
+    .metric-pill {
+      padding: .45rem .72rem;
+      border: 1px solid rgba(255,255,255,.2);
+      border-radius: 999px;
+      color: #dcecf0;
+      background: rgba(255,255,255,.07);
+      font-size: .86rem;
+    }
+    .metric-pill b { color: white; }
+    .actions { margin-top: 1.4rem; }
+    .button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 2.65rem;
+      padding: .65rem .95rem;
+      border: 1px solid rgba(255,255,255,.28);
+      border-radius: .5rem;
+      color: white;
+      background: transparent;
+      cursor: pointer;
+      font-weight: 760;
+      text-decoration: none;
+    }
+    .button:hover { color: white; background: rgba(255,255,255,.1); }
+    .button.primary { border-color: #f5bd68; color: #17212a; background: #f5bd68; }
+
+    nav {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      border-bottom: 1px solid var(--line);
+      background: rgba(251, 248, 241, .94);
+      backdrop-filter: blur(12px);
+    }
+    nav .wrap { display: flex; gap: 1.2rem; overflow-x: auto; padding: .8rem 1.25rem; }
+    nav a { color: var(--ink-soft); font-size: .82rem; font-weight: 800; text-decoration: none; white-space: nowrap; }
+    nav a:hover { color: var(--teal); }
+
+    main { padding: 0 1.25rem 5rem; }
+    section { padding: 4.3rem 0 0; scroll-margin-top: 4rem; }
+    h2 {
+      max-width: 820px;
+      margin: 0;
+      color: var(--navy);
+      font-size: clamp(2rem, 4.5vw, 3.6rem);
+      line-height: 1.03;
+      letter-spacing: -.04em;
+    }
+    h3 { margin: 0; color: var(--navy); line-height: 1.22; }
+    .intro { max-width: 800px; margin: 1rem 0 1.7rem; color: var(--ink-soft); font-size: 1.05rem; }
+
+    .gate {
+      display: grid;
+      grid-template-columns: minmax(0, 1.3fr) minmax(260px, .7fr);
+      gap: 1rem;
+      padding: clamp(1.25rem, 3vw, 2.15rem);
+      border: 1px solid rgba(216, 137, 36, .45);
+      border-radius: .9rem;
+      background: linear-gradient(135deg, var(--white), var(--amber-soft));
+      box-shadow: var(--shadow);
+    }
+    .gate-id,
+    .status {
+      display: inline-flex;
+      width: fit-content;
+      padding: .28rem .52rem;
+      border-radius: 999px;
+      font: 800 .7rem/1.2 var(--mono);
+      letter-spacing: .06em;
+      text-transform: uppercase;
+    }
+    .gate-id { color: #74430d; background: #f6d49f; }
+    .status.external { color: #77450f; background: var(--amber-soft); }
+    .status.deferred { color: #3a665f; background: var(--teal-soft); }
+    .gate h3 { margin-top: .8rem; font-size: clamp(1.55rem, 3vw, 2.4rem); }
+    .gate p { margin: .8rem 0 0; color: var(--ink-soft); }
+    .gate ul { margin: .85rem 0 0; padding-left: 1.2rem; }
+    .gate aside {
+      padding: 1.1rem;
+      border-left: 3px solid var(--amber);
+      border-radius: .4rem;
+      background: rgba(255,255,255,.58);
+    }
+    .gate aside p { font-size: .92rem; }
+    .inline-links { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: 1rem; }
+    .inline-links a {
+      padding: .38rem .58rem;
+      border: 1px solid var(--line);
+      border-radius: .4rem;
+      background: rgba(255,255,255,.65);
+      font-size: .78rem;
+      font-weight: 760;
+      text-decoration: none;
+    }
+
+    .plan-card {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(280px, .78fr);
+      gap: 1rem;
+      padding: 1.4rem;
+      border: 1px solid var(--line);
+      border-radius: .8rem;
+      background: var(--white);
+      box-shadow: 0 10px 28px rgba(28, 38, 45, .07);
+    }
+    .plan-card p { margin: .75rem 0 0; color: var(--ink-soft); }
+    .task-line { display: flex; flex-wrap: wrap; gap: .45rem; align-content: start; }
+    .task-line code {
+      padding: .32rem .48rem;
+      border: 1px solid #c7dce9;
+      border-radius: .35rem;
+      color: #15557c;
+      background: #edf5fa;
+      font-weight: 800;
+    }
+
+    .route {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: .85rem;
+      margin-top: 1.5rem;
+    }
+    .route article,
+    .track {
+      padding: 1.2rem;
+      border: 1px solid var(--line);
+      border-radius: .7rem;
+      background: rgba(255,253,248,.88);
+    }
+    .route span,
+    .track-id {
+      color: var(--teal);
+      font: 800 .69rem/1.2 var(--mono);
+      letter-spacing: .07em;
+      text-transform: uppercase;
+    }
+    .route h3 { margin-top: .45rem; font-size: 1.02rem; }
+    .route p { margin: .55rem 0 0; color: var(--ink-soft); font-size: .9rem; }
+
+    .track-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; }
+    .track { position: relative; overflow: hidden; }
+    .track::before {
+      position: absolute;
+      content: "";
+      inset: 0 auto 0 0;
+      width: 4px;
+      background: var(--teal);
+    }
+    .track-top { display: flex; align-items: center; justify-content: space-between; gap: .7rem; }
+    .track h3 { margin-top: .65rem; }
+    .track p { margin: .6rem 0 0; color: var(--ink-soft); }
+    .trigger { margin-top: .8rem; padding-top: .75rem; border-top: 1px solid var(--line); font-size: .86rem; }
+    .trigger b { color: var(--navy); }
+
+    .handoff {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(280px, .8fr);
+      gap: 1rem;
+      padding: 1.5rem;
+      border-radius: .85rem;
+      color: #e1eef0;
+      background: linear-gradient(135deg, #102a43, #123f4f);
+      box-shadow: var(--shadow);
+    }
+    .handoff h3 { color: white; }
+    .handoff ol { margin: .8rem 0 0; padding-left: 1.25rem; }
+    .handoff a { color: #a7e0db; }
+    .handoff pre {
+      max-height: 18rem;
+      margin: 0;
+      padding: 1rem;
+      overflow: auto;
+      border: 1px solid rgba(255,255,255,.16);
+      border-radius: .55rem;
+      color: #d7ebee;
+      background: rgba(0,0,0,.17);
+      font: .77rem/1.5 var(--mono);
+      white-space: pre-wrap;
+    }
+    .handoff .actions { margin-top: .8rem; }
+    .copy-status { min-height: 1.2rem; margin-top: .65rem; color: #a7e0db; font: .76rem var(--mono); }
+
+    .history {
+      padding: 1.25rem;
+      border: 1px dashed rgba(23, 33, 42, .28);
+      border-radius: .7rem;
+      background: rgba(255,255,255,.45);
+    }
+    .history p { margin: .5rem 0 0; color: var(--ink-soft); }
+
+    footer { padding: 2.2rem 1.25rem; border-top: 1px solid var(--line); color: var(--ink-soft); font-size: .82rem; }
+    footer .wrap { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+    .toast {
+      position: fixed;
+      right: 1rem;
+      bottom: 1rem;
+      z-index: 30;
+      padding: .72rem .9rem;
+      border-radius: .45rem;
+      color: white;
+      background: var(--navy);
+      box-shadow: var(--shadow);
+      opacity: 0;
+      transform: translateY(.7rem);
+      pointer-events: none;
+      transition: .18s ease;
+    }
+    .toast.show { opacity: 1; transform: none; }
+
+    @media (max-width: 760px) {
+      .hero { padding-top: 4rem; }
+      .gate,
+      .plan-card,
+      .handoff,
+      .route,
+      .track-grid { grid-template-columns: 1fr; }
+      .gate aside { border-left: 0; border-top: 3px solid var(--amber); }
+    }
+    @media print {
+      nav, .actions, .toast { display: none !important; }
+      body { background: white; }
+      .hero { padding: 2rem 0; color: var(--ink); background: white; }
+      .hero-copy, .metric-pill { color: var(--ink); }
+      .gate, .handoff { box-shadow: none; }
+      .handoff { color: var(--ink); background: white; }
+      .handoff h3 { color: var(--navy); }
+    }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "celld queue roadmap — remaining work",
+    "dateModified": "2026-08-09",
+    "description": "Remaining queue work after locally verified distributed queue control."
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema": "celld.queue-roadmap/v3",
+    "updated_at": "2026-08-09",
+    "goal": "Close the production evidence gate while keeping independent queue improvements explicitly scoped.",
+    "status": "external_gate",
+    "status_vocabulary": ["external_gate", "deferred"],
+    "execution_order": [
+      "Run Q-011 when the intended three-machine topology, object store, workload, and signing key are available.",
+      "Preserve the completed IQ-008 local R1/R3 transition matrix; finish its production-shaped observe-only/dormant soak and pilot activation/backlog SLO evidence.",
+      "Activate a deferred track only when its stated trigger and owner exist."
+    ],
+    "open_items": [
+      {
+        "id": "Q-011",
+        "priority": "release_gate",
+        "status": "external_gate",
+        "title": "Prove the production envelope",
+        "objective": "Produce signed evidence that queue accounting, distributed control, recovery, and SLOs hold on the intended independent-machine topology.",
+        "dependencies": [],
+        "plan": "docs/queues/DISTRIBUTED-QUEUE-CONTROL-IMPLEMENTATION-PLAN.html",
+        "acceptance_focus": [
+          "three documented independent failure domains and filesystems",
+          "the intended S3-compatible object store and production network paths",
+          "message-ID reconciliation with no acknowledged-message loss",
+          "signed pause, drain, handoff, failover, restore, and SLO evidence"
+        ],
+        "source_evidence": [
+          "docs/queues/05-failure-domain-testing.md",
+          "examples/nats-queue-failure-domain/README.md"
+        ]
+      }
+    ],
+    "related_plans": [
+      {
+        "id": "IDLE-QUEUE-LIFECYCLE",
+        "status": "external_gate",
+        "title": "Idle queue lifecycle",
+        "href": "docs/queues/IDLE-QUEUE-LIFECYCLE-PLAN.html",
+        "completed_tasks": ["IQ-002", "IQ-003", "IQ-004", "IQ-005", "IQ-006", "IQ-007"],
+        "open_tasks": ["IQ-008"],
+        "local_transition_matrix": "complete",
+        "local_evidence": [
+          "R1 and local R3 pass ACK/idle boundary, publish-during-quiescing, concurrent dormant and hibernated activation, S3 validation outage, stale-lease takeover, corrupt operation, and hibernated configuration-change cases.",
+          "Local R3 kills the restored primary leader, elects a replacement, rejoins the killed replica from disk, resumes the same operation in one lifecycle generation, clears the consumed archive pointer, and settles 100 publishers exactly once.",
+          "R1 resumes archive, delete, and restore from the non-atomic lifecycle-CAS/current-operation handoff without changing the operation ID, resources, or accounting."
+        ],
+        "remaining_scope": [
+          "production-shaped observe-only and dormant-mode soak over a full business cycle",
+          "pilot activation-latency and backlog-recovery SLO evidence",
+          "independent-machine execution against the intended object store and network paths"
+        ],
+        "first_slice": ["IQ-008 production-shaped soak and pilot SLO evidence"]
+      }
+    ],
+    "deferred_tracks": [
+      {
+        "id": "PUBLISH-DEADLINE",
+        "status": "deferred",
+        "title": "Batch concurrency and caller cancellation",
+        "remaining_scope": "IQ-005 established one inherited publish deadline and caller-visible timeout accounting. Define caller-cancellation ownership and ordering before changing batch fan-out or concurrency.",
+        "activation_trigger": "A product requirement for bounded batch completion or evidence of orphaned work after caller timeout.",
+        "source_evidence": ["crates/celld/js.rs", "crates/celld/queue.rs"]
+      },
+      {
+        "id": "ADMIN-AND-DLQ-SURFACE",
+        "status": "deferred",
+        "title": "Hosted administration and scalable DLQ workflows",
+        "remaining_scope": "Add tenant authorization and approval policy plus richer, scalable DLQ filtering and export beyond the current bounded CLI scan.",
+        "activation_trigger": "A hosted multi-tenant control-plane owner and concrete export or approval requirements.",
+        "source_evidence": ["docs/queues/04-queue-lifecycle.md"]
+      },
+      {
+        "id": "RUNTIME-SCHEDULING",
+        "status": "deferred",
+        "title": "Fair queue runtime scheduling",
+        "remaining_scope": "Measure queue-wait starvation under request load and define a budget before selecting lanes, fairness, or admission policy.",
+        "activation_trigger": "Reproducible starvation evidence that exceeds an agreed queue-wait budget.",
+        "source_evidence": ["crates/celld/js.rs", "crates/celld/queue.rs"]
+      },
+      {
+        "id": "EMBEDDED-PRODUCTION-ENVELOPE",
+        "status": "deferred",
+        "title": "Embedded backend production envelope",
+        "remaining_scope": "Establish real-provider soak, compaction and restore limits, supported capacity, and multi-machine evidence before widening the experimental contract.",
+        "activation_trigger": "Demand for the embedded backend beyond its current opt-in experimental status.",
+        "source_evidence": ["docs/queues/06-embedded-backend.md", "docs/queues/IMPLEMENTATION-AUDIT.md"]
+      },
+      {
+        "id": "PRODUCT-SURFACE",
+        "status": "deferred",
+        "title": "Managed outbox and compatibility surface",
+        "remaining_scope": "Productize outbox reconciliation, repair, retention, and quota behavior, and separately decide which producer/configuration compatibility gaps to support.",
+        "activation_trigger": "Named product owners and demand for a generic managed outbox or broader compatibility contract.",
+        "source_evidence": ["docs/queues/03-transactional-outbox.md", "docs/queues/07-cloudflare-consumer-compatibility.md"]
+      }
+    ],
+    "resolved_history": {
+      "policy": "Resolved task descriptions do not remain in this active roadmap.",
+      "evidence": "docs/queues/IMPLEMENTATION-AUDIT.md"
+    }
+  }
+  </script>
+</head>
+
+<body>
+  <a class="skip-link" href="#main">Skip to remaining work</a>
+
+  <header class="hero">
+    <div class="wrap">
+      <p class="eyebrow">celld · queue roadmap</p>
+      <h1>Only the work<br><span>still ahead.</span></h1>
+      <p class="hero-copy">
+        Local distributed queue control is implemented and locally verified. This roadmap now
+        shows only the external production gates, the idle-lifecycle qualification plan, and work that is
+        intentionally deferred until its trigger exists.
+      </p>
+      <ul class="metrics" aria-label="Remaining roadmap counts">
+        <li class="metric-pill"><b>1</b> external release gate</li>
+        <li class="metric-pill"><b>1</b> idle-lifecycle external gate</li>
+        <li class="metric-pill"><b>5</b> deferred tracks</li>
+        <li class="metric-pill">updated <b>2026-08-09</b></li>
+      </ul>
+      <div class="actions">
+        <a class="button primary" href="#release-gate">Open Q-011</a>
+        <a class="button" href="IDLE-QUEUE-LIFECYCLE-PLAN.html">Open IQ-008 qualification plan</a>
+        <button class="button" type="button" data-copy-plan>Copy plan JSON</button>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Roadmap sections">
+    <div class="wrap">
+      <a href="#release-gate">Q-011</a>
+      <a href="#idle-lifecycle">Idle lifecycle</a>
+      <a href="#routing">Execution routing</a>
+      <a href="#deferred">Deferred tracks</a>
+      <a href="#handoff">Handoff</a>
+      <a href="#history">Evidence history</a>
+    </div>
+  </nav>
+
+  <main id="main">
+    <div class="wrap">
+      <section id="release-gate">
+        <p class="kicker">01 · release gate</p>
+        <h2>Q-011 is the remaining production claim.</h2>
+        <p class="intro">
+          This work needs the target environment. It is not another local implementation phase
+          and cannot be closed by a larger single-VM simulation.
+        </p>
+        <article class="gate">
+          <div>
+            <span class="gate-id">Q-011 · external gate</span>
+            <h3>Prove the production envelope</h3>
+            <p>
+              Run sustained traced traffic across three documented independent machines and
+              filesystems, the intended object store, production routes, credentials, and service
+              management. Inject reversible faults and retain signed evidence.
+            </p>
+            <div class="inline-links">
+              <a href="DISTRIBUTED-QUEUE-CONTROL-IMPLEMENTATION-PLAN.html">Q-011 execution plan</a>
+              <a href="DISTRIBUTED-QUEUE-CONTROL-IMPLEMENTATION-PLAN.md">Markdown plan</a>
+              <a href="05-failure-domain-testing.md">Failure-domain matrix</a>
+              <a href="../../examples/nats-queue-failure-domain/README.md">Operator runbook</a>
+            </div>
+          </div>
+          <aside>
+            <h3>Close only when</h3>
+            <ul>
+              <li>all test IDs reconcile to a deliberate terminal or pending state;</li>
+              <li>pause, drain, and handoff postconditions carry signed evidence;</li>
+              <li>machine, member, route, disk, credential, and restore faults meet budgets;</li>
+              <li>the signed artifact establishes the production SLO envelope.</li>
+            </ul>
+          </aside>
+        </article>
+      </section>
+
+      <section id="idle-lifecycle">
+        <p class="kicker">02 · external qualification gate</p>
+        <h2>IQ-008’s local transition matrix passes.</h2>
+        <p class="intro">
+          Durable lifecycle state, observe-only detection, retained-stream consumer dormancy,
+          publisher-fenced activation, resumable archive operations, and explicit capacity and
+          terminal accounting are locally verified. R1 and local R3 now also pass the combined
+          transition-failure matrix. IQ-008 remains open only for production-shaped soak, pilot
+          SLO, and intended-environment evidence.
+        </p>
+        <article class="plan-card">
+          <div>
+            <span class="status external">external gate</span>
+            <h3 style="margin-top:.65rem">Idle queue lifecycle</h3>
+            <p>
+              Preserve the completed local fault evidence—including restored-primary leader loss,
+              same-generation lease takeover, exact 100-publisher settlement, archive-pointer
+              clearance, lifecycle-CAS/current-operation handoff recovery, hibernated configuration
+              repair, and corruption fencing—then run the
+              observe-only/dormant soak and pilot SLO gate.
+            </p>
+            <div class="inline-links">
+              <a href="IDLE-QUEUE-LIFECYCLE-PLAN.html">Open the authoritative plan</a>
+            </div>
+          </div>
+          <div class="task-line" aria-label="Open idle-lifecycle tasks">
+            <code>IQ-008</code>
+          </div>
+        </article>
+      </section>
+
+      <section id="routing">
+        <p class="kicker">03 · execution routing</p>
+        <h2>Choose work by its real gate.</h2>
+        <div class="route">
+          <article>
+            <span>Environment available</span>
+            <h3>Run Q-011</h3>
+            <p>Use the production topology, sign the result, and make the release decision from measured evidence.</p>
+          </article>
+          <article>
+            <span>Pilot environment available</span>
+            <h3>Finish IQ-008 evidence</h3>
+            <p>Run the already locally proven transition system through a production-shaped observe-only/dormant soak, measure activation and backlog recovery against explicit SLOs, and repeat it on independent machines with the intended object store.</p>
+          </article>
+          <article>
+            <span>Trigger and owner available</span>
+            <h3>Commission one deferred track</h3>
+            <p>Create a focused plan from its remaining scope; do not reopen already delivered foundations.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="deferred">
+        <p class="kicker">04 · deliberately deferred</p>
+        <h2>Five tracks wait for a concrete trigger.</h2>
+        <p class="intro">These are real remaining gaps, but none belongs in Q-011 or the first idle-lifecycle slice.</p>
+        <div class="track-grid">
+          <article class="track">
+            <div class="track-top"><span class="track-id">Publish deadline</span><span class="status deferred">deferred</span></div>
+            <h3>Batch deadline and cancellation</h3>
+            <p>Define inherited deadline, cancellation, ordering, and outcome accounting before changing batch concurrency.</p>
+            <p class="trigger"><b>Activate when:</b> bounded batch completion is required or orphaned work is observed after caller timeout.</p>
+          </article>
+          <article class="track">
+            <div class="track-top"><span class="track-id">Admin + DLQ</span><span class="status deferred">deferred</span></div>
+            <h3>Hosted administration and scalable export</h3>
+            <p>Add tenant authorization and approvals plus richer DLQ filtering/export beyond the bounded CLI scan.</p>
+            <p class="trigger"><b>Activate when:</b> a hosted control-plane owner and concrete policy/export requirements exist.</p>
+          </article>
+          <article class="track">
+            <div class="track-top"><span class="track-id">Runtime scheduling</span><span class="status deferred">deferred</span></div>
+            <h3>Fair queue scheduling</h3>
+            <p>Measure starvation and agree on a queue-wait budget before choosing lanes, fairness, or admission policy.</p>
+            <p class="trigger"><b>Activate when:</b> reproducible request-load interference exceeds that budget.</p>
+          </article>
+          <article class="track">
+            <div class="track-top"><span class="track-id">Embedded envelope</span><span class="status deferred">deferred</span></div>
+            <h3>Productionize the embedded backend</h3>
+            <p>Establish real-provider soak, compaction/restore limits, supported capacity, and multi-machine evidence.</p>
+            <p class="trigger"><b>Activate when:</b> demand requires support beyond the current opt-in experimental contract.</p>
+          </article>
+          <article class="track">
+            <div class="track-top"><span class="track-id">Product surface</span><span class="status deferred">deferred</span></div>
+            <h3>Managed outbox and broader compatibility</h3>
+            <p>Productize outbox reconciliation, repair, retention, and quotas; separately choose producer/configuration compatibility targets.</p>
+            <p class="trigger"><b>Activate when:</b> named owners and product demand define the supported contract.</p>
+          </article>
+        </div>
+      </section>
+
+      <section id="handoff">
+        <p class="kicker">05 · machine-readable handoff</p>
+        <h2>Start from open state, not old task history.</h2>
+        <p class="intro">The embedded JSON is the structured authority for this page.</p>
+        <div class="handoff">
+          <div>
+            <h3>Follow-up protocol</h3>
+            <ol>
+              <li>Parse <code>script#agent-plan</code> and choose from <code>open_items</code>, <code>related_plans</code>, or a triggered deferred track.</li>
+              <li>For Q-011, follow the dedicated execution plan and preserve signed artifacts.</li>
+              <li>For idle lifecycle, preserve the completed IQ-008 local R1/R3 matrix and begin with its production-shaped soak and pilot SLO gates.</li>
+              <li>For a deferred track, confirm its activation trigger and owner before expanding scope.</li>
+              <li>Keep active HTML and embedded JSON synchronized when status changes.</li>
+            </ol>
+            <div class="actions">
+              <button class="button" type="button" data-copy-plan>Copy plan JSON</button>
+              <button class="button" type="button" data-download-plan>Download JSON</button>
+              <button class="button" type="button" data-copy-prompt>Copy handoff prompt</button>
+            </div>
+            <div class="copy-status" aria-live="polite"></div>
+          </div>
+          <pre id="agent-preview" aria-label="Machine-readable plan preview"></pre>
+        </div>
+      </section>
+
+      <section id="history">
+        <p class="kicker">06 · resolved evidence</p>
+        <div class="history">
+          <h3>Completed descriptions are intentionally absent.</h3>
+          <p>
+            Use the <a href="IMPLEMENTATION-AUDIT.md">implementation audit</a> for the evidence
+            trail. This page is an active roadmap, not a duplicate completion archive.
+          </p>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span><strong>celld queue roadmap</strong> · remaining work only · 2026-08-09</span>
+      <span>Schema: <code>celld.queue-roadmap/v3</code></span>
+    </div>
+  </footer>
+
+  <div class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      "use strict";
+      const plan = JSON.parse(document.getElementById("agent-plan").textContent.trim());
+      const prettyPlan = JSON.stringify(plan, null, 2);
+      const preview = document.getElementById("agent-preview");
+      const status = document.querySelector(".copy-status");
+      const toast = document.querySelector(".toast");
+
+      preview.textContent = JSON.stringify({
+        schema: plan.schema,
+        open_items: plan.open_items.map((item) => ({ id: item.id, status: item.status })),
+        idle_first_slice: plan.related_plans[0].first_slice,
+        deferred_tracks: plan.deferred_tracks.map((track) => track.id)
+      }, null, 2);
+
+      const announce = (message) => {
+        status.textContent = message;
+        toast.textContent = message;
+        toast.classList.add("show");
+        window.setTimeout(() => toast.classList.remove("show"), 1800);
+      };
+
+      const copy = async (value, message) => {
+        try {
+          await navigator.clipboard.writeText(value);
+        } catch (_) {
+          const area = document.createElement("textarea");
+          area.value = value;
+          area.setAttribute("readonly", "");
+          area.style.position = "fixed";
+          area.style.opacity = "0";
+          document.body.append(area);
+          area.select();
+          document.execCommand("copy");
+          area.remove();
+        }
+        announce(message);
+      };
+
+      document.querySelectorAll("[data-copy-plan]").forEach((button) =>
+        button.addEventListener("click", () => copy(prettyPlan, "Remaining-work JSON copied.")));
+
+      document.querySelector("[data-download-plan]").addEventListener("click", () => {
+        const blob = new Blob([prettyPlan + "\n"], { type: "application/json" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = "celld-queue-remaining-work.json";
+        link.click();
+        URL.revokeObjectURL(link.href);
+        announce("Remaining-work JSON downloaded.");
+      });
+
+      document.querySelector("[data-copy-prompt]").addEventListener("click", () => {
+        const prompt = [
+          "Use docs/queues/NEXT-STEPS.html as the remaining-work roadmap.",
+          "Parse script#agent-plan.",
+          "Treat Q-011 as an external production-evidence gate.",
+          "For idle lifecycle work, preserve the completed IQ-008 local R1/R3 transition matrix and continue with its production-shaped soak, pilot SLO, and intended-environment gates in IDLE-QUEUE-LIFECYCLE-PLAN.html.",
+          "Activate no deferred track until its trigger and owner are explicit."
+        ].join(" ");
+        copy(prompt, "Handoff prompt copied.");
+      });
+    })();
+  </script>
+</body>
+</html>

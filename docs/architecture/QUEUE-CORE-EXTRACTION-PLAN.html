@@ -1,0 +1,739 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Completed plan separating celld queue models from host adapters and extracting a dependency-clean celld-queue-core crate.">
+  <title>celld · queue core extraction plan</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f5f1e8;
+      --panel: #fffdf8;
+      --ink: #19221f;
+      --muted: #5d6963;
+      --forest: #163b34;
+      --green: #23745b;
+      --green-soft: #ddefe7;
+      --blue: #286889;
+      --blue-soft: #dfedf4;
+      --amber: #aa671d;
+      --amber-soft: #f8e8cf;
+      --red: #9b4b42;
+      --red-soft: #f6dfdc;
+      --line: rgb(25 34 31 / 15%);
+      --shadow: 0 18px 48px rgb(22 59 52 / 9%);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 6%, rgb(35 116 91 / 10%), transparent 30rem),
+        radial-gradient(circle at 92% 16%, rgb(40 104 137 / 9%), transparent 27rem),
+        var(--paper);
+      font: 16px/1.62 var(--sans);
+    }
+    a { color: var(--blue); text-underline-offset: .17em; }
+    a:hover { color: var(--green); }
+    code { font-family: var(--mono); }
+    :not(pre) > code { padding: .12rem .33rem; border-radius: .32rem; background: rgb(25 34 31 / 7%); }
+    pre { margin: 0; padding: 1rem; overflow: auto; border-radius: .72rem; color: #eaf6f1; background: #16352e; font: .82rem/1.55 var(--mono); white-space: pre-wrap; }
+    button, .button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.65rem; padding: .62rem .88rem; border: 1px solid currentColor; border-radius: .52rem; color: inherit; background: transparent; font: inherit; font-weight: 760; text-decoration: none; cursor: pointer; }
+    button:hover, .button:hover { transform: translateY(-1px); }
+    .button.primary, button.primary { color: white; border-color: var(--forest); background: var(--forest); }
+    .skip-link { position: fixed; left: .7rem; top: .7rem; z-index: 30; transform: translateY(-180%); padding: .55rem .8rem; color: white; background: var(--forest); }
+    .skip-link:focus { transform: none; }
+    .wrap { width: min(1160px, calc(100% - 2rem)); margin-inline: auto; }
+    header { padding: 4.9rem 0 3.5rem; color: white; background: linear-gradient(122deg, #163b34, #1b5a4b 58%, #286889); }
+    .eyebrow, .section-kicker, .task-id { display: block; margin: 0 0 .72rem; color: #9fe1cd; font: 800 .74rem/1.2 var(--mono); letter-spacing: .13em; text-transform: uppercase; }
+    h1, h2 { font-family: Georgia, "Times New Roman", serif; font-weight: 500; }
+    h1 { max-width: 1000px; margin: 0; font-size: clamp(2.75rem, 6.8vw, 6.15rem); line-height: .95; letter-spacing: -.054em; }
+    h1 span { color: #f3bd70; }
+    .hero-copy { max-width: 870px; margin: 1.4rem 0 0; color: #deeeea; font-size: 1.15rem; }
+    .meta, .actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+    .meta { margin: 1.5rem 0 0; padding: 0; list-style: none; }
+    .meta li { padding: .42rem .7rem; border: 1px solid rgb(255 255 255 / 22%); border-radius: 999px; background: rgb(255 255 255 / 8%); }
+    .actions { margin-top: 1.45rem; }
+    header .button { color: white; border-color: rgb(255 255 255 / 55%); }
+    header .button.primary { color: var(--forest); border-color: white; background: white; }
+    nav { position: sticky; top: 0; z-index: 10; border-bottom: 1px solid var(--line); background: rgb(245 241 232 / 94%); backdrop-filter: blur(14px); }
+    nav .wrap { display: flex; gap: 1.1rem; overflow-x: auto; }
+    nav a { padding: .82rem 0; color: var(--muted); font-size: .84rem; font-weight: 770; text-decoration: none; white-space: nowrap; }
+    nav a:hover { color: var(--ink); }
+    main { padding-bottom: 5rem; }
+    section { padding-top: 4.2rem; scroll-margin-top: 3.8rem; }
+    h2 { max-width: 920px; margin: 0; font-size: clamp(2.05rem, 4vw, 3.55rem); line-height: 1.04; letter-spacing: -.038em; }
+    h3 { margin: 0 0 .45rem; font-size: 1.08rem; }
+    p { margin: .55rem 0; }
+    .section-intro { max-width: 870px; margin: 1rem 0 1.55rem; color: var(--muted); }
+    .decision, .callout, .handoff { padding: 1.4rem 1.5rem; border: 1px solid var(--line); border-radius: .82rem; background: var(--panel); box-shadow: var(--shadow); }
+    .decision { border-left: .45rem solid var(--green); }
+    .callout.warning { border-left: .45rem solid var(--amber); background: var(--amber-soft); box-shadow: none; }
+    .callout.danger { border-left: .45rem solid var(--red); background: var(--red-soft); box-shadow: none; }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .9rem; }
+    .card { padding: 1.12rem; border: 1px solid var(--line); border-radius: .72rem; background: var(--panel); }
+    .card p, .card li { color: var(--muted); font-size: .91rem; }
+    .card ul { margin: .6rem 0 0; padding-left: 1.15rem; }
+    .split { display: grid; grid-template-columns: 1fr 3rem 1fr; gap: .8rem; align-items: stretch; }
+    .split > article { padding: 1.2rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--panel); }
+    .split .core { border-color: #a8d2c3; background: var(--green-soft); }
+    .split .host { border-color: #b2cddd; background: var(--blue-soft); }
+    .split .arrow { display: grid; place-items: center; color: var(--green); font-size: 2rem; font-weight: 900; }
+    .split ul { margin: .7rem 0 0; padding-left: 1.15rem; color: var(--muted); }
+    .tasks { display: grid; gap: 1rem; }
+    .task { padding: 1.25rem; border: 1px solid var(--line); border-radius: .76rem; background: var(--panel); box-shadow: 0 10px 28px rgb(22 59 52 / 5%); }
+    .task-head { display: grid; grid-template-columns: 7rem minmax(0, 1fr) 10rem; gap: 1rem; align-items: start; }
+    .task-id { margin: .2rem 0 0; color: var(--green); }
+    .task-head h3 { margin-top: .04rem; font-size: 1.15rem; }
+    .badge { justify-self: end; padding: .27rem .58rem; border-radius: 999px; font: 800 .69rem/1.2 var(--mono); text-transform: uppercase; }
+    .badge.ready { color: #176153; background: var(--green-soft); }
+    .badge.blocked { color: #74420d; background: var(--amber-soft); }
+    .task-body { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; margin-top: 1rem; }
+    .task-body > div { padding: .9rem; border: 1px solid var(--line); border-radius: .62rem; background: #fbfaf5; }
+    .task-body h4 { margin: 0 0 .45rem; color: var(--forest); font-size: .82rem; letter-spacing: .06em; text-transform: uppercase; }
+    .task-body ul { margin: 0; padding-left: 1.12rem; color: var(--muted); font-size: .89rem; }
+    .files { grid-column: 1 / -1; }
+    .contract-wrap { overflow-x: auto; border-radius: .72rem; box-shadow: 0 0 0 1px var(--line); }
+    table { width: 100%; min-width: 820px; border-collapse: collapse; background: var(--panel); font-size: .89rem; }
+    th, td { padding: .8rem .85rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: var(--forest); background: var(--green-soft); font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; }
+    tr:last-child td { border-bottom: 0; }
+    .checklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .68rem; margin: 0; padding: 0; list-style: none; }
+    .checklist li { position: relative; padding: .78rem .86rem .78rem 2.45rem; border: 1px solid var(--line); border-radius: .62rem; background: var(--panel); }
+    .checklist li::before { position: absolute; left: .86rem; content: "✓"; color: var(--green); font-weight: 900; }
+    .handoff { display: grid; grid-template-columns: minmax(0, .78fr) minmax(0, 1.22fr); gap: 1rem; color: #e2efeb; background: linear-gradient(135deg, #163b34, #214c42); }
+    .handoff h3 { color: white; }
+    .handoff p, .handoff li { color: #c9dfd8; }
+    .handoff a { color: #a9ddce; }
+    .handoff button { color: white; border-color: rgb(255 255 255 / 50%); }
+    footer { padding: 1.4rem 0; border-top: 1px solid var(--line); color: var(--muted); }
+    .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; padding: .65rem .85rem; border-radius: .5rem; color: white; background: var(--forest); opacity: 0; transform: translateY(.6rem); transition: .18s ease; pointer-events: none; }
+    .toast.show { opacity: 1; transform: none; }
+    @media (max-width: 880px) { .grid { grid-template-columns: 1fr 1fr; } .task-head { grid-template-columns: 6rem minmax(0, 1fr); } .badge { grid-column: 2; justify-self: start; } .handoff { grid-template-columns: 1fr; } }
+    @media (max-width: 660px) { .grid, .task-body, .checklist, .task-head, .split { grid-template-columns: 1fr; } .badge { grid-column: 1; } .files { grid-column: 1; } .split .arrow { min-height: 2rem; transform: rotate(90deg); } }
+    @media print { nav, .actions, .toast, .skip-link { display: none !important; } body { background: white; } header { padding: 2rem 0; color: var(--ink); background: white; } .hero-copy { color: var(--muted); } section, .task { break-inside: avoid; } }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "name": "celld queue core extraction implementation plan",
+    "dateModified": "2026-08-09",
+    "version": "1.0"
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema": "celld.queue-core-extraction-plan/v1",
+    "title": "Queue core extraction",
+    "updated_at": "2026-08-09",
+    "status": "complete",
+    "repository_root": "/home/exedev/celld",
+    "parent_plan": "docs/architecture/ABSTRACTION-ROADMAP.html",
+    "baseline_evidence": "docs/architecture/ABSTRACTION-BASELINE.md",
+    "prerequisite_plan": "docs/architecture/COMPOSITION-ROOT-AND-HOST-CONTRACTS-PLAN.html",
+    "goal": "Separate deterministic queue policy, plans, contracts, records, validation, and transitions from V8, NATS, S3, environment, runtime status, CLI, and process-global services; then move the clean subset into celld-queue-core.",
+    "target_crate": {
+      "directory": "crates/queue-core",
+      "package": "celld-queue-core",
+      "allowed_dependencies": ["serde", "serde_json", "sha2", "thiserror", "async-trait when the backend-neutral CAS port remains in core"],
+      "forbidden_dependencies": ["v8", "async-nats", "object_store", "tokio", "anyhow", "celld", "celld-ltx"],
+      "forbidden_inputs": ["std::env", "SystemTime::now", "process-global installers", "concrete Bucket", "S3Ownership", "RuntimeManager", "QueueRuntimeStatus"]
+    },
+    "core_owns": [
+      "QueueConsumerConfig and QueuePolicy",
+      "QueueStreamPlan, QueueConsumerPlan, QueuePlannedResource, QueueResourcePlan, and QueuePlanOptions",
+      "resource-plan derivation, naming, digest rules, validation, and typed errors",
+      "QueueEventInput, QueueEventMessage, QueueEventResult, and QueueRetryDecision",
+      "capacity and expiry accounting",
+      "control wire records, canonicalization, transition rules, and authentication ports",
+      "lifecycle records, policy, validation, idle detector, transition rules, and optional backend-neutral CAS port",
+      "hibernation operation records, archive manifest values, validation, and transition rules",
+      "validated queue identity values that preserve the current wire shape"
+    ],
+    "celld_keeps": [
+      "NATS and embedded queue runtimes",
+      "JetStream KV and stream adapters",
+      "S3 and local archive I/O",
+      "environment parsing and credentials",
+      "peer-probe signer implementation and ownership-store lease reader",
+      "Tokio timing, metrics, status, task supervision, and backpressure",
+      "Worker dispatch, V8 bindings, CLI, and admin commands"
+    ],
+    "invariants": [
+      "Schema versions, serde names, deny_unknown_fields behavior, canonical JSON payloads, digests, signature domains, stream names, subjects, durable names, and consumer revisions remain compatible.",
+      "Lifecycle CAS conflict, corruption projection, takeover, repair, activation, archive, delete, and restore semantics remain unchanged.",
+      "Archive objects remain create-only and manifest publication remains last.",
+      "Core functions receive time, randomness, signatures, lease observations, and backend observations as inputs.",
+      "No circular compatibility re-export makes celld-queue-core depend conceptually on celld."
+    ],
+    "tasks": [
+      {
+        "id": "QX-000",
+        "title": "Capture queue baseline and golden invariants",
+        "status": "complete",
+        "depends_on": [],
+        "files": ["crates/celld/queue.rs", "crates/celld/queue/accounting.rs", "crates/celld/queue/control.rs", "crates/celld/queue/lifecycle.rs", "crates/celld/queue/hibernation.rs", "crates/celld/queue/status.rs", "crates/celld/queue/admin.rs", "crates/celld/js.rs"],
+        "scope": [
+          "Record dirty-worktree overlap and current focused test results.",
+          "Inventory queue-to-host imports, host-to-queue imports, environment reads, global signing, concrete storage, and runtime timing.",
+          "Identify or add golden tests for serialized records, canonical signing payloads, resource names, and plan digests before moves."
+        ],
+        "acceptance": [
+          "No source move begins without test evidence for every compatibility-sensitive value.",
+          "Existing external or ignored S3/NATS gates are recorded.",
+          "The dependency scan is saved in the task handoff."
+        ],
+        "verify": ["cargo check --workspace --all-targets", "cargo test -p celld --lib queue::accounting::tests", "cargo test -p celld --lib queue::control::tests", "cargo test -p celld --lib queue::lifecycle::tests", "cargo test -p celld --lib queue::hibernation::tests"]
+      },
+      {
+        "id": "QX-001",
+        "title": "Create an internal queue model and typed plan errors",
+        "status": "complete",
+        "depends_on": ["QX-000"],
+        "files": ["crates/celld/queue.rs", "crates/celld/queue/model/mod.rs", "crates/celld/queue/model/plan.rs", "crates/celld/queue/model/ids.rs"],
+        "scope": [
+          "Move QueueConsumerConfig, QueuePolicy, plan DTOs, build_resource_plan, pure naming, digest, generation, and validation helpers into queue/model.",
+          "Replace anyhow at the model boundary with an explicit QueuePlanError.",
+          "Keep QueueConsumerRegistration in celld when it combines host routing script names with a core config; move pure consumer-revision derivation into the model.",
+          "Introduce validated identity newtypes only where they prevent cross-field mixups without changing serialized wire shape."
+        ],
+        "acceptance": [
+          "The internal model does not import async_nats, js, runtime, ownership_store, bucket, peer_probe, std::env, or Tokio.",
+          "Plan serialization, resource names, subjects, durable names, generation, and error behavior remain covered.",
+          "queue.rs consumes the model through explicit imports rather than duplicate definitions."
+        ],
+        "verify": ["cargo test -p celld --lib queue::", "cargo check --workspace --all-targets", "rg -n 'async_nats|crate::(js|runtime|ownership_store|bucket|peer_probe)|std::env|tokio::' crates/celld/queue/model"]
+      },
+      {
+        "id": "QX-002",
+        "title": "Split lifecycle model and NATS repository adapter",
+        "status": "complete",
+        "depends_on": ["QX-000"],
+        "files": ["crates/celld/queue/lifecycle.rs", "crates/celld/queue/adapters/nats_lifecycle.rs", "crates/celld/queue.rs", "crates/celld/queue/admin.rs"],
+        "scope": [
+          "Keep records, policy, validation, idle detector, transition rules, corruption projection, and backend-neutral CAS reconciliation in lifecycle.rs.",
+          "Move NatsQueueLifecycleStore and every function accepting JetStream types into adapters/nats_lifecycle.rs.",
+          "Keep the fake-store tests beside the generic reconciliation logic.",
+          "Replace imports of plan types from queue.rs with the internal model from QX-001 when available."
+        ],
+        "acceptance": [
+          "lifecycle.rs contains no async_nats, jetstream, or bytes imports.",
+          "CAS conflict classification and retry behavior remain tested.",
+          "The NATS adapter translates backend errors without adding lifecycle policy.",
+          "Golden lifecycle and activation-hint tests remain unchanged."
+        ],
+        "verify": ["cargo test -p celld --lib queue::lifecycle::tests", "cargo check --workspace --all-targets", "rg -n 'async_nats|jetstream|bytes::' crates/celld/queue/lifecycle.rs"]
+      },
+      {
+        "id": "QX-003",
+        "title": "Split hibernation records from archive storage",
+        "status": "complete",
+        "depends_on": ["QX-000"],
+        "files": ["crates/celld/queue/hibernation.rs", "crates/celld/queue/adapters/archive.rs", "crates/celld/queue/admin.rs"],
+        "scope": [
+          "Keep operation records, phases, leases, postconditions, archive manifest values, validation, digesting, decode projection, and transition rules in hibernation.rs.",
+          "Move QueueArchiveStore, local filesystem staging, S3 Bucket use, URI parsing that opens storage, and environment reads into adapters/archive.rs.",
+          "Pass an explicit ArchiveConfig and storage handle from the composition/admin edge.",
+          "Keep immutable-object and publish-manifest-last behavior in adapter tests."
+        ],
+        "acceptance": [
+          "hibernation.rs does not import crate::bucket, std::env, std::fs, OpenOptions, PathBuf, or concrete storage.",
+          "Local archive tests continue to pass and the credentialed S3 test remains explicit.",
+          "Archive manifests and pointer validation retain identical serialization and digest behavior.",
+          "Storage errors do not leak into core transition error types."
+        ],
+        "verify": ["cargo test -p celld --lib queue::hibernation::tests", "cargo check --workspace --all-targets", "rg -n 'crate::bucket|std::env|std::fs|OpenOptions|PathBuf' crates/celld/queue/hibernation.rs"]
+      },
+      {
+        "id": "QX-004",
+        "title": "Inject queue record authentication",
+        "status": "complete",
+        "depends_on": ["QX-000"],
+        "files": ["crates/celld/queue/control.rs", "crates/celld/queue/ports/auth.rs", "crates/celld/queue/adapters/peer_auth.rs", "crates/celld/peer_probe.rs"],
+        "scope": [
+          "Define narrow QueueRecordSigner and QueueRecordVerifier ports around domain-separated payloads.",
+          "Change control record APIs to sign_with and validate_with explicit capabilities or equivalent names.",
+          "Implement the production adapter with peer-probe signing and verification without exposing the process-global signer to the model.",
+          "Use a deterministic test signer/verifier in control tests."
+        ],
+        "acceptance": [
+          "control.rs does not import crate::peer_probe or read a global signer.",
+          "Canonical bytes, payload digests, signature domains, expiry, lease binding, and mutation-failure tests remain exact.",
+          "Signer unavailability is a typed boundary error.",
+          "The authentication traits remain narrow and queue-specific."
+        ],
+        "verify": ["cargo test -p celld --lib queue::control::tests", "cargo check --workspace --all-targets", "rg -n 'crate::peer_probe|INSTALLED_SIGNER|install_signer' crates/celld/queue/control.rs"]
+      },
+      {
+        "id": "QX-005",
+        "title": "Replace concrete S3 lease ownership with a lease-reader port",
+        "status": "complete",
+        "depends_on": ["QX-000"],
+        "files": ["crates/celld/queue.rs", "crates/celld/queue/ports/lease.rs", "crates/celld/queue/adapters/ownership_lease.rs", "crates/celld/ownership_store.rs", "crates/celld/app/mod.rs"],
+        "scope": [
+          "Keep immutable runtime identity values separate from the capability that reads current lease evidence.",
+          "Define a queue-specific QueueLeaseReader port returning the minimum validated lease observation required by control.",
+          "Implement the port around S3Ownership in celld.",
+          "Inject the reader at queue startup rather than embedding S3Ownership in QueueRuntimeIdentity."
+        ],
+        "acceptance": [
+          "QueueRuntimeIdentity no longer contains Arc<S3Ownership>.",
+          "The core-visible lease value contains no object-store handle.",
+          "Continuity, freshness, etag, generation, and public-key checks remain fail-closed.",
+          "An in-memory fake can exercise control behavior without S3."
+        ],
+        "verify": ["cargo test -p celld --lib queue::control::tests", "cargo check --workspace --all-targets", "rg -n 'ownership_store::S3Ownership|Arc<crate::ownership_store' crates/celld/queue.rs crates/celld/queue"]
+      },
+      {
+        "id": "QX-006",
+        "title": "Keep runtime status and timing outside the model",
+        "status": "complete",
+        "depends_on": ["QX-001", "QX-002", "QX-003", "QX-004", "QX-005"],
+        "files": ["crates/celld/queue/status.rs", "crates/celld/queue/accounting.rs", "crates/celld/queue/lifecycle.rs", "crates/celld/queue.rs"],
+        "scope": [
+          "Keep QueueRuntimeStatus, Tokio Instant, Mutex-backed metrics, OpenMetrics rendering, component reporters, and runtime health in celld.",
+          "Move only immutable observations and policy labels needed by deterministic decisions into the model.",
+          "Pass observed_at values and durations into core functions rather than sampling clocks there."
+        ],
+        "acceptance": [
+          "No prospective core module imports tokio::time::Instant or runtime metrics.",
+          "Status remains an adapter consumer of core observation values.",
+          "Health/readiness and metrics tests remain unchanged.",
+          "Core tests use explicit time values."
+        ],
+        "verify": ["cargo test -p celld --lib queue::status::tests", "cargo test -p celld --lib queue::accounting::tests", "cargo check --workspace --all-targets"]
+      },
+      {
+        "id": "QX-007",
+        "title": "Pass the internal forbidden-dependency gate",
+        "status": "complete",
+        "depends_on": ["CP-004", "QX-001", "QX-002", "QX-003", "QX-004", "QX-005", "QX-006"],
+        "files": ["crates/celld/queue/model", "crates/celld/queue/accounting.rs", "crates/celld/queue/control.rs", "crates/celld/queue/lifecycle.rs", "crates/celld/queue/hibernation.rs", "crates/celld/queue/contracts.rs", "crates/celld/queue/ports"],
+        "scope": [
+          "Run the forbidden import and environment scan across every proposed core file.",
+          "Remove temporary re-exports and duplicate definitions that would create conceptual cycles.",
+          "Confirm allowed dependencies and public types before creating a crate."
+        ],
+        "acceptance": [
+          "The forbidden scan has zero hits except explicitly test-only fixtures reviewed in the handoff.",
+          "All focused model tests run without a broker or credentials.",
+          "Every proposed file has a clear core or host owner.",
+          "The extraction becomes a source move plus import updates, not a design rewrite."
+        ],
+        "verify": ["cargo test -p celld --lib queue::", "cargo check --workspace --all-targets", "rg -n 'v8|async_nats|object_store|std::env|tokio::|crate::(js|runtime|bucket|ownership_store|peer_probe)' crates/celld/queue/model crates/celld/queue/accounting.rs crates/celld/queue/contracts.rs crates/celld/queue/control.rs crates/celld/queue/lifecycle.rs crates/celld/queue/hibernation.rs crates/celld/queue/ports"]
+      },
+      {
+        "id": "QX-008",
+        "title": "Create and populate celld-queue-core",
+        "status": "complete",
+        "depends_on": ["QX-007"],
+        "files": ["Cargo.toml", "Cargo.lock", "crates/queue-core/Cargo.toml", "crates/queue-core/lib.rs", "crates/queue-core/*.rs", "crates/celld/Cargo.toml", "crates/celld/queue.rs", "crates/celld/queue/*.rs"],
+        "scope": [
+          "Add celld-queue-core as a workspace dependency and move only the QX-007-approved files.",
+          "Keep compatibility re-exports in celld::queue only when they are deliberate facade API; do not create a second canonical owner.",
+          "Update NATS, embedded, admin, status, runtime, and JS adapters to import the new crate.",
+          "Keep crate creation and mechanical import updates separate from later API cleanup."
+        ],
+        "acceptance": [
+          "celld depends on celld-queue-core and there is no reverse or sibling-core dependency.",
+          "cargo test -p celld-queue-core does not compile V8, NATS, object store, Tokio, or celld.",
+          "cargo tree -p celld-queue-core contains only approved dependencies.",
+          "All workspace and focused queue tests pass."
+        ],
+        "verify": ["cargo tree -p celld-queue-core", "cargo test -p celld-queue-core", "cargo check --workspace --all-targets", "cargo test -p celld --lib queue::"]
+      },
+      {
+        "id": "QX-009",
+        "title": "Harden the new crate API and close migration shims",
+        "status": "complete",
+        "depends_on": ["QX-008"],
+        "files": ["crates/queue-core", "crates/celld/queue.rs", "crates/celld/lib.rs", "docs/architecture/QUEUE-CORE-EXTRACTION-PLAN.html"],
+        "scope": [
+          "Remove temporary aliases and re-exports that are not part of the intended celld facade.",
+          "Make internal helpers private and expose the smallest stable queue-core API.",
+          "Add a dependency-policy check or documented command to prevent forbidden imports from returning.",
+          "Update this plan with completion evidence and any intentionally deferred newtypes."
+        ],
+        "acceptance": [
+          "There is one canonical owner for every queue core type.",
+          "No common/types crate or cyclic facade was introduced.",
+          "The fast queue-core test loop remains independent.",
+          "All closeout checks and documentation evidence pass."
+        ],
+        "verify": ["cargo fmt --all -- --check", "cargo clippy --workspace --all-targets -- -D warnings", "cargo test --workspace", "cargo tree -p celld-queue-core"],
+        "completion_evidence": [
+          "queue-core forbids unsafe code and denies API-surface lints for missing Debug implementations, private bounds and interfaces, and unreachable public items",
+          "implementation-only constants and helpers are private; test-only lifecycle constructors are no longer part of the celld-facing API",
+          "lifecycle revision, generation, payload-digest, and CAS-conflict fencing is owned by compare_and_set_lifecycle_successor in queue core",
+          "an executable dependency-policy test fixes the exact production and dev dependency allow-lists and rejects host, runtime, I/O, environment, and clock tokens in production sources",
+          "46 core unit tests and the dependency-policy integration test pass independently; workspace tests, Clippy, rustdoc, formatting, dependency graphs, canonical-owner scan, and compatibility hashes pass"
+        ],
+        "deferred": [
+          "Wire-facing namespace, queue, generation, session, and operation identifiers remain strings so QX-009 does not change Serde or wire contracts; validated newtypes require a separately reviewed compatibility migration."
+        ]
+      }
+    ],
+    "stop_conditions": [
+      "A move changes a schema version, serde field name, canonical byte sequence, signature domain, digest, resource name, or lifecycle fence.",
+      "The proposed core requires a concrete NATS, S3, V8, runtime, clock, environment, or global-service type.",
+      "A generic common/types crate is proposed to break a cycle.",
+      "The extraction needs behavior changes before the internal dependency gate is clean.",
+      "An overlapping user edit cannot be preserved safely."
+    ],
+    "parallel_groups": {
+      "after_QX-000": ["QX-002", "QX-003", "QX-004"],
+      "single_integration_owner": ["QX-001", "QX-005", "QX-006", "QX-007", "QX-008", "QX-009"],
+      "rule": "Module-specific work may run in parallel, but only the queue integration owner edits queue.rs and only the extraction owner edits Cargo manifests."
+    }
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to extraction plan</a>
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">Detail plan QX · completed 2026-08-09</p>
+      <h1>Extract the queue model, <span>not the host coupling.</span></h1>
+      <p class="hero-copy">
+        A gated path from promising internal queue abstractions to a fourth crate whose tests do not compile V8, JetStream, S3, Tokio, environment parsing, or the <code>celld</code> host.
+      </p>
+      <ul class="meta">
+        <li><b>Tasks:</b> QX-000 → QX-009</li>
+        <li><b>Crate:</b> celld-queue-core</li>
+        <li><b>First gate:</b> internal separation</li>
+        <li><b>Status:</b> complete</li>
+      </ul>
+      <div class="actions">
+        <a class="button primary" href="#tasks">Open task packets</a>
+        <a class="button" href="ABSTRACTION-ROADMAP.html">Master roadmap</a>
+        <a class="button" href="COMPOSITION-ROOT-AND-HOST-CONTRACTS-PLAN.html">Composition prerequisite</a>
+        <button type="button" data-print>Print / save PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Plan sections">
+    <div class="wrap">
+      <a href="#outcome">Outcome</a>
+      <a href="#ownership">Ownership</a>
+      <a href="#invariants">Invariants</a>
+      <a href="#tasks">Tasks</a>
+      <a href="#gate">Dependency gate</a>
+      <a href="#coordination">Coordination</a>
+      <a href="#done">Definition of done</a>
+      <a href="#handoff">Handoff</a>
+    </div>
+  </nav>
+
+  <main id="content" class="wrap">
+    <section id="outcome">
+      <p class="section-kicker">Required outcome</p>
+      <h2>A fast deterministic queue core with one-way dependencies.</h2>
+      <p class="section-intro">
+        The crate is justified by independent policy and state-machine behavior, not by the size of <code>queue.rs</code>. Creating it is the final move after internal boundaries become clean.
+      </p>
+      <div class="decision">
+        <p><strong>Completion signal:</strong> <code>celld → celld-queue-core</code> is the only new dependency arrow; the new crate owns queue policy and deterministic records; <code>celld</code> owns every concrete adapter; and <code>cargo test -p celld-queue-core</code> is broker-, credential-, runtime-, and V8-free.</p>
+      </div>
+    </section>
+
+    <section id="ownership">
+      <p class="section-kicker">Ownership boundary</p>
+      <h2>Values and decisions go inward. Effects stay outward.</h2>
+      <div class="split">
+        <article class="core">
+          <h3><code>celld-queue-core</code> owns</h3>
+          <ul>
+            <li>Policies, plan DTOs, naming, digests, validation, typed errors</li>
+            <li>Neutral queue handler delivery/result contracts</li>
+            <li>Accounting and expiry rules</li>
+            <li>Control, lifecycle, hibernation records and transitions</li>
+            <li>Backend-neutral narrow ports needed by generic algorithms</li>
+            <li>Validated queue identity values</li>
+          </ul>
+        </article>
+        <div class="arrow" aria-hidden="true">←</div>
+        <article class="host">
+          <h3><code>celld</code> retains</h3>
+          <ul>
+            <li>NATS and embedded execution</li>
+            <li>JetStream KV and stream repositories</li>
+            <li>S3/local archive storage and credentials</li>
+            <li>Peer signer and ownership lease adapters</li>
+            <li>Tokio timing, health, metrics, backpressure, supervision</li>
+            <li>V8, Worker dispatch, admin CLI, and environment parsing</li>
+          </ul>
+        </article>
+      </div>
+      <div class="callout warning" style="margin-top: 1rem">
+        <h3>Port rule</h3>
+        <p>A port belongs in the core only when a deterministic algorithm needs it and its vocabulary is domain-specific. A general object store, runtime manager, service locator, clock, or key/value abstraction does not belong there.</p>
+      </div>
+    </section>
+
+    <section id="invariants">
+      <p class="section-kicker">Compatibility envelope</p>
+      <h2>Move ownership without moving the protocol.</h2>
+      <div class="grid">
+        <article class="card"><h3>Wire stability</h3><p>Preserve schema versions, Serde names, unknown-field behavior, canonical payload order, digest inputs, and signature domains.</p></article>
+        <article class="card"><h3>Topology stability</h3><p>Preserve stream, subject, durable consumer, namespace, deployment-generation, and consumer-revision derivation.</p></article>
+        <article class="card"><h3>Lifecycle stability</h3><p>Preserve CAS retry, corruption evidence, takeover, fencing, archive/delete/restore postconditions, and activation semantics.</p></article>
+      </div>
+    </section>
+
+    <section id="tasks">
+      <p class="section-kicker">Executable task packets</p>
+      <h2>Separate first. Run the dependency gate. Move last.</h2>
+      <p class="section-intro">QX-002, QX-003, and QX-004 may be assigned independently after the baseline if one integration owner controls edits to <code>queue.rs</code>.</p>
+      <div class="tasks">
+        <article class="task">
+          <div class="task-head"><span class="task-id">QX-000</span><div><h3>Capture queue baseline and golden invariants</h3><p>Completed in <a href="ABSTRACTION-BASELINE.md"><code>ABSTRACTION-BASELINE.md</code></a>.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Scope</h4><ul><li>Record worktree overlap and queue↔host imports.</li><li>Inventory environment, signing, storage, clocks, and runtime status.</li><li>Confirm golden tests for wire bytes, digests, names, and transitions.</li></ul></div>
+            <div><h4>Acceptance</h4><ul><li>No source moves.</li><li>Existing failures and ignored external tests are explicit.</li><li>Every sensitive value has evidence before refactoring.</li></ul></div>
+            <div class="files"><h4>Baseline</h4><pre>cargo check --workspace --all-targets
+cargo test -p celld --lib queue::accounting::tests
+cargo test -p celld --lib queue::control::tests
+cargo test -p celld --lib queue::lifecycle::tests
+cargo test -p celld --lib queue::hibernation::tests</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">QX-001</span><div><h3>Create internal queue model and typed plan errors</h3><p>Pure planning, validation, names, digests, generation, and typed errors now have one dependency-clean internal owner with golden compatibility tests.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Move</h4><ul><li>Policy/config and plan DTOs.</li><li><code>build_resource_plan</code>, naming, digest, generation, validation.</li><li>Pure consumer revision derivation.</li></ul></div>
+            <div><h4>Keep in celld</h4><ul><li>Registration that combines a routing script with core config.</li><li>Materialization barriers and JetStream resources.</li><li>Runtime settings and environment parsing.</li></ul></div>
+            <div class="files"><h4>Acceptance</h4><p>No host imports; typed <code>QueuePlanError</code>; identical plans and names.</p><pre>cargo test -p celld --lib queue::
+cargo check --workspace --all-targets
+rg -n 'async_nats|crate::(js|runtime|ownership_store|bucket|peer_probe)|std::env|tokio::' crates/celld/queue/model</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">QX-002</span><div><h3>Split lifecycle model from NATS repository</h3><p>Generic CAS behavior remains beside the lifecycle model; every JetStream KV type and backend translation now lives in the NATS adapter.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Core side</h4><ul><li>Records, policy, validation, idle detector, transitions.</li><li>Corruption projection and generic CAS reconciliation.</li><li>Fake-store tests.</li></ul></div>
+            <div><h4>Adapter side</h4><ul><li><code>NatsQueueLifecycleStore</code>.</li><li>JetStream read/write functions and error translation.</li><li>No lifecycle policy.</li></ul></div>
+            <div class="files"><h4>Gate</h4><pre>cargo test -p celld --lib queue::lifecycle::tests
+cargo check --workspace --all-targets
+rg -n 'async_nats|jetstream|bytes::' crates/celld/queue/lifecycle.rs</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">QX-003</span><div><h3>Split hibernation records from archive storage</h3><p>Sealed operation and manifest values remain in the model; local staging, immutable object I/O, S3 access, and process configuration now live in the archive adapter.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Core side</h4><ul><li>Operation records, phases, leases, postconditions.</li><li>Archive manifest values and pointer validation.</li><li>Digesting, decode projection, transition rules.</li></ul></div>
+            <div><h4>Adapter side</h4><ul><li><code>QueueArchiveStore</code>.</li><li>Local staging and immutable object I/O.</li><li>S3 Bucket, credentials, URI-to-storage opening.</li></ul></div>
+            <div class="files"><h4>Gate</h4><pre>cargo test -p celld --lib queue::hibernation::tests
+cargo check --workspace --all-targets
+rg -n 'crate::bucket|std::env|std::fs|OpenOptions|PathBuf' crates/celld/queue/hibernation.rs</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">QX-004</span><div><h3>Inject queue record authentication</h3><p>Canonical payloads and exact domains remain model-owned; process signing and verification are injected through narrow queue-specific ports.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Scope</h4><ul><li>Define queue-specific signer and verifier ports.</li><li>Use explicit <code>sign_with</code> / <code>validate_with</code> capabilities.</li><li>Wrap peer-probe signing in a celld adapter.</li><li>Use deterministic test authentication.</li></ul></div>
+            <div><h4>Acceptance</h4><ul><li>No <code>peer_probe</code> import in control.</li><li>Canonical bytes and domains stay exact.</li><li>Mutation and unavailable-signer tests remain fail-closed.</li></ul></div>
+            <div class="files"><h4>Gate</h4><pre>cargo test -p celld --lib queue::control::tests
+cargo check --workspace --all-targets
+rg -n 'crate::peer_probe|INSTALLED_SIGNER|install_signer' crates/celld/queue/control.rs</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">QX-005</span><div><h3>Inject a queue-specific lease reader</h3><p>Runtime identity is value-only; current lease evidence arrives through a narrow reader implemented by the S3 ownership adapter.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Scope</h4><ul><li>Define the minimum lease observation and reader port.</li><li>Implement it around <code>S3Ownership</code> in celld.</li><li>Inject it at queue startup.</li><li>Keep continuity and freshness fail-closed.</li></ul></div>
+            <div><h4>Acceptance</h4><ul><li>No <code>Arc&lt;S3Ownership&gt;</code> in <code>QueueRuntimeIdentity</code>.</li><li>Core-visible identity has no store handle.</li><li>Fake lease reader tests need no S3.</li></ul></div>
+            <div class="files"><h4>Gate</h4><pre>cargo test -p celld --lib queue::control::tests
+cargo check --workspace --all-targets
+rg -n 'ownership_store::S3Ownership|Arc&lt;crate::ownership_store' crates/celld/queue.rs crates/celld/queue</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">QX-006</span><div><h3>Keep runtime status and clocks outside the model</h3><p>Status, timers, health, and metrics remain host-owned; deterministic rules consume explicit timestamps and observations.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Stay in celld</h4><ul><li><code>QueueRuntimeStatus</code>.</li><li>Tokio <code>Instant</code>, Mutex metrics, reporters.</li><li>OpenMetrics, health, backpressure, supervision.</li></ul></div>
+            <div><h4>Core input</h4><ul><li>Immutable observations.</li><li>Explicit timestamps and durations.</li><li>Policy labels used by deterministic decisions.</li></ul></div>
+            <div class="files"><h4>Verification</h4><pre>cargo test -p celld --lib queue::status::tests
+cargo test -p celld --lib queue::accounting::tests
+cargo check --workspace --all-targets</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">QX-007</span><div><h3>Pass the internal forbidden-dependency gate</h3><p>Extraction is now a source move plus import updates.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Approved core set</h4><ul><li><code>queue/model</code>, accounting, contracts, control, lifecycle, and hibernation.</li><li><code>queue/ports/{mod.rs,auth.rs,lease.rs}</code>.</li><li>One canonical owner per proposed type.</li><li>Focused tests need no broker or credentials.</li></ul></div>
+            <div><h4>Stays host-owned</h4><ul><li><code>queue/activity.rs</code> and <code>queue/status.rs</code>.</li><li>Adapters, admin, embedded and NATS runtime.</li><li>Storage, configuration, timers, metrics, and backpressure.</li></ul></div>
+            <div class="files"><h4>Gate command</h4><pre>rg -n 'v8|async_nats|object_store|std::env|tokio::|crate::(js|runtime|bucket|ownership_store|peer_probe)' crates/celld/queue/model crates/celld/queue/accounting.rs crates/celld/queue/contracts.rs crates/celld/queue/control.rs crates/celld/queue/lifecycle.rs crates/celld/queue/hibernation.rs crates/celld/queue/ports
+cargo test -p celld --lib queue::
+cargo check --workspace --all-targets</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">QX-008</span><div><h3>Create and populate <code>celld-queue-core</code></h3><p>The QX-007-approved values, decisions, tests, and narrow ports now have one dependency-clean owner.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Moved</h4><ul><li>Model, accounting, contracts, control, lifecycle, hibernation, and auth/lease ports.</li><li>All 45 dependency-free unit tests moved with their canonical source.</li><li><code>QueuePlanError</code> and cross-crate adapter seams are exposed by queue core.</li></ul></div>
+            <div><h4>Stayed in celld</h4><ul><li>Activity, status, NATS/embedded execution, admin, and every concrete adapter.</li><li>Host consumers import core directly; no compatibility module recreates ownership.</li><li>Credential, clock, metric, backpressure, and supervision code remains outward.</li></ul></div>
+            <div class="files"><h4>Verification</h4><pre>cargo tree -p celld-queue-core -e normal  # approved only
+cargo tree -i celld-queue-core --workspace # celld only
+cargo test -p celld-queue-core           # 45 passed
+cargo test -p celld --lib queue::         # 43 passed, 1 ignored
+cargo check --workspace --all-targets     # passed</pre></div>
+          </div>
+        </article>
+
+        <article class="task">
+          <div class="task-head"><span class="task-id">QX-009</span><div><h3>Harden API and close migration shims</h3><p>The extracted API is narrow, linted, and protected by an executable dependency policy.</p></div><span class="badge ready">Complete</span></div>
+          <div class="task-body">
+            <div><h4>Outcome</h4><ul><li>Unsafe code is forbidden and API-surface lints reject accidental exports.</li><li>Implementation constants, helpers, and test-only lifecycle constructors are private.</li><li>Lifecycle revision, generation, digest, and CAS-conflict fences now remain inside the core operation.</li><li>The deliberate model facade is explicit and every one of the 87 public core types has one definition.</li></ul></div>
+            <div><h4>Dependency policy</h4><ul><li>An integration test fixes the five production dependencies and sole test dependency.</li><li>Production sources reject host, runtime, I/O, environment, and clock dependencies.</li><li>No common/types crate, reverse edge, sibling-core edge, or cyclic facade was introduced.</li></ul></div>
+            <div><h4>Deferred compatibility migration</h4><p>Wire-facing namespace, queue, generation, session, and operation identifiers remain strings. Validated newtypes would change public and Serde-facing contracts, so they require a separately reviewed compatibility migration.</p></div>
+            <div class="files"><h4>Closeout evidence</h4><pre>cargo test -p celld-queue-core             # 46 unit + 1 policy passed
+cargo test -p celld --lib queue::           # 43 passed, 1 ignored
+cargo test --workspace                      # passed
+cargo clippy --workspace --all-targets -- -D warnings  # passed
+RUSTDOCFLAGS='-D warnings' cargo doc -p celld-queue-core --no-deps  # passed
+cargo tree -p celld-queue-core -e normal    # approved dependencies only
+cargo tree -i celld-queue-core --workspace  # celld only
+cargo fmt --all -- --check                  # passed
+git diff --check                            # passed</pre></div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="gate">
+      <p class="section-kicker">Crate dependency contract</p>
+      <h2>The build graph is the acceptance test.</h2>
+      <div class="contract-wrap">
+        <table>
+          <thead><tr><th>Category</th><th>Allowed</th><th>Rejected</th><th>Reason</th></tr></thead>
+          <tbody>
+            <tr><td>Serialization</td><td><code>serde</code>, <code>serde_json</code></td><td>V8 value handles</td><td>Wire values are core; engine representation is an adapter.</td></tr>
+            <tr><td>Hashing/errors</td><td><code>sha2</code>, <code>thiserror</code></td><td><code>anyhow</code> in public core APIs</td><td>Core failures need stable typed meaning.</td></tr>
+            <tr><td>Persistence</td><td>Narrow CAS port if generic reconciliation needs it</td><td>JetStream KV, object store, Bucket</td><td>CAS semantics are domain-relevant; providers are effects.</td></tr>
+            <tr><td>Time</td><td>Timestamp and duration values</td><td><code>Instant::now</code>, <code>SystemTime::now</code>, Tokio timers</td><td>Deterministic decisions receive observations.</td></tr>
+            <tr><td>Authentication</td><td>Queue-specific signer/verifier ports and canonical payloads</td><td>Installed peer signer global</td><td>The model binds data; the host protects keys.</td></tr>
+            <tr><td>Runtime</td><td>Plain records and deterministic registries</td><td><code>RuntimeManager</code>, Worker, status metrics</td><td>Execution stays in celld.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="coordination">
+      <p class="section-kicker">Parallel handoff</p>
+      <h2>Three module tracks can move independently after baseline.</h2>
+      <div class="grid">
+        <article class="card"><h3>Lifecycle owner</h3><p>Own QX-002 and edits to <code>lifecycle.rs</code> plus its new NATS adapter. Does not edit root integration without coordination.</p></article>
+        <article class="card"><h3>Hibernation owner</h3><p>Own QX-003 and edits to <code>hibernation.rs</code> plus archive adapter. Preserves concurrent admin changes.</p></article>
+        <article class="card"><h3>Control owner</h3><p>Own QX-004 and its authentication ports/adapters. Does not redesign peer probing.</p></article>
+      </div>
+      <div class="callout warning" style="margin-top: 1rem">
+        <h3>Single integration owner</h3>
+        <p>Only one agent edits <code>queue.rs</code> during integration, and only the QX-008 owner edits workspace manifests or <code>Cargo.lock</code>. Module owners should return narrow patches and import requirements rather than racing on shared roots.</p>
+      </div>
+    </section>
+
+    <section id="done">
+      <p class="section-kicker">Definition of done</p>
+      <h2>The fourth crate is earned only when all effects remain outside.</h2>
+      <ul class="checklist">
+        <li><code>celld-queue-core</code> has one-way dependency from <code>celld</code>.</li>
+        <li>Core tests compile no V8, NATS, S3, Tokio, or celld code.</li>
+        <li>Policy, plan, contracts, records, validation, and transitions have one owner.</li>
+        <li>NATS lifecycle repository is a celld adapter.</li>
+        <li>Local/S3 archive storage is a celld adapter.</li>
+        <li>Control authentication uses explicit narrow capabilities.</li>
+        <li>Lease reading no longer embeds <code>S3Ownership</code> in identity.</li>
+        <li>Status, timers, metrics, and Worker dispatch stay in celld.</li>
+        <li>Golden serialization, digests, naming, and transition tests pass.</li>
+        <li>Workspace format, check, clippy, and tests pass.</li>
+      </ul>
+      <div class="callout danger" style="margin-top: 1rem">
+        <h3>Stop and escalate</h3>
+        <p>Stop if extraction changes any protocol byte or lifecycle fence, requires a common crate to resolve a cycle, or pulls a concrete host dependency into the core. Return to the internal separation tasks instead of weakening the gate.</p>
+      </div>
+    </section>
+
+    <section id="handoff">
+      <p class="section-kicker">Closed task series</p>
+      <h2>QX-000 through QX-009 are complete.</h2>
+      <div class="handoff">
+        <div>
+          <h3>Future queue-core changes</h3>
+          <p>Create a separately reviewed follow-up with its own compatibility envelope. Do not reopen a completed QX task or weaken the dependency-policy gate.</p>
+          <div class="actions">
+            <button type="button" data-copy="#qx-prompt">Copy queue-core guardrails</button>
+            <a class="button" href="ABSTRACTION-ROADMAP.html#handoff">Follow-up rules</a>
+          </div>
+        </div>
+        <pre id="qx-prompt">The QX extraction plan in docs/architecture/QUEUE-CORE-EXTRACTION-PLAN.html is complete.
+
+Read first:
+- /home/exedev/AGENTS.md
+- docs/architecture/ABSTRACTION-ROADMAP.html
+- docs/architecture/QUEUE-CORE-EXTRACTION-PLAN.html
+- docs/architecture/ABSTRACTION-PROGRESS.md
+
+For a separately approved follow-up:
+- Run git status --short and inspect every overlapping diff.
+- Preserve all unrelated user work; do not reset or bulk-format it.
+- Define a new task; do not reuse QX-000 through QX-009.
+- State the compatibility envelope and shared-file integration owner.
+
+Constraints:
+- Preserve schema versions, Serde names, canonical bytes, digests, signature domains, resource names, and lifecycle fences.
+- Keep NATS, embedded runtime, S3/local I/O, environment, peer key storage, clocks, status, metrics, CLI, and Worker dispatch in celld.
+- Do not create a common/types crate or hide a cycle behind re-exports.
+- Keep the dependency-policy test and one-way crate graph passing.
+- Treat identity newtypes as a separate API and wire-compatibility migration.
+- Stop if a forbidden host dependency is required.
+
+Verification:
+- Run focused tests for the approved follow-up.
+- Also run cargo fmt --all -- --check and cargo check --workspace --all-targets.
+- Report ignored credentialed tests explicitly.
+
+Do not change the completed QX status unless an explicit plan revision is approved.</pre>
+      </div>
+    </section>
+  </main>
+
+  <footer><div class="wrap">Detail plan QX · controlled by <a href="ABSTRACTION-ROADMAP.html">the abstraction roadmap</a>.</div></footer>
+  <div class="toast" role="status" aria-live="polite">Copied</div>
+  <script>
+    const toast = document.querySelector('.toast');
+    function showToast(message) {
+      toast.textContent = message;
+      toast.classList.add('show');
+      window.setTimeout(() => toast.classList.remove('show'), 1400);
+    }
+    document.querySelectorAll('[data-copy]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        const target = document.querySelector(button.dataset.copy);
+        try {
+          await navigator.clipboard.writeText(target.textContent.trim());
+          showToast('QX handoff prompt copied');
+        } catch (_) {
+          showToast('Clipboard unavailable — select the prompt manually');
+        }
+      });
+    });
+    document.querySelectorAll('[data-print]').forEach((button) => button.addEventListener('click', () => window.print()));
+  </script>
+</body>
+</html>
