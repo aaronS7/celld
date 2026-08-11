@@ -1,0 +1,129 @@
+name: TursoStream remote conformance
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/turso-stream-remote-conformance.yml
+      - Cargo.lock
+      - Cargo.toml
+      - crates/turso-stream/**
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: Real backend to verify
+        required: true
+        default: minio
+        type: choice
+        options:
+          - minio
+          - aws
+          - r2
+          - all
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: 1.94.1
+
+jobs:
+  minio:
+    name: MinIO remote conformance
+    if: github.event_name == 'pull_request' || inputs.provider == 'minio' || inputs.provider == 'all'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+
+      - name: Start MinIO
+        run: |
+          set -euo pipefail
+          docker run --detach --name turso-stream-minio \
+            --publish 9000:9000 \
+            --env MINIO_ROOT_USER=minioadmin \
+            --env MINIO_ROOT_PASSWORD=minioadmin \
+            minio/minio:RELEASE.2025-09-07T16-13-09Z \
+            server /data
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:9000/minio/health/ready >/dev/null; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              docker logs turso-stream-minio
+              exit 1
+            fi
+            sleep 1
+          done
+          curl --fail --silent --show-error \
+            --output /tmp/mc \
+            https://dl.min.io/client/mc/release/linux-amd64/archive/mc.RELEASE.2025-08-13T08-35-41Z
+          chmod +x /tmp/mc
+          MC_CONFIG_DIR=/tmp/turso-stream-mc \
+            /tmp/mc alias set local http://127.0.0.1:9000 minioadmin minioadmin
+          MC_CONFIG_DIR=/tmp/turso-stream-mc /tmp/mc mb local/turso-stream
+
+      - name: Verify MinIO
+        env:
+          TURSO_STREAM_MINIO_ENDPOINT: http://127.0.0.1:9000
+          TURSO_STREAM_MINIO_BUCKET: turso-stream
+          AWS_ACCESS_KEY_ID: minioadmin
+          AWS_SECRET_ACCESS_KEY: minioadmin
+          AWS_REGION: us-east-1
+        run: |
+          cargo test --locked -p celld-turso-stream --test integration_minio \
+            remote_minio_profile_conformance -- --ignored --exact --nocapture
+
+  aws:
+    name: AWS S3 create/CAS/range conformance
+    if: github.event_name == 'workflow_dispatch' && (inputs.provider == 'aws' || inputs.provider == 'all')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+
+      - name: Verify AWS S3
+        env:
+          TURSO_STREAM_S3_PROFILE: aws
+          TURSO_STREAM_S3_BUCKET: ${{ secrets.TURSO_STREAM_AWS_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.TURSO_STREAM_AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TURSO_STREAM_AWS_SECRET_ACCESS_KEY }}
+          AWS_SESSION_TOKEN: ${{ secrets.TURSO_STREAM_AWS_SESSION_TOKEN }}
+          AWS_REGION: ${{ vars.TURSO_STREAM_AWS_REGION || 'us-east-1' }}
+        run: >-
+          cargo test --locked -p celld-turso-stream --test integration_minio
+          remote_r2_or_aws_profile_conformance -- --ignored --exact --nocapture
+
+  r2:
+    name: Cloudflare R2 create/CAS/range conformance
+    if: github.event_name == 'workflow_dispatch' && (inputs.provider == 'r2' || inputs.provider == 'all')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+
+      - name: Verify Cloudflare R2
+        env:
+          TURSO_STREAM_S3_PROFILE: r2
+          TURSO_STREAM_S3_ENDPOINT: ${{ secrets.TURSO_STREAM_R2_ENDPOINT }}
+          TURSO_STREAM_S3_BUCKET: ${{ secrets.TURSO_STREAM_R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.TURSO_STREAM_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.TURSO_STREAM_R2_SECRET_ACCESS_KEY }}
+          AWS_REGION: auto
+        run: >-
+          cargo test --locked -p celld-turso-stream --test integration_minio
+          remote_r2_or_aws_profile_conformance -- --ignored --exact --nocapture

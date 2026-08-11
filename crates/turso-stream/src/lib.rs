@@ -10,6 +10,7 @@
 
 mod compatibility;
 pub mod format;
+pub mod remote;
 mod turso;
 
 pub use compatibility::{ensure_v1_supported, CompatibilityError, DatabaseMode, PageTransform};
