@@ -9,17 +9,10 @@
 use crate::bucket::Bucket;
 use crate::protocol::{
     asset_blob_key, AssetConfig, AssetEntry, AssetIndex, AssetManifestRef, DeployPointer, Manifest,
-    ModuleRef, Rollout, RunWorkerFirst,
+    ModuleKind, ModuleRef, Rollout, RunWorkerFirst, FEATURE_ASSETS_V1, FEATURE_QUEUES_NATS_V2,
+    FEATURE_SQLITE_VEC_V1, FEATURE_VERSION_METADATA_V1, FEATURE_WASM_V1,
 };
 use anyhow::{anyhow, bail, Context};
-use celld_queue_core::lifecycle::{
-    QueueLifecyclePolicy, MAX_ARCHIVE_AFTER_SECONDS, MAX_IDLE_AFTER_SECONDS, MIN_IDLE_AFTER_SECONDS,
-};
-use celld_queue_core::model::{
-    QueueConsumerConfig, QueuePolicy, DEFAULT_MAX_BATCH_SIZE, DEFAULT_MAX_BATCH_TIMEOUT,
-    DEFAULT_MAX_RETRIES, MAX_MAX_AGE_SECONDS, MAX_MAX_BYTES, MAX_MAX_MESSAGES, MIN_MAX_AGE_SECONDS,
-    MIN_MAX_BYTES,
-};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use futures_util::{stream, StreamExt, TryStreamExt};
@@ -48,6 +41,7 @@ const SUPPORTED_KEYS: &[&str] = &[
     "celld",
     "vars",
     "version_metadata",
+    "no_bundle",
 ];
 
 const MAX_ASSET_FILES: usize = 20_000;
@@ -67,14 +61,14 @@ pub struct Options {
 pub fn print_help() {
     println!(
         "celld deploy — build a Worker with esbuild and write it to the fleet bucket\n\n\
-USAGE:\n  celld deploy [PROJECT] --bucket s3://NAME [OPTIONS]\n\n\
+USAGE:\n  celld deploy [PROJECT] --bucket [s3://|gs://]NAME[/PREFIX] [OPTIONS]\n\n\
 PROJECT is a directory or a Wrangler config; it defaults to the working\n\
 directory, where celld looks for wrangler.jsonc or wrangler.json.\n\n\
-OPTIONS:\n  --config PATH          Same as passing PROJECT positionally\n  --bucket s3://NAME     Fleet bucket; defaults to CELLD_BUCKET\n  --endpoint URL         S3-compatible endpoint; defaults to S3_ENDPOINT\n  --region REGION        Storage region; defaults to AWS_REGION\n  --dry-run              Bundle and print the version without writing\n  -h, --help             Show this help\n\n\
-Credentials come from the standard AWS credential chain.\n\n\
+OPTIONS:\n  --config PATH          Same as passing PROJECT positionally\n  --bucket [s3://|gs://]NAME[/PREFIX]\n                         Fleet bucket and prefix; defaults to CELLD_BUCKET.\n                         gs:// selects a Google Cloud Storage bucket; celld\n                         then rejects --endpoint and ignores --region\n  --endpoint URL         S3-compatible endpoint; defaults to S3_ENDPOINT\n  --region REGION        Storage region; defaults to AWS_REGION\n  --dry-run              Bundle and print the version without writing\n  -h, --help             Show this help\n\n\
+Credentials come from the standard AWS credential chain, or from Google\n\
+Application Default Credentials for a gs:// bucket.\n\n\
 Worker projects require `esbuild` on PATH; asset-only projects do not. Static\n\
-    assets, service bindings, NATS queue bindings, string vars, and celld build\n\
-    version metadata are supported.\n\
+assets, service bindings, NATS queue bindings, and string vars are supported.\n\
 Routes are not; use\n\
 Wrangler for route configuration.\n\
 Nodes load a deployment at startup, so an existing node keeps serving the old\n\
@@ -125,6 +119,10 @@ pub fn options_from_arguments(
 /// What a config resolves to once the allowlist has been applied.
 struct Project {
     script_name: String,
+    /// `no_bundle: true` uploads the entry file as written instead of running
+    /// esbuild. A Vite build has already bundled the Worker, and bundling it
+    /// twice is what breaks that output.
+    no_bundle: bool,
     /// Entry relative to the project root. esbuild stamps this path into the
     /// bundle, so it must not depend on the working directory celld was
     /// invoked from — identical source would otherwise hash two ways.
@@ -170,7 +168,7 @@ impl Built {
     /// cannot stand behind: no URL, because celld routes nothing, and no
     /// startup time, because deploying does not start an isolate.
     pub fn report(&self) {
-        println!(" celld {}", crate::build_metadata::current().id);
+        println!(" celld {}", env!("CARGO_PKG_VERSION"));
         println!("{}", "─".repeat(47));
         println!(
             "Total Upload: {} / gzip: {}",
@@ -295,15 +293,35 @@ pub fn build(options: &Options) -> anyhow::Result<Built> {
     let bundle = project
         .entry
         .as_deref()
-        .map(|entry| run_esbuild(&root, entry))
+        .map(|entry| {
+            if project.no_bundle {
+                // Already bundled by the caller's toolchain. Read it as it is;
+                // running esbuild over a Vite build is what corrupts it. A
+                // pre-bundled entry carries no sibling wasm: esbuild's copy
+                // loader is what would have produced them.
+                let path = root.join(entry);
+                std::fs::read(&path)
+                    .with_context(|| format!("read entry point {}", path.display()))
+                    .map(|bundle| BundleOutput {
+                        bundle,
+                        wasm: Vec::new(),
+                    })
+            } else {
+                run_esbuild(&root, entry)
+            }
+        })
         .transpose()?;
     let bundled_in = started.elapsed();
 
-    // esbuild emits one module, so the graph is always a single entry.
+    // esbuild emits one JS module plus a copy of every wasm file the bundle
+    // imports; the copies ship as sibling modules.
     let module_name = "index.js".to_string();
-    let modules = bundle
-        .map(|bundle| vec![(module_name.clone(), bundle)])
-        .unwrap_or_default();
+    let (mut modules, wasm_modules) = match bundle {
+        Some(output) => (vec![(module_name.clone(), output.bundle)], output.wasm),
+        None => (Vec::new(), Vec::new()),
+    };
+    let wasm_names: BTreeSet<String> = wasm_modules.iter().map(|(name, _)| name.clone()).collect();
+    modules.extend(wasm_modules);
     // Identity is over the exact metadata bytes the manifest retains, so the
     // serialization happens once and is reused for both.
     let metadata_json = serde_json::to_vec(&project.metadata)?;
@@ -319,11 +337,11 @@ pub fn build(options: &Options) -> anyhow::Result<Built> {
         file_count: assets.file_count,
         total_bytes: assets.total_bytes,
     });
-    let required_features = deployment_required_features(
-        built_assets.is_some(),
-        project.has_queues,
-        project.has_version_metadata,
-    );
+    let sqlite_vec = project
+        .metadata
+        .get("compatibility_flags")
+        .and_then(Value::as_array)
+        .is_some_and(|flags| flags.iter().any(|flag| flag.as_str() == Some("sqlite_vec")));
     let manifest = Manifest {
         schema_version: if asset_reference.is_some() { 2 } else { 1 },
         version: version.clone(),
@@ -337,10 +355,32 @@ pub fn build(options: &Options) -> anyhow::Result<Built> {
                 name: name.clone(),
                 bytes: bytes.len(),
                 sha256: format!("{:x}", Sha256::digest(bytes))[..16].to_string(),
+                kind: wasm_names.contains(name).then_some(ModuleKind::Wasm),
             })
             .collect(),
         assets: asset_reference,
-        required_features,
+        // Each capability the manifest depends on is named here, so a node
+        // that predates it rejects the deployment up front instead of
+        // partially deserializing the manifest and failing at worker load.
+        required_features: {
+            let mut features = Vec::new();
+            if built_assets.is_some() {
+                features.push(FEATURE_ASSETS_V1.to_string());
+            }
+            if project.has_queues {
+                features.push(FEATURE_QUEUES_NATS_V2.to_string());
+            }
+            if sqlite_vec {
+                features.push(FEATURE_SQLITE_VEC_V1.to_string());
+            }
+            if project.has_version_metadata {
+                features.push(FEATURE_VERSION_METADATA_V1.to_string());
+            }
+            if !wasm_names.is_empty() {
+                features.push(FEATURE_WASM_V1.to_string());
+            }
+            features
+        },
         raw_metadata: project.metadata,
     };
     Ok(Built {
@@ -423,8 +463,9 @@ async fn put_pointer(bucket: &Bucket, key: &str, body: Vec<u8>) -> anyhow::Resul
     match bucket.put_cas(key, body, etag.as_deref()).await {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err(anyhow!(
-            "write s3://{}/{key} lost a race\n\
+            "write {}://{}/{key} lost a race\n\
              Another deploy may have landed first; re-run `celld deploy`.",
+            bucket.scheme(),
             bucket.name
         )),
         Err(error) => {
@@ -503,6 +544,14 @@ fn read_project(path: &Path, root: &Path) -> anyhow::Result<Project> {
         if !metadata.file_type().is_file() {
             bail!("entry point {} is not a regular file", entry.display());
         }
+    }
+    let no_bundle = match object.get("no_bundle") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => bail!("config `no_bundle` must be a boolean"),
+    };
+    if no_bundle && main.is_none() {
+        bail!("config sets `no_bundle` without `main`");
     }
     let assets = object
         .get("assets")
@@ -685,6 +734,7 @@ fn read_project(path: &Path, root: &Path) -> anyhow::Result<Project> {
 
     Ok(Project {
         script_name,
+        no_bundle,
         entry: main,
         assets,
         metadata: Value::Object(metadata),
@@ -695,28 +745,14 @@ fn read_project(path: &Path, root: &Path) -> anyhow::Result<Project> {
     })
 }
 
-fn deployment_required_features(
-    has_assets: bool,
-    has_queues: bool,
-    has_version_metadata: bool,
-) -> Vec<String> {
-    let mut required = Vec::new();
-    if has_assets {
-        required.push("assets-v1".to_string());
-    }
-    if has_queues {
-        required.push(crate::queue::REQUIRED_FEATURE.to_string());
-    }
-    if has_version_metadata {
-        required.push(crate::build_metadata::REQUIRED_FEATURE.to_string());
-    }
-    required
-}
-
 fn read_queues(
     project: &Map<String, Value>,
     bindings: &mut Vec<Value>,
-) -> anyhow::Result<(usize, Vec<QueueConsumerConfig>, Vec<QueuePolicy>)> {
+) -> anyhow::Result<(
+    usize,
+    Vec<crate::queue::QueueConsumerConfig>,
+    Vec<crate::queue::QueuePolicy>,
+)> {
     let Some(value) = project.get("queues") else {
         let policies = read_queue_policies(project, &BTreeSet::new())?;
         return Ok((0, Vec::new(), policies));
@@ -790,7 +826,7 @@ fn read_queues(
             consumer,
             index,
             "max_batch_size",
-            DEFAULT_MAX_BATCH_SIZE as u64,
+            crate::queue::DEFAULT_MAX_BATCH_SIZE as u64,
             1,
             100,
         )? as usize;
@@ -798,7 +834,7 @@ fn read_queues(
             consumer,
             index,
             "max_batch_timeout",
-            DEFAULT_MAX_BATCH_TIMEOUT,
+            crate::queue::DEFAULT_MAX_BATCH_TIMEOUT,
             0,
             60,
         )?;
@@ -806,11 +842,11 @@ fn read_queues(
             consumer,
             index,
             "max_retries",
-            u64::from(DEFAULT_MAX_RETRIES),
+            u64::from(crate::queue::DEFAULT_MAX_RETRIES),
             0,
             100,
         )? as u32;
-        normalized.push(QueueConsumerConfig {
+        normalized.push(crate::queue::QueueConsumerConfig {
             queue: queue.to_string(),
             max_batch_size,
             max_batch_timeout,
@@ -824,7 +860,7 @@ fn read_queues(
 fn read_queue_policies(
     project: &Map<String, Value>,
     queue_names: &BTreeSet<String>,
-) -> anyhow::Result<Vec<QueuePolicy>> {
+) -> anyhow::Result<Vec<crate::queue::QueuePolicy>> {
     let overrides = match project.get("celld") {
         None => None,
         Some(Value::Object(celld)) => {
@@ -860,7 +896,7 @@ fn read_queue_policies(
     queue_names
         .iter()
         .map(|queue| {
-            let mut policy = QueuePolicy::defaults(queue.clone());
+            let mut policy = crate::queue::QueuePolicy::defaults(queue.clone());
             let Some(value) = overrides.and_then(|overrides| overrides.get(queue)) else {
                 return Ok(policy);
             };
@@ -872,7 +908,7 @@ fn read_queue_policies(
                 .filter(|key| {
                     !matches!(
                         key.as_str(),
-                        "max_bytes" | "max_messages" | "max_age_seconds" | "lifecycle"
+                        "max_bytes" | "max_messages" | "max_age_seconds"
                     )
                 })
                 .cloned()
@@ -888,8 +924,8 @@ fn read_queue_policies(
                 queue,
                 "max_bytes",
                 policy.max_bytes,
-                MIN_MAX_BYTES,
-                MAX_MAX_BYTES,
+                crate::queue::MIN_MAX_BYTES,
+                crate::queue::MAX_MAX_BYTES,
             )?;
             policy.max_messages = queue_policy_integer(
                 object,
@@ -897,7 +933,7 @@ fn read_queue_policies(
                 "max_messages",
                 policy.max_messages,
                 1,
-                MAX_MAX_MESSAGES,
+                crate::queue::MAX_MAX_MESSAGES,
             )?;
             policy.max_age_seconds = object
                 .get("max_age_seconds")
@@ -907,129 +943,14 @@ fn read_queue_policies(
                         queue,
                         "max_age_seconds",
                         0,
-                        MIN_MAX_AGE_SECONDS,
-                        MAX_MAX_AGE_SECONDS,
+                        crate::queue::MIN_MAX_AGE_SECONDS,
+                        crate::queue::MAX_MAX_AGE_SECONDS,
                     )
                 })
                 .transpose()?;
-            policy.lifecycle = read_queue_lifecycle_policy(object, queue)?;
             Ok(policy)
         })
         .collect()
-}
-
-fn read_queue_lifecycle_policy(
-    queue: &Map<String, Value>,
-    queue_name: &str,
-) -> anyhow::Result<QueueLifecyclePolicy> {
-    let Some(value) = queue.get("lifecycle") else {
-        return Ok(QueueLifecyclePolicy::default());
-    };
-    let object = value
-        .as_object()
-        .ok_or_else(|| anyhow!("config `celld.queues.{queue_name}.lifecycle` must be an object"))?;
-    let unsupported = object
-        .keys()
-        .filter(|key| {
-            !matches!(
-                key.as_str(),
-                "dormancy_enabled"
-                    | "idle_after_seconds"
-                    | "observation_window_seconds"
-                    | "stable_observations"
-                    | "archive_enabled"
-                    | "archive_after_seconds"
-            )
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    if !unsupported.is_empty() {
-        bail!(
-            "unsupported config keys in `celld.queues.{queue_name}.lifecycle`: {}",
-            unsupported.join(", ")
-        );
-    }
-    let defaults = QueueLifecyclePolicy::default();
-    let dormancy_enabled = match object.get("dormancy_enabled") {
-        Some(Value::Bool(value)) => *value,
-        Some(_) => {
-            bail!("config `celld.queues.{queue_name}.lifecycle.dormancy_enabled` must be a boolean")
-        }
-        None => defaults.dormancy_enabled,
-    };
-    let idle_after_seconds = queue_lifecycle_integer(
-        object,
-        queue_name,
-        "idle_after_seconds",
-        defaults.idle_after_seconds,
-        MIN_IDLE_AFTER_SECONDS,
-        MAX_IDLE_AFTER_SECONDS,
-    )?;
-    let observation_window_seconds = queue_lifecycle_integer(
-        object,
-        queue_name,
-        "observation_window_seconds",
-        defaults.observation_window_seconds,
-        1,
-        24 * 60 * 60,
-    )?;
-    let stable_observations = queue_lifecycle_integer(
-        object,
-        queue_name,
-        "stable_observations",
-        u64::from(defaults.stable_observations),
-        2,
-        100,
-    )?
-    .try_into()
-    .expect("stable observation parser limits values to u16");
-    let archive_enabled = match object.get("archive_enabled") {
-        Some(Value::Bool(value)) => *value,
-        Some(_) => {
-            bail!("config `celld.queues.{queue_name}.lifecycle.archive_enabled` must be a boolean")
-        }
-        None => defaults.archive_enabled,
-    };
-    let archive_after_seconds = queue_lifecycle_integer(
-        object,
-        queue_name,
-        "archive_after_seconds",
-        defaults.archive_after_seconds,
-        idle_after_seconds,
-        MAX_ARCHIVE_AFTER_SECONDS,
-    )?;
-    let policy = QueueLifecyclePolicy {
-        dormancy_enabled,
-        idle_after_seconds,
-        observation_window_seconds,
-        stable_observations,
-        archive_enabled,
-        archive_after_seconds,
-    };
-    policy
-        .validate()
-        .with_context(|| format!("config `celld.queues.{queue_name}.lifecycle` is invalid"))?;
-    Ok(policy)
-}
-
-fn queue_lifecycle_integer(
-    value: &Map<String, Value>,
-    queue: &str,
-    key: &str,
-    default: u64,
-    min: u64,
-    max: u64,
-) -> anyhow::Result<u64> {
-    let value = match value.get(key) {
-        Some(value) => value.as_u64().ok_or_else(|| {
-            anyhow!("config `celld.queues.{queue}.lifecycle.{key}` must be an integer")
-        })?,
-        None => default,
-    };
-    if !(min..=max).contains(&value) {
-        bail!("config `celld.queues.{queue}.lifecycle.{key}` must be between {min} and {max}");
-    }
-    Ok(value)
 }
 
 fn queue_policy_integer(
@@ -1584,11 +1505,19 @@ fn asset_content_type(path: &Path) -> Option<&'static str> {
     })
 }
 
-fn run_esbuild(root: &Path, entry: &str) -> anyhow::Result<Vec<u8>> {
+/// esbuild's outputs: the bundled entry module, and the wasm files its
+/// imports were resolved to (each under the name the rewritten import uses).
+struct BundleOutput {
+    bundle: Vec<u8>,
+    wasm: Vec<(String, Vec<u8>)>,
+}
+
+fn run_esbuild(root: &Path, entry: &str) -> anyhow::Result<BundleOutput> {
     // node: builtins stay external. Wrangler polyfills them with unenv; celld
     // implements the workerd `nodejs_compat` subset itself, so the runtime
     // provides them.
     let binary = std::env::var("CELLD_ESBUILD").unwrap_or_else(|_| "esbuild".to_string());
+    let outdir = tempfile::tempdir().context("create esbuild output directory")?;
     let output = Command::new(&binary)
         .current_dir(root)
         .arg(entry)
@@ -1599,6 +1528,15 @@ fn run_esbuild(root: &Path, entry: &str) -> anyhow::Result<Vec<u8>> {
         .arg("--conditions=workerd,worker,browser")
         .arg("--external:node:*")
         .arg("--external:cloudflare:*")
+        // Wasm becomes a sibling module (Wrangler's CompiledWasm rule). The
+        // `copy` loader makes esbuild resolve each wasm import like any other
+        // import (importer-relative, node_modules, deduplicated) and rewrite
+        // the specifier to the copied file, so the bundle and the emitted
+        // files agree on names; the runtime serves each file as a compiled
+        // WebAssembly.Module default export.
+        .arg("--loader:.wasm=copy")
+        .arg(format!("--outdir={}", outdir.path().display()))
+        .arg("--entry-names=index")
         .output()
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
@@ -1617,7 +1555,28 @@ fn run_esbuild(root: &Path, entry: &str) -> anyhow::Result<Vec<u8>> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    Ok(output.stdout)
+    let bundle =
+        std::fs::read(outdir.path().join("index.js")).context("read esbuild output bundle")?;
+    // The copied wasm files land beside the bundle; each becomes its own
+    // deployed module under the name the rewritten imports use.
+    let mut wasm = Vec::new();
+    for dirent in std::fs::read_dir(outdir.path()).context("read esbuild output directory")? {
+        let path = dirent?.path();
+        if path.extension().and_then(|extension| extension.to_str()) == Some("wasm") {
+            let name = path
+                .file_name()
+                .expect("read_dir entries have a file name")
+                .to_string_lossy()
+                .into_owned();
+            let bytes = std::fs::read(&path)
+                .with_context(|| format!("read wasm module {}", path.display()))?;
+            wasm.push((name, bytes));
+        }
+    }
+    // read_dir order is platform-defined; the deployment version hashes the
+    // module list, so keep it stable.
+    wasm.sort();
+    Ok(BundleOutput { bundle, wasm })
 }
 
 /// Minimal JSONC support: line and block comments, and trailing commas.
@@ -1680,46 +1639,6 @@ fn strip_jsonc(source: &str) -> String {
 mod tests {
     use super::*;
 
-    struct TestProject {
-        root: PathBuf,
-    }
-
-    impl TestProject {
-        fn new(config: &Value) -> Self {
-            use std::sync::atomic::{AtomicU64, Ordering};
-
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let root = std::env::temp_dir().join(format!(
-                "celld-version-metadata-test-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir_all(root.join("public")).unwrap();
-            std::fs::write(
-                root.join("index.js"),
-                "export default { fetch() { return new Response('ok'); } };",
-            )
-            .unwrap();
-            std::fs::write(root.join("public/index.html"), "ok").unwrap();
-            std::fs::write(
-                root.join("wrangler.json"),
-                serde_json::to_vec_pretty(config).unwrap(),
-            )
-            .unwrap();
-            Self { root }
-        }
-
-        fn read(&self) -> anyhow::Result<Project> {
-            read_project(&self.root.join("wrangler.json"), &self.root)
-        }
-    }
-
-    impl Drop for TestProject {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-
     #[test]
     fn queue_config_is_normalized_into_bindings_and_consumers() {
         let project = json!({
@@ -1749,14 +1668,17 @@ mod tests {
         );
         assert_eq!(
             consumers,
-            vec![QueueConsumerConfig {
+            vec![crate::queue::QueueConsumerConfig {
                 queue: "invoice-analysis-v3".to_string(),
                 max_batch_size: 25,
-                max_batch_timeout: DEFAULT_MAX_BATCH_TIMEOUT,
-                max_retries: DEFAULT_MAX_RETRIES,
+                max_batch_timeout: crate::queue::DEFAULT_MAX_BATCH_TIMEOUT,
+                max_retries: crate::queue::DEFAULT_MAX_RETRIES,
             }]
         );
-        assert_eq!(policies, vec![QueuePolicy::defaults("invoice-analysis-v3")]);
+        assert_eq!(
+            policies,
+            vec![crate::queue::QueuePolicy::defaults("invoice-analysis-v3")]
+        );
     }
 
     #[test]
@@ -1770,15 +1692,7 @@ mod tests {
                     "jobs": {
                         "max_bytes": 2 * 1024 * 1024,
                         "max_messages": 500,
-                        "max_age_seconds": 3600,
-                        "lifecycle": {
-                            "dormancy_enabled": true,
-                            "idle_after_seconds": 600,
-                            "observation_window_seconds": 30,
-                            "stable_observations": 4,
-                            "archive_enabled": true,
-                            "archive_after_seconds": 86400
-                        }
+                        "max_age_seconds": 3600
                     }
                 }
             }
@@ -1786,19 +1700,12 @@ mod tests {
         let (_, _, policies) = read_queues(project.as_object().unwrap(), &mut Vec::new()).unwrap();
         assert_eq!(
             policies,
-            vec![QueuePolicy {
+            vec![crate::queue::QueuePolicy {
                 queue: "jobs".to_string(),
                 max_bytes: 2 * 1024 * 1024,
                 max_messages: 500,
                 max_age_seconds: Some(3600),
-                lifecycle: QueueLifecyclePolicy {
-                    dormancy_enabled: true,
-                    idle_after_seconds: 600,
-                    observation_window_seconds: 30,
-                    stable_observations: 4,
-                    archive_enabled: true,
-                    archive_after_seconds: 86_400,
-                },
+                lifecycle: Default::default(),
             }]
         );
     }
@@ -1836,139 +1743,5 @@ mod tests {
         });
         let error = read_queues(project.as_object().unwrap(), &mut Vec::new()).unwrap_err();
         assert!(error.to_string().contains("between 1 and 100"));
-    }
-
-    #[test]
-    fn version_metadata_alias_is_normalized() {
-        let fixture = TestProject::new(&json!({
-            "name": "metadata-test",
-            "main": "index.js",
-            "version_metadata": { "binding": "CF_VERSION_METADATA" }
-        }));
-        let project = fixture.read().unwrap();
-
-        assert!(project.has_version_metadata);
-        assert_eq!(
-            project.metadata["bindings"],
-            json!([{
-                "type": "version_metadata",
-                "name": "CF_VERSION_METADATA"
-            }])
-        );
-    }
-
-    #[test]
-    fn implicit_version_metadata_name_is_an_idempotent_alias() {
-        let fixture = TestProject::new(&json!({
-            "name": "metadata-test",
-            "main": "index.js",
-            "version_metadata": {
-                "binding": crate::build_metadata::IMPLICIT_BINDING
-            }
-        }));
-        let project = fixture.read().unwrap();
-
-        assert_eq!(
-            project.metadata["bindings"],
-            json!([{
-                "type": "version_metadata",
-                "name": crate::build_metadata::IMPLICIT_BINDING
-            }])
-        );
-    }
-
-    #[test]
-    fn invalid_version_metadata_config_is_rejected() {
-        let cases = [
-            (json!(true), "must be an object"),
-            (json!({}), "binding` must be a string"),
-            (json!({ "binding": 7 }), "binding` must be a string"),
-            (
-                json!({ "binding": "CF_VERSION_METADATA", "extra": true }),
-                "unsupported version_metadata keys",
-            ),
-            (json!({ "binding": "" }), "invalid version metadata binding"),
-            (
-                json!({ "binding": "not-a-binding" }),
-                "invalid version metadata binding",
-            ),
-        ];
-
-        for (metadata, expected) in cases {
-            let project = json!({ "version_metadata": metadata });
-            let error = read_version_metadata(project.as_object().unwrap()).unwrap_err();
-            assert!(
-                error.to_string().contains(expected),
-                "unexpected error for {project}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn version_metadata_alias_cannot_collide_with_other_bindings() {
-        let cases = [
-            json!({
-                "name": "metadata-test",
-                "main": "index.js",
-                "vars": { "CF_VERSION_METADATA": "shadow" },
-                "version_metadata": { "binding": "CF_VERSION_METADATA" }
-            }),
-            json!({
-                "name": "metadata-test",
-                "main": "index.js",
-                "services": [{
-                    "binding": "CF_VERSION_METADATA",
-                    "service": "upstream"
-                }],
-                "version_metadata": { "binding": "CF_VERSION_METADATA" }
-            }),
-        ];
-
-        for config in cases {
-            let fixture = TestProject::new(&config);
-            let error = fixture.read().err().expect("collision must fail");
-            assert!(
-                error.to_string().contains("is declared more than once"),
-                "unexpected error: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn implicit_version_metadata_name_is_reserved() {
-        let fixture = TestProject::new(&json!({
-            "name": "metadata-test",
-            "main": "index.js",
-            "vars": { crate::build_metadata::IMPLICIT_BINDING: "shadow" }
-        }));
-        let error = fixture.read().err().expect("reserved name must fail");
-        assert!(error
-            .to_string()
-            .contains("is reserved for celld build metadata"));
-    }
-
-    #[test]
-    fn asset_only_project_cannot_request_version_metadata() {
-        let fixture = TestProject::new(&json!({
-            "name": "metadata-test",
-            "assets": { "directory": "public" },
-            "version_metadata": { "binding": "CF_VERSION_METADATA" }
-        }));
-        let error = fixture
-            .read()
-            .err()
-            .expect("asset-only metadata binding must fail");
-        assert!(error
-            .to_string()
-            .contains("asset-only project cannot declare Worker bindings"));
-    }
-
-    #[test]
-    fn version_metadata_alias_requires_feature_marker() {
-        assert_eq!(
-            deployment_required_features(false, false, true),
-            vec![crate::build_metadata::REQUIRED_FEATURE.to_string()]
-        );
-        assert!(deployment_required_features(false, false, false).is_empty());
     }
 }

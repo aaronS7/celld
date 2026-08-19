@@ -65,13 +65,7 @@ impl PeerProbeSigner {
     }
 }
 
-/// Return the public key for the process signer that is already anchored in
-/// this process's node lease.
-///
-/// Queue-control records deliberately reuse this key rather than inventing a
-/// second process identity.  The signed bytes are domain separated, so a
-/// queue acknowledgement can never be replayed as a peer-probe response (or
-/// as another queue-control record type).
+/// Return the process signing key already anchored in this node's lease.
 pub(crate) fn installed_public_key_hex() -> anyhow::Result<String> {
     Ok(INSTALLED_SIGNER
         .get()
@@ -172,7 +166,7 @@ pub fn respond(node: &str, advertise: &str, challenge: &str) -> anyhow::Result<P
 
 pub(crate) async fn probe(
     client: &reqwest::Client,
-    node: &crate::fleet::DiagnosticNode,
+    node: &crate::ownership_store::NodeLeaseWire,
     auth: &crate::peer_auth::PeerAuth,
 ) -> anyhow::Result<()> {
     if node.probe_public_key.is_empty() {
@@ -230,7 +224,7 @@ pub(crate) async fn probe(
 }
 
 fn verify(
-    expected: &crate::fleet::DiagnosticNode,
+    expected: &crate::ownership_store::NodeLeaseWire,
     challenge: &str,
     response: &PeerProbeResponse,
 ) -> anyhow::Result<()> {

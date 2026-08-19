@@ -58,15 +58,6 @@ export default {
       try {
         await env.TASKS.send(job, { idempotencyKey });
       } catch (error) {
-        if (error instanceof QueueError) {
-          return Response.json({
-            accepted: false,
-            name: error.name,
-            code: error.code,
-            retryable: error.retryable,
-            message: error.message,
-          }, { status: 503 });
-        }
         if (!(error instanceof TypeError)) throw error;
         return Response.json({ name: error.name, message: error.message },
           { status: 400 });
@@ -116,18 +107,6 @@ export default {
       }
     }
 
-    // A consumer-backed TTL queue used to prove that expiry creates a durable
-    // DLQ terminal record instead of relying on silent broker max-age deletion.
-    if (request.method === "POST" && url.pathname === "/enqueue-expiring") {
-      const input = await request.json();
-      await env.EXPIRING.send({
-        jobId: crypto.randomUUID(),
-        createdAt: new Date().toISOString(),
-        input,
-      });
-      return Response.json({ queued: true }, { status: 202 });
-    }
-
     if (request.method === "GET" && url.pathname === "/processed")
       return Response.json(processed);
 
@@ -140,7 +119,6 @@ export default {
         enqueueIdempotentBatch:
           "POST /enqueue-idempotent-batch with idempotencyKey and input entries",
         enqueueBacklog: "POST /enqueue-backlog with a JSON body",
-        enqueueExpiring: "POST /enqueue-expiring with a JSON body",
         localDemoResults: "GET /processed",
       },
     });

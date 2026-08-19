@@ -57,13 +57,9 @@ For example, four queues capped at 10 GiB can require 80 GiB on every NATS VM
 before headroom. Across the cluster, R3 stores about three physical copies.
 Stream limits are ceilings, not preallocation, but the disk must be able to
 reach them during a consumer outage. Use a dedicated filesystem and alert well
-before it fills. `max_age_seconds` is a logical TTL enforced by celld when a
-consumer claims a message; it is not JetStream's silent stream-deletion timer.
-An expired message is durably copied to the DLQ with
-`failure_kind=expired` before celld ACK-settles the source. A TTL queue
-therefore requires a configured consumer, and an unavailable consumer can
-retain over-age work until recovery. DLQ messages do not age out
-automatically. Never count the celld S3 bucket as a queue backup.
+before it fills. `max_age_seconds` expires primary backlog only; DLQ messages
+do not age out automatically. Never count the celld S3 bucket as a queue
+backup.
 
 There are three layers of limits:
 
@@ -220,7 +216,6 @@ CELLD_NATS_CLIENT_KEY_FILE=/etc/celld/pki/client-key.pem
 
 CELLD_NATS_PENDING_BYTES=67108864
 CELLD_NATS_PUBLISH_CONCURRENCY=32
-CELLD_QUEUE_PUBLISH_DEADLINE_MS=180000
 CELLD_NATS_ACK_WAIT_S=60
 CELLD_NATS_SHUTDOWN_GRACE_S=30
 CELLD_NATS_POLICY_MAX_BYTES=107374182400
@@ -231,13 +226,6 @@ CELLD_NATS_POLICY_MAX_AGE_S=2592000
 Leave `CELLD_NATS_ALLOW_INSECURE` unset. If mutual TLS is not part of the
 server policy, omit both client certificate variables but retain the CA and
 credentials file.
-
-`CELLD_QUEUE_PUBLISH_DEADLINE_MS` is one absolute deadline for local
-admission, JetStream ACK retries, lifecycle materialization, and binding result
-delivery. Size it above the measured activation SLO but below the caller's own
-request budget. A timeout is retryable and can be ambiguous if JetStream made
-the message durable before consumer activation; callers that retry must reuse
-the same idempotency key.
 
 Use a per-node `CELLD_ADVERTISE` in a systemd drop-in, and this common unit:
 
@@ -310,17 +298,7 @@ Omitting a policy uses 10 GiB and 1,000,000 messages with no age expiry.
 Explicit limits make capacity review and disk planning visible in code.
 Primary streams use `DiscardNew`: at a limit, the producer receives retryable
 `QueueError` code `QUEUE_FULL`; celld never silently deletes old work to admit
-new work. Queue status and OpenMetrics sample primary and DLQ byte/message
-ratios independently, report remaining recovery headroom, and classify
-pressure as warning at 70%, critical at 90%, and exhausted at the declared
-limit. The alert is edge-triggered, so monitoring should evaluate the gauges
-rather than depend on repeated log lines.
-
-When `max_age_seconds` is configured, the queue must also appear in
-`queues.consumers`. celld deliberately provisions the physical JetStream
-stream without native max-age deletion so every expiry has a per-message
-terminal record. Size capacity for the oldest plausible consumer outage;
-logical TTL does not create disk headroom while delivery is unavailable.
+new work.
 
 Deploy first, generate and review an exact `celld queues plan`, and apply it
 with short-lived provisioning credentials using `celld queues reconcile`.
@@ -361,12 +339,6 @@ endpoints. At minimum, alert on:
 - sustained consumer ACK-pending or redelivery growth;
 - JetStream API errors, publish ACK latency, final consumer ACK-confirmation
   latency/failures, and `QUEUE_FULL` responses;
-- stale `celld_queue_capacity_sample_age_seconds`, nonzero warning/critical
-  `celld_queue_capacity_pressure`, low
-  `celld_queue_capacity_headroom_ratio`, and changes in
-  `celld_queue_terminal_records_total` split by `expiry` versus `dlq`;
-- growth in `celld_queue_dependency_failures_total`, labeled by component,
-  queue, and error class;
 - a non-200 celld `/__celld/ready` response, a failed `/__celld/live` probe,
   or a queue component heartbeat approaching its fatal deadline;
 - `queue_health_failed`, `queue_publish_retry`, `queue_capacity_rejected`,
@@ -432,17 +404,11 @@ full retention and incident-response window.
 ## Current boundary
 
 The NATS backend now includes supervised runtime tasks, least-privilege
-plan/reconcile operation, native Worker `queue()` dispatch, signed distributed
-queue control, resumable lifecycle/hibernation commands, explicit
-capacity/expiry accounting, local TLS/R3 fault tests, and a Task 3
-transactional workflow reference. The Wrangler deployment policy is still the
-celld-facing quota API. There is no hosted multi-tenant queue control plane,
-dynamic quota endpoint, or Worker DLQ binding. Automated stream hibernation
-remains disabled. IQ-008’s local R1/R3 transition-fault matrix now passes,
-including restored-primary leader loss, same-operation/same-generation resume,
-and exact 100-publisher settlement. The remaining gates are a
-production-shaped observe-only/dormant soak, explicit activation/backlog SLOs,
-and independent-machine evidence against the intended object store.
+plan/reconcile operation, lifecycle commands, local TLS/R3 fault tests, and a
+Task 3 transactional workflow reference. The Wrangler deployment policy is
+still the celld-facing quota API. There is no hosted multi-tenant queue control
+plane, dynamic quota endpoint, native Worker `queue()` handler, or Worker DLQ
+binding.
 
 Task 3 is an application pattern rather than a generic managed outbox. Its
 authoritative workflow state can rebuild delivery signals, but NATS-only

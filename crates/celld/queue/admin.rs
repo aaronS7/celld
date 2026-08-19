@@ -644,7 +644,7 @@ async fn observe_lifecycle_materialization(
 async fn lifecycle_controller_pass(
     context: &jetstream::Context,
     store: &jetstream::kv::Store,
-    lease_store: &crate::ownership_store::S3Ownership,
+    lease_store: &crate::ownership_store::BucketOwnership,
     plan: &QueueResourcePlan,
     config: &LifecycleControllerConfig,
     queue_state: &mut BTreeMap<String, LifecycleControllerQueueState>,
@@ -733,7 +733,7 @@ fn lifecycle_operation_deadline(now_ms: u64, timeout: Duration) -> u64 {
 async fn lifecycle_controller_reconcile_queue(
     context: &jetstream::Context,
     store: &jetstream::kv::Store,
-    lease_store: &crate::ownership_store::S3Ownership,
+    lease_store: &crate::ownership_store::BucketOwnership,
     plan: &QueueResourcePlan,
     resource: &QueuePlannedResource,
     config: &LifecycleControllerConfig,
@@ -1096,7 +1096,7 @@ async fn drive_hibernated_restore(
 async fn ensure_control_operation(
     context: &jetstream::Context,
     store: &jetstream::kv::Store,
-    lease_store: &crate::ownership_store::S3Ownership,
+    lease_store: &crate::ownership_store::BucketOwnership,
     plan: &QueueResourcePlan,
     resource: &QueuePlannedResource,
     config: &LifecycleControllerConfig,
@@ -1186,7 +1186,7 @@ async fn ensure_consumer_materialized(
 async fn reconcile_owned_dormancy_pause(
     context: &jetstream::Context,
     store: &jetstream::kv::Store,
-    lease_store: &crate::ownership_store::S3Ownership,
+    lease_store: &crate::ownership_store::BucketOwnership,
     plan: &QueueResourcePlan,
     resource: &QueuePlannedResource,
     config: &LifecycleControllerConfig,
@@ -1276,7 +1276,7 @@ async fn restore_dormant_after_operator_control(
 async fn drive_quiescing(
     context: &jetstream::Context,
     store: &jetstream::kv::Store,
-    lease_store: &crate::ownership_store::S3Ownership,
+    lease_store: &crate::ownership_store::BucketOwnership,
     plan: &QueueResourcePlan,
     resource: &QueuePlannedResource,
     config: &LifecycleControllerConfig,
@@ -1452,7 +1452,7 @@ async fn drive_quiescing(
 async fn drive_activating(
     context: &jetstream::Context,
     store: &jetstream::kv::Store,
-    lease_store: &crate::ownership_store::S3Ownership,
+    lease_store: &crate::ownership_store::BucketOwnership,
     plan: &QueueResourcePlan,
     resource: &QueuePlannedResource,
     config: &LifecycleControllerConfig,
@@ -1622,7 +1622,7 @@ async fn read_stored_control(
     })
 }
 
-async fn admin_lease_store() -> anyhow::Result<crate::ownership_store::S3Ownership> {
+async fn admin_lease_store() -> anyhow::Result<crate::ownership_store::BucketOwnership> {
     let bucket = std::env::var("CELLD_TEST_BUCKET")
         .ok()
         .filter(|value| !value.trim().is_empty())
@@ -1634,7 +1634,7 @@ async fn admin_lease_store() -> anyhow::Result<crate::ownership_store::S3Ownersh
         .context(
             "distributed queue administration requires CELLD_BUCKET (or CELLD_TEST_BUCKET) to validate node leases",
         )?;
-    crate::ownership_store::S3Ownership::from_environment(
+    crate::ownership_store::BucketOwnership::from_environment(
         bucket.trim_start_matches("s3://").to_string(),
         "queue-control-admin".to_string(),
     )
@@ -1645,7 +1645,7 @@ async fn validated_participants(
     store: &jetstream::kv::Store,
     plan: &QueueResourcePlan,
     resource: &QueuePlannedResource,
-    lease_store: &crate::ownership_store::S3Ownership,
+    lease_store: &crate::ownership_store::BucketOwnership,
     require_authority_capability: bool,
 ) -> anyhow::Result<Vec<ValidatedQueueParticipant>> {
     // The actor renews the S3 node lease and the queue task then signs the new
@@ -1679,7 +1679,7 @@ async fn validated_participants_once(
     store: &jetstream::kv::Store,
     plan: &QueueResourcePlan,
     resource: &QueuePlannedResource,
-    lease_store: &crate::ownership_store::S3Ownership,
+    lease_store: &crate::ownership_store::BucketOwnership,
     require_authority_capability: bool,
 ) -> anyhow::Result<Vec<ValidatedQueueParticipant>> {
     let now_ms = unix_ms();
@@ -1954,7 +1954,7 @@ async fn project_committed_control_metadata(
 #[allow(clippy::too_many_arguments)]
 async fn wait_for_operation_acks(
     store: &jetstream::kv::Store,
-    lease_store: &crate::ownership_store::S3Ownership,
+    lease_store: &crate::ownership_store::BucketOwnership,
     control: &control::QueueControlRecord,
     committed_revision: u64,
     mut operation: control::QueueControlOperation,
@@ -2352,7 +2352,7 @@ async fn resume_control_operation(
     plan: &QueueResourcePlan,
     resource: &QueuePlannedResource,
     store: &jetstream::kv::Store,
-    lease_store: &crate::ownership_store::S3Ownership,
+    lease_store: &crate::ownership_store::BucketOwnership,
     operation_id: &str,
 ) -> anyhow::Result<control::QueueControlOperation> {
     let (mut operation, mut operation_revision) =

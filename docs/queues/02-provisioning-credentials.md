@@ -60,25 +60,6 @@ nodes process work, then rotate one at a time from an old overlapping user to a
 new user before the old user is revoked. The TLS R3 gate separately exercises
 runtime, server/client certificate, and CA rotation.
 
-Distributed-control access is now part of the supported generated runtime
-policy by default. It adds exact control direct-get/live-subscription, direct
-readback of the runtime's own idempotent member/ACK keys, member/ACK writes,
-and exact direct-gets for both the lifecycle record and its current-operation
-record per declared queue. No lifecycle wildcard or completed-operation
-history is readable. Lifecycle, control-authority, operation, audit,
-reconcile-lock, applied-generation, and JetStream management writes are
-explicitly denied. The live probe validates the lifecycle record, proves the
-exact current-operation read succeeds with a missing record, attempts
-forbidden mutations of both keys, and proves privileged readback is
-byte-identical afterward. Issuers can further scope member/ACK writes and
-readback to one hashed node/session suffix. The `--legacy-only` switch exists
-for an explicitly staged old-runtime rollout;
-`--distributed-control-prototype` remains only as a compatibility alias.
-Signed-record validation, the live capability gate, overlapping credential
-rotation, revocation, lifecycle generation/repair evidence, and authoritative
-operations under the replacement credential all pass in the provisioning and
-distributed-control suites.
-
 celld does not issue NATS operator/account credentials or move signing keys;
 the platform operator still owns secret storage, account policy, revocation,
 and production rotation windows.

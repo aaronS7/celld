@@ -2,7 +2,7 @@
 
 //! Queue lease reads backed by celld's S3 ownership store.
 
-use crate::ownership_store::S3Ownership;
+use crate::ownership_store::BucketOwnership;
 use async_trait::async_trait;
 use celld_queue_core::ports::lease::{
     QueueLeaseObservation, QueueLeaseReadError, QueueLeaseReader,
@@ -10,11 +10,11 @@ use celld_queue_core::ports::lease::{
 use std::sync::Arc;
 
 pub(crate) struct OwnershipQueueLeaseReader {
-    store: Arc<S3Ownership>,
+    store: Arc<BucketOwnership>,
 }
 
 impl OwnershipQueueLeaseReader {
-    pub(crate) fn new(store: Arc<S3Ownership>) -> Self {
+    pub(crate) fn new(store: Arc<BucketOwnership>) -> Self {
         Self { store }
     }
 }

@@ -43,8 +43,18 @@ use crate::db::Db;
 use crate::error::{new_ltx_error, Error, Result};
 use crate::ltx::{self, FileInfo};
 use crate::{Pos, TXID};
+use futures_util::stream;
+use futures_util::StreamExt;
+use futures_util::TryStreamExt;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+
+/// Keep enough reads in flight to hide an object store's round-trip latency,
+/// while the caller's semaphore bounds aggregate restore traffic.
+const RESTORE_DOWNLOAD_CONCURRENCY: usize = 64;
 
 /// The compaction level which full snapshots are held at.
 ///
@@ -52,7 +62,7 @@ use std::path::{Path, PathBuf};
 /// scope no files land here (snapshots are written at L0), but
 /// [`calc_restore_plan`] still probes it first so the algorithm stays a faithful
 /// port that works the moment compaction is added.
-pub const SNAPSHOT_LEVEL: i32 = 9;
+pub use crate::compaction_level::SNAPSHOT_LEVEL;
 
 /// Whether a sync error means the cached replica position can no longer be
 /// trusted and must be re-derived from the store on the next sync.
@@ -77,9 +87,7 @@ fn pos_untrustworthy(err: &Error) -> bool {
 /// Ported from `Replica` (replica.go:30-59). The Go type also owns the
 /// background-monitor machinery (`wg`/`cancel`/`f`) and tunables
 /// (`SyncInterval`/`MonitorEnabled`); those drive the deferred monitor loop and
-/// are intentionally omitted here (see module docs). `auto_recover_enabled`
-/// mirrors `AutoRecoverEnabled` (replica.go:58) for the monitor's
-/// reset-on-corruption path.
+/// are intentionally omitted here (see module docs).
 pub struct Replica<C: ReplicaClient> {
     /// The database being replicated. `None` for a restore-only replica (the Go
     /// `NewReplicaWithClient(nil, client)` shape used by the restore tests).
@@ -97,11 +105,6 @@ pub struct Replica<C: ReplicaClient> {
     /// has no equivalent -- it lists whenever `pos` is zero -- which is the
     /// listing celld's fencing lets it skip.
     pos_known: bool,
-
-    /// If true, automatically reset local state when LTX errors are detected
-    /// (`replica.go:54-58` `AutoRecoverEnabled`). Consulted by the deferred
-    /// monitor loop; the field is kept so the public surface matches upstream.
-    pub auto_recover_enabled: bool,
 }
 
 impl<C: ReplicaClient> Replica<C> {
@@ -114,7 +117,6 @@ impl<C: ReplicaClient> Replica<C> {
             client,
             pos: Pos::ZERO,
             pos_known: false,
-            auto_recover_enabled: false,
         }
     }
 
@@ -126,7 +128,6 @@ impl<C: ReplicaClient> Replica<C> {
             client,
             pos: Pos::ZERO,
             pos_known: false,
-            auto_recover_enabled: false,
         }
     }
 
@@ -297,7 +298,7 @@ impl<C: ReplicaClient> Replica<C> {
     /// or a zero `FileInfo` if none exist. Ported from `Replica.MaxLTXFileInfo`
     /// (replica.go:218-233).
     async fn max_ltx_file_info(&self, level: i32) -> Result<FileInfo> {
-        let files = self.client.ltx_files(level, TXID(0), false).await?;
+        let files = self.client.ltx_files(level, TXID(0)).await?;
         let mut info = FileInfo::default();
         for item in files {
             if item.max_txid > info.max_txid {
@@ -313,7 +314,7 @@ impl<C: ReplicaClient> Replica<C> {
     /// most-recent state (no target TXID). Mirrors the common
     /// `Replica.Restore(ctx, opt)` call with `OutputPath` set and no TXID
     /// (replica.go:533).
-    pub async fn restore(&self, output_path: impl AsRef<Path>) -> Result<()> {
+    pub async fn restore(&self, output_path: impl AsRef<Path>) -> Result<RestorePlanStats> {
         restore(&self.client, output_path, TXID(0)).await
     }
 
@@ -365,7 +366,7 @@ impl<C: ReplicaClient> Replica<C> {
         let max_txid = replica_info.max_txid;
         let data = self
             .client
-            .open_ltx_file(0, min_txid, max_txid, 0, 0)
+            .open_ltx_file(0, min_txid, max_txid)
             .await
             .map_err(|e| Error::Other(format!("open remote L0 file: {e}").into()))?;
 
@@ -394,7 +395,28 @@ pub async fn restore<C: ReplicaClient>(
     client: &C,
     output_path: impl AsRef<Path>,
     txid: TXID,
-) -> Result<()> {
+) -> Result<RestorePlanStats> {
+    restore_with_download_slots(client, output_path, txid, Arc::new(Semaphore::new(1))).await
+}
+
+/// What a restore read: the plan's shape, for the caller's telemetry.
+#[derive(Debug, Clone)]
+pub struct RestorePlanStats {
+    pub objects: usize,
+    pub bytes: u64,
+    /// Object count per compaction level, ordered by level.
+    pub by_level: BTreeMap<i32, usize>,
+}
+
+/// Restores a database like [`restore`], but downloads independent LTX files
+/// concurrently. All restores that share `download_slots` share one hard I/O
+/// ceiling, so a cold cohort cannot multiply the limit per cell.
+pub async fn restore_with_download_slots<C: ReplicaClient>(
+    client: &C,
+    output_path: impl AsRef<Path>,
+    txid: TXID,
+    download_slots: Arc<Semaphore>,
+) -> Result<RestorePlanStats> {
     let output_path = output_path.as_ref();
 
     // Ensure output path does not already exist (replica.go:591-595).
@@ -415,11 +437,8 @@ pub async fn restore<C: ReplicaClient>(
     // Build the restore plan (replica.go:611).
     let infos = calc_restore_plan(client, txid).await?;
 
-    if infos.is_empty() {
-        return Err(Error::Other("no matching backup files available".into()));
-    }
-
-    let mut restore = RestorePages::default();
+    // Validate the whole plan before starting I/O. An invalid later entry must
+    // not cause a partial download burst before the restore fails.
     for info in &infos {
         if info.size < ltx::HEADER_SIZE as i64 {
             return Err(Error::Other(
@@ -434,12 +453,44 @@ pub async fn restore<C: ReplicaClient>(
                 .into(),
             ));
         }
-        let data = client
-            .open_ltx_file(info.level, info.min_txid, info.max_txid, 0, 0)
-            .await
-            .map_err(|e| Error::Other(format!("open ltx file: {e}").into()))?;
-        restore.apply(&data)?;
     }
+
+    let mut stats = RestorePlanStats {
+        objects: infos.len(),
+        bytes: infos.iter().map(|info| info.size.max(0) as u64).sum(),
+        by_level: BTreeMap::new(),
+    };
+    for info in &infos {
+        *stats.by_level.entry(info.level).or_insert(0) += 1;
+    }
+
+    // Files are independent reads. `buffered` overlaps them but yields them in
+    // plan order, which preserves the compactor input contract. The shared
+    // semaphore is the node-level ceiling across every concurrent restore.
+    let files: Vec<Vec<u8>> = stream::iter(infos)
+        .map(|info| {
+            let download_slots = download_slots.clone();
+            async move {
+                let _permit = download_slots
+                    .acquire_owned()
+                    .await
+                    .expect("restore download semaphore closed");
+                client
+                    .open_ltx_file(info.level, info.min_txid, info.max_txid)
+                    .await
+                    .map_err(|e| Error::Other(format!("open ltx file: {e}").into()))
+            }
+        })
+        .buffered(RESTORE_DOWNLOAD_CONCURRENCY)
+        .try_collect()
+        .await?;
+
+    if files.is_empty() {
+        return Err(Error::Other("no matching backup files available".into()));
+    }
+
+    // Merge the files (compactor) and reconstruct the SQLite database image.
+    let image = build_database_image(&files)?;
 
     // Create the parent directory if needed (replica.go:649-655).
     if let Some(parent) = output_path.parent() {
@@ -450,9 +501,9 @@ pub async fn restore<C: ReplicaClient>(
 
     // Output to a temp file & atomically rename (replica.go:657-694).
     let tmp_output_path = append_ext(output_path, "tmp");
-    restore.write_atomic(&tmp_output_path, output_path)?;
+    write_file_atomic(&tmp_output_path, output_path, &image)?;
 
-    Ok(())
+    Ok(stats)
 }
 
 /// Returns the ordered list of LTX files needed to restore the database at
@@ -468,7 +519,7 @@ pub async fn calc_restore_plan<C: ReplicaClient>(client: &C, txid: TXID) -> Resu
     let mut infos: Vec<FileInfo> = Vec::new();
 
     // Start with the latest snapshot before the target TXID (replica.go:1430-1452).
-    let snapshot_files = client.ltx_files(SNAPSHOT_LEVEL, TXID(0), false).await?;
+    let snapshot_files = client.ltx_files(SNAPSHOT_LEVEL, TXID(0)).await?;
     let mut snapshot: Option<FileInfo> = None;
     for info in snapshot_files {
         if txid != TXID(0) && info.max_txid > txid {
@@ -493,7 +544,7 @@ pub async fn calc_restore_plan<C: ReplicaClient>(client: &C, txid: TXID) -> Resu
     // Build a cursor per level, highest level first (replica.go:1463-1473).
     let mut cursors: Vec<RestoreLevelCursor> = Vec::with_capacity((max_level + 1) as usize);
     for level in (0..=max_level).rev() {
-        let files = client.ltx_files(level, TXID(0), false).await?;
+        let files = client.ltx_files(level, TXID(0)).await?;
         cursors.push(RestoreLevelCursor::new(files));
     }
 
@@ -694,102 +745,69 @@ fn slice_max_txid(infos: &[FileInfo]) -> TXID {
 ///   * pages numbered beyond the final `Commit` are dropped (truncation).
 ///
 /// `DecodeDatabaseTo` then writes pages `1..=Commit`, zero-filling the lock page
-/// (decoder.go:236-254). Every input is fully decoded + checksum-verified first
-/// (`decode_file`), so a corrupt download is caught here.
-#[derive(Default)]
-struct RestorePages {
-    page_size: Option<u32>,
-    commit: u32,
-    pages: HashMap<u32, Vec<u8>>,
-}
+/// (decoder.go:236-254). Every input is fully decoded and checksum-verified, so
+/// a corrupt download is caught here.
+fn build_database_image(files: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let mut page_size = None;
+    let mut commit = None;
+    let mut merged: HashMap<u32, Vec<u8>> = HashMap::new();
 
-impl RestorePages {
-    fn apply(&mut self, data: &[u8]) -> Result<()> {
-        let header = ltx::decode_file(data)?.header;
-        if self
-            .page_size
-            .is_some_and(|page_size| page_size != header.page_size)
-        {
-            return Err(Error::Other(
-                format!(
-                    "input files have mismatched page sizes: {} != {}",
-                    self.page_size.unwrap(),
-                    header.page_size
-                )
-                .into(),
-            ));
+    for data in files {
+        let (decoded, pages) = ltx::decode_file_with_pages(data)?;
+        let header = decoded.header;
+        if let Some(expected) = page_size {
+            if header.page_size != expected {
+                return Err(Error::Other(
+                    format!(
+                        "input files have mismatched page sizes: {} != {}",
+                        expected, header.page_size
+                    )
+                    .into(),
+                ));
+            }
+        } else {
+            page_size = Some(header.page_size);
         }
-        self.page_size = Some(header.page_size);
-        self.commit = header.commit;
-        for (pgno, page) in ltx::decode_file_pages(data)? {
-            self.pages.insert(pgno, page);
+        commit = Some(header.commit);
+
+        // Inputs arrive oldest to newest, so moving each page into the map makes
+        // the latest input win without a second staging collection or clone.
+        for (pgno, data) in pages {
+            merged.insert(pgno, data);
         }
-        Ok(())
     }
 
-    fn layout(&self) -> Result<(usize, u32)> {
-        let page_size = self
-            .page_size
-            .ok_or_else(|| Error::Other("no matching backup files available".into()))?;
-        let lock = ltx::lock_pgno(page_size);
-        for pgno in 1..=self.commit {
-            if pgno != lock && !self.pages.contains_key(&pgno) {
+    let (Some(page_size), Some(commit)) = (page_size, commit) else {
+        return Err(Error::Other(
+            "cannot build a database from no LTX files".into(),
+        ));
+    };
+    merged.retain(|pgno, _| *pgno <= commit);
+
+    let page_size_usize = page_size as usize;
+    let lock = ltx::lock_pgno(page_size);
+
+    // Reconstruct the database image: pages 1..=commit, lock page zero-filled
+    // (decoder.go:236-254). A non-lock page missing from the merge means the
+    // backup chain is incomplete.
+    let mut image = Vec::with_capacity(commit as usize * page_size_usize);
+    let zero_page = vec![0u8; page_size_usize];
+    for pgno in 1..=commit {
+        if pgno == lock {
+            image.extend_from_slice(&zero_page);
+            continue;
+        }
+        match merged.get(&pgno) {
+            Some(data) => image.extend_from_slice(data),
+            None => {
                 return Err(Error::Other(
                     format!("missing page {pgno} in restore plan (incomplete backup)").into(),
                 ));
             }
         }
-        Ok((page_size as usize, lock))
     }
 
-    fn write_atomic(&self, tmp_path: &Path, final_path: &Path) -> Result<()> {
-        use std::io::Write;
-
-        let (page_size, lock) = self.layout()?;
-        let zero_page = vec![0_u8; page_size];
-        let result = (|| -> Result<()> {
-            let mut file = std::fs::File::create(tmp_path)?;
-            for pgno in 1..=self.commit {
-                if pgno == lock {
-                    file.write_all(&zero_page)?;
-                } else {
-                    file.write_all(&self.pages[&pgno])?;
-                }
-            }
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(tmp_path, final_path)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(tmp_path);
-        }
-        result
-    }
-
-    #[cfg(test)]
-    fn image(&self) -> Result<Vec<u8>> {
-        let (page_size, lock) = self.layout()?;
-        let zero_page = vec![0_u8; page_size];
-        let mut image = Vec::with_capacity(self.commit as usize * page_size);
-        for pgno in 1..=self.commit {
-            if pgno == lock {
-                image.extend_from_slice(&zero_page);
-            } else {
-                image.extend_from_slice(&self.pages[&pgno]);
-            }
-        }
-        Ok(image)
-    }
-}
-
-#[cfg(test)]
-fn build_database_image(files: &[Vec<u8>]) -> Result<Vec<u8>> {
-    let mut restore = RestorePages::default();
-    for data in files {
-        restore.apply(data)?;
-    }
-    restore.image()
+    Ok(image)
 }
 
 /// Appends `ext` to `path` as a literal suffix (`p` → `p.tmp`), the way Go's
@@ -800,6 +818,25 @@ fn append_ext(path: &Path, ext: &str) -> PathBuf {
     s.push(".");
     s.push(ext);
     PathBuf::from(s)
+}
+
+/// Writes `data` to `tmp_path`, fsyncs, then renames onto `final_path` — the
+/// crash-consistent atomic-write idiom (replica.go:661-694). On any failure the
+/// temp file is removed.
+fn write_file_atomic(tmp_path: &Path, final_path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let result = (|| -> Result<()> {
+        let mut f = std::fs::File::create(tmp_path)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(tmp_path, final_path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp_path);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -1001,27 +1038,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn restore_pages_memory_tracks_database_not_chain_length() {
-        let page_size = 512_u32;
-        let mut restore = RestorePages::default();
-        restore
-            .apply(&build_snapshot_ltx(TXID(1), page_size, 4))
-            .unwrap();
-        for txid in 2..=1_002 {
-            restore
-                .apply(&build_incremental_ltx(
-                    TXID(txid),
-                    TXID(txid),
-                    page_size,
-                    2,
-                    (txid % 251) as u8,
-                ))
-                .unwrap();
-        }
-        assert_eq!(restore.pages.len(), 4);
-    }
-
     // restore() reconstructs a DB byte-image equal to decoding the snapshot alone
     // when there are no incrementals (the single-file plan).
     #[test]
@@ -1171,7 +1187,7 @@ mod tests {
         for info in &plan {
             datas.push(
                 client
-                    .open_ltx_file(info.level, info.min_txid, info.max_txid, 0, 0)
+                    .open_ltx_file(info.level, info.min_txid, info.max_txid)
                     .await
                     .unwrap(),
             );
@@ -1213,24 +1229,14 @@ mod tests {
 
     #[async_trait::async_trait]
     impl ReplicaClient for FaultyClient {
-        fn type_name(&self) -> &str {
-            "faulty"
-        }
-        async fn ltx_files(&self, l: i32, s: TXID, m: bool) -> Result<Vec<FileInfo>> {
+        async fn ltx_files(&self, l: i32, s: TXID) -> Result<Vec<FileInfo>> {
             if self.poison_list {
                 return Err(Error::Other("list poisoned".into()));
             }
-            self.inner.ltx_files(l, s, m).await
+            self.inner.ltx_files(l, s).await
         }
-        async fn open_ltx_file(
-            &self,
-            l: i32,
-            mn: TXID,
-            mx: TXID,
-            o: i64,
-            s: i64,
-        ) -> Result<Vec<u8>> {
-            self.inner.open_ltx_file(l, mn, mx, o, s).await
+        async fn open_ltx_file(&self, l: i32, mn: TXID, mx: TXID) -> Result<Vec<u8>> {
+            self.inner.open_ltx_file(l, mn, mx).await
         }
         async fn write_ltx_file(&self, l: i32, mn: TXID, mx: TXID, d: &[u8]) -> Result<FileInfo> {
             if let Some(e) = self.fail_first_write.lock().unwrap().take() {

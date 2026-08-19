@@ -6,7 +6,7 @@
 //! consumers receive Cloudflare-compatible native `queue(batch, env, ctx)`
 //! events and settle each message independently.
 
-use crate::host::{QueuePublishError, QueuePublishReq};
+use crate::js::{QueuePublishError, QueuePublishReq};
 use crate::peer_probe;
 use crate::runtime::RuntimeManager;
 use activity::QueueActivityRegistry;
@@ -15,11 +15,12 @@ use anyhow::{anyhow, bail, Context};
 use async_nats::{jetstream, ConnectOptions, Event};
 use celld_queue_core::contracts::{QueueEventInput, QueueEventMessage, QueueEventResult};
 use celld_queue_core::control::{self, QueueControlMode};
-use celld_queue_core::model::{
+pub use celld_queue_core::model::{
     build_resource_plan, derive_consumer_revision, digest, normalize_policies, resource_names,
     validate_consumer, validate_generation, QueueConsumerConfig, QueueConsumerPlan,
     QueuePlanOptions, QueuePlannedResource, QueuePolicy, QueuePolicyLimits, QueueResourcePlan,
-    QueueStreamPlan, DLQ_MAX_MESSAGE_BYTES, MAX_MAX_AGE_SECONDS, MAX_MAX_BYTES, MAX_MAX_MESSAGES,
+    QueueStreamPlan, DEFAULT_MAX_BATCH_SIZE, DEFAULT_MAX_BATCH_TIMEOUT, DEFAULT_MAX_RETRIES,
+    DLQ_MAX_MESSAGE_BYTES, MAX_MAX_AGE_SECONDS, MAX_MAX_BYTES, MAX_MAX_MESSAGES,
     MIN_MAX_AGE_SECONDS, MIN_MAX_BYTES,
 };
 use celld_queue_core::ports::lease::{QueueLeaseObservation, QueueLeaseReader};
@@ -118,6 +119,14 @@ pub fn internal_worker(
 
 pub fn embedded_service_script() -> &'static str {
     embedded::SCRIPT
+}
+
+pub fn ownership_lease_reader(
+    store: Arc<crate::ownership_store::BucketOwnership>,
+) -> Arc<dyn QueueLeaseReader> {
+    Arc::new(adapters::ownership_lease::OwnershipQueueLeaseReader::new(
+        store,
+    ))
 }
 
 /// A consumer and the co-hosted Worker script that should receive its batch.
@@ -1297,7 +1306,7 @@ async fn start_nats(
     let (publish_tx, publish_rx) = mpsc::channel(PUBLISH_CHANNEL_CAPACITY);
     let pending = Arc::new(Semaphore::new(settings.pending_bytes));
     let id_prefix = Arc::<str>::from(random_id_prefix());
-    if !runtime.host_services().install_queue_publisher(
+    if !crate::js::set_queue_publisher(
         publish_tx,
         pending,
         id_prefix,

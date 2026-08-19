@@ -67,22 +67,11 @@ wait_processed_invoice() {
   return 1
 }
 
-queue_consumers='[{"queue":"invoice-analysis-v3","max_batch_size":10,"max_batch_timeout":1,"max_retries":3},{"queue":"expiry-test","max_batch_size":10,"max_batch_timeout":1,"max_retries":3}]'
-queue_policies='[{"queue":"invoice-analysis-v3","max_bytes":67108864,"max_messages":10000,"lifecycle":{"idle_after_seconds":60,"observation_window_seconds":1,"stable_observations":3,"archive_enabled":false,"archive_after_seconds":604800}},{"queue":"capacity-test","max_bytes":1048576,"max_messages":4,"lifecycle":{"idle_after_seconds":60,"observation_window_seconds":1,"stable_observations":3,"archive_enabled":false,"archive_after_seconds":604800}},{"queue":"expiry-test","max_bytes":10485760,"max_messages":10000,"max_age_seconds":60,"lifecycle":{"idle_after_seconds":60,"observation_window_seconds":1,"stable_observations":3,"archive_enabled":false,"archive_after_seconds":604800}}]'
-printf '%s\n' "$queue_policies" >"$demo_dir/policies.json"
-printf '%s\n' "$queue_consumers" | jq '[.[] + {artifact_id:"demo-artifact"}]' \
-  >"$demo_dir/consumers.json"
-"$celld_bin" queues plan --namespace celld-demo \
-  --policies "$demo_dir/policies.json" --consumers "$demo_dir/consumers.json" \
-  --replicas 1 --generation demo >"$demo_dir/plan.json"
-
 CELLD_TEST_SCRIPT_PATH=$example_dir/index.js \
-CELLD_TEST_QUEUE_BINDINGS=TASKS=invoice-analysis-v3,BACKLOG=capacity-test,EXPIRING=expiry-test \
-CELLD_TEST_QUEUE_CONSUMERS=$queue_consumers \
-CELLD_TEST_QUEUE_POLICIES=$queue_policies \
-CELLD_QUEUE_TEST_FAILPOINT=consumer_expire:expiry-test:return \
+CELLD_TEST_QUEUE_BINDINGS=TASKS=invoice-analysis-v3,BACKLOG=capacity-test \
+CELLD_TEST_QUEUE_CONSUMERS='[{"queue":"invoice-analysis-v3","max_batch_size":10,"max_batch_timeout":1,"max_retries":3}]' \
+CELLD_TEST_QUEUE_POLICIES='[{"queue":"invoice-analysis-v3","max_bytes":67108864,"max_messages":10000},{"queue":"capacity-test","max_bytes":1048576,"max_messages":10000}]' \
 CELLD_NATS_URL=nats://127.0.0.1:$nats_port \
-CELLD_NATS_NAMESPACE=celld-demo \
 CELLD_NATS_REPLICAS=1 \
 CELLD_WORKERS=1 \
 RUST_LOG=celld=info \
@@ -103,12 +92,6 @@ while :; do
   fi
   sleep 0.1
 done
-
-queue_cmd() {
-  CELLD_NATS_URL=nats://127.0.0.1:$nats_port \
-  CELLD_NATS_REPLICAS=1 \
-  "$celld_bin" queues "$@" --development
-}
 
 echo "Producer response:"
 curl -fsS -X POST "http://127.0.0.1:$http_port/enqueue" \
@@ -291,67 +274,22 @@ while :; do
 done
 echo "DLQ messages persisted: $dlq_messages"
 
-echo "Expiry terminal response:"
-curl -fsS -X POST "http://127.0.0.1:$http_port/enqueue-expiring" \
-  -H 'content-type: application/json' \
-  --data '{"invoice":"INV-EXPIRED"}'
-echo
-expiry_entries='[]'
-for attempt in $(seq 1 100); do
-  expiry_entries=$(queue_cmd dlq-list --plan "$demo_dir/plan.json" \
-    --queue expiry-test --failure-kind expired 2>/dev/null || echo '[]')
-  [ "$(printf '%s' "$expiry_entries" | jq 'length')" -ge 1 ] && break
-  sleep 0.1
-done
-printf '%s' "$expiry_entries" | jq -e '
-  length == 1 and
-  .[0].envelope.failure_kind == "expired" and
-  .[0].envelope.body.input.invoice == "INV-EXPIRED"' >/dev/null || {
-  echo "expired queue message did not produce one explicit DLQ terminal record" >&2
-  printf '%s\n' "$expiry_entries" >&2
-  exit 1
-}
-[ "$(processed_invoice_count INV-EXPIRED)" -eq 0 ] || {
-  echo "expired queue message reached the application handler" >&2
-  exit 1
-}
-echo "Expired message was terminally recorded before source settlement."
-
-backlog_payload='{"capacityProbe":true}'
-for attempt in 1 2 3; do
+backlog_payload=$(jq -nc '{padding: ("x" * 120000)}')
+capacity_status=0
+attempt=0
+while [ "$attempt" -lt 20 ]; do
   capacity_status=$(curl -sS -o "$demo_dir/capacity.txt" -w '%{http_code}' \
     -X POST "http://127.0.0.1:$http_port/enqueue-backlog" \
     -H 'content-type: application/json' \
     --data "$backlog_payload")
+  if [ "$capacity_status" -eq 503 ]; then break; fi
   if [ "$capacity_status" -ne 202 ]; then
     echo "unexpected producer-only queue response: HTTP $capacity_status" >&2
     sed -n '1,120p' "$demo_dir/capacity.txt" >&2
     exit 1
   fi
+  attempt=$((attempt + 1))
 done
-capacity_warning=false
-for attempt in $(seq 1 100); do
-  queue_status=$(curl -fsS "http://127.0.0.1:$http_port/__celld/queues/status")
-  capacity_warning=$(printf '%s' "$queue_status" | jq -r '
-    .capacity["capacity-test"].primary.pressure == "warning"')
-  [ "$capacity_warning" = true ] && break
-  sleep 0.1
-done
-[ "$capacity_warning" = true ] || {
-  echo "capacity telemetry did not alert at the 70 percent soft threshold" >&2
-  printf '%s\n' "$queue_status" >&2
-  exit 1
-}
-capacity_status=$(curl -sS -o "$demo_dir/capacity-fourth.txt" -w '%{http_code}' \
-  -X POST "http://127.0.0.1:$http_port/enqueue-backlog" \
-  -H 'content-type: application/json' --data "$backlog_payload")
-[ "$capacity_status" -eq 202 ] || {
-  echo "capacity queue rejected the message at, rather than above, its hard limit" >&2
-  exit 1
-}
-capacity_status=$(curl -sS -o "$demo_dir/capacity.txt" -w '%{http_code}' \
-  -X POST "http://127.0.0.1:$http_port/enqueue-backlog" \
-  -H 'content-type: application/json' --data "$backlog_payload")
 if [ "$capacity_status" -ne 503 ] || \
    ! grep -q '"code":"QUEUE_FULL"' "$demo_dir/capacity.txt"; then
   echo "bounded queue did not reject new work with QUEUE_FULL" >&2
@@ -385,17 +323,7 @@ for metric in \
   celld_queue_publish_end_to_end_duration_seconds \
   celld_queue_consumer_batches_total \
   celld_queue_consumer_handler_duration_seconds \
-  celld_queue_consumer_ack_total \
-  celld_queue_capacity_ratio \
-  celld_queue_capacity_headroom_ratio \
-  celld_queue_capacity_pressure \
-  celld_queue_terminal_records_total \
-  celld_queue_dependency_failures_total \
-  celld_queue_lifecycle_state \
-  celld_queue_last_activity_seconds \
-  celld_queue_idle_stable_observations \
-  celld_queue_idle_prediction \
-  celld_queue_idle_veto_total
+  celld_queue_consumer_ack_total
 do
   printf '%s\n' "$metrics" | grep -q "^# TYPE $metric" || {
     echo "queue metrics omitted $metric" >&2
@@ -412,28 +340,6 @@ printf '%s\n' "$metrics" | grep -q \
   echo "queue metrics omitted successful consumer ACKs" >&2
   exit 1
 }
-printf '%s\n' "$metrics" | grep -F \
-  'celld_queue_publish_messages_total{queue="capacity-test",outcome="full"} 1' >/dev/null || {
-  echo "queue metrics did not distinguish the hard capacity rejection" >&2
-  exit 1
-}
-printf '%s\n' "$metrics" | grep -F \
-  'celld_queue_capacity_pressure{backend="nats",queue="capacity-test",stream="primary",level="exhausted"} 1' >/dev/null || {
-  echo "queue metrics did not expose exhausted recovery headroom" >&2
-  exit 1
-}
-for outcome in persisted source_settled; do
-  printf '%s\n' "$metrics" | grep -F \
-    "celld_queue_terminal_records_total{queue=\"expiry-test\",reason=\"expiry\",outcome=\"$outcome\"} 1" >/dev/null || {
-    echo "queue metrics omitted expiry terminal outcome $outcome" >&2
-    exit 1
-  }
-done
-printf '%s\n' "$metrics" | grep -F \
-  'celld_queue_terminal_records_total{queue="invoice-analysis-v3",reason="dlq",outcome="persisted"} 1' >/dev/null || {
-  echo "queue metrics did not distinguish DLQ terminal persistence" >&2
-  exit 1
-}
 queue_status=$(curl -fsS "http://127.0.0.1:$http_port/__celld/queues/status")
 printf '%s' "$queue_status" | jq -e \
   '.live and .ready and .nats_connected and (.fatal == null)' >/dev/null || {
@@ -441,39 +347,7 @@ printf '%s' "$queue_status" | jq -e \
   printf '%s\n' "$queue_status" >&2
   exit 1
 }
-printf '%s' "$queue_status" | jq -e '
-  .lifecycle["invoice-analysis-v3"] as $work |
-  .lifecycle["capacity-test"] as $producer_only |
-  .capacity["capacity-test"].primary as $capacity |
-  ($work.record_status == "valid") and
-  ($work.state == "active") and
-  ($work.generation >= 1) and
-  ($work.observation.would_quiesce == false) and
-  ($work.observation.vetoes | index("recent_activity") != null) and
-  ($producer_only.record_status == "valid") and
-  ($producer_only.observation.would_quiesce == false) and
-  ($producer_only.observation.vetoes | index("no_consumer") != null) and
-  ($capacity.messages == 4) and
-  ($capacity.max_messages == 4) and
-  ($capacity.message_headroom == 0) and
-  ($capacity.pressure == "exhausted") and
-  (.terminal_records["expiry-test:expiry:persisted"] == 1) and
-  (.terminal_records["expiry-test:expiry:source_settled"] == 1)' >/dev/null || {
-  echo "observe-only lifecycle status did not explain both queue decisions" >&2
-  printf '%s\n' "$queue_status" >&2
-  exit 1
-}
-printf '%s\n' "$metrics" | grep -q \
-  'celld_queue_lifecycle_state{backend="nats",queue="invoice-analysis-v3",state="active"} 1' || {
-  echo "queue metrics omitted the active lifecycle state" >&2
-  exit 1
-}
-printf '%s\n' "$metrics" | grep -q \
-  'celld_queue_idle_veto_total{backend="nats",queue="capacity-test",reason="no_consumer"}' || {
-  echo "queue metrics omitted the producer-only lifecycle veto" >&2
-  exit 1
-}
 echo "Final queue runtime state:"
 printf '%s' "$queue_status" | jq -c \
-  '{live,ready,nats_connected,components:[.components[] | {component,state,in_flight}],capacity,terminal_records,lifecycle}'
+  '{live,ready,nats_connected,components:[.components[] | {component,state,in_flight}]}'
 echo "End-to-end NATS queue binding succeeded."

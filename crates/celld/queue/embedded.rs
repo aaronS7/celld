@@ -20,7 +20,6 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(30);
 struct EmbeddedSettings {
     shards: usize,
     lease_ms: u64,
-    workers: usize,
     pending_bytes: usize,
     publish_concurrency: usize,
     publish_deadline: Duration,
@@ -35,7 +34,6 @@ impl EmbeddedSettings {
             shards: environment_integer("CELLD_EMBEDDED_SHARDS", DEFAULT_SHARDS, 1, MAX_SHARDS)?,
             lease_ms: environment_integer("CELLD_EMBEDDED_LEASE_S", 30_u64, 3, 600)?
                 .saturating_mul(1000),
-            workers: environment_integer("CELLD_EMBEDDED_WORKERS", 2, 1, 32)?,
             pending_bytes: aliased_integer(
                 "CELLD_QUEUE_PENDING_BYTES",
                 "CELLD_NATS_PENDING_BYTES",
@@ -302,13 +300,12 @@ pub(super) fn worker(
             version_metadata_binding: None,
             vars: vec![("CELLD_EMBEDDED_CONFIG".to_string(), plan.configuration)],
             node: node.to_string(),
-            text: Vec::new(),
+            modules: Vec::new(),
             compat: Compat::default(),
         },
         services: Vec::new(),
         internal_queue_bindings: plan.internal_queue_bindings,
         asset_binding: None,
-        workers: settings.workers,
     })
 }
 
@@ -351,7 +348,7 @@ pub(super) async fn start(
     let (publish_tx, publish_rx) = mpsc::channel(PUBLISH_CHANNEL_CAPACITY);
     let pending = Arc::new(Semaphore::new(settings.pending_bytes));
     let id_prefix = Arc::<str>::from(random_id_prefix());
-    if !runtime.host_services().install_queue_publisher(
+    if !crate::js::set_queue_publisher(
         publish_tx,
         pending,
         id_prefix,

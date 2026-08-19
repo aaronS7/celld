@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Completed design and evidence record for Cloudflare-shaped celld binary version metadata bindings.">
-  <title>celld · version metadata completion record</title>
+  <meta name="description" content="Agent-ready implementation plan for Cloudflare-shaped celld binary version metadata bindings.">
+  <title>celld · version metadata implementation plan</title>
   <style>
     :root {
       color-scheme: light;
@@ -125,10 +125,10 @@
     .task { display: grid; grid-template-columns: 7rem minmax(0, 1fr) 10rem; gap: 1rem; padding: 1.15rem; border: 1px solid var(--line); border-radius: .72rem; background: var(--panel); }
     .task h3 { margin-top: .12rem; }
     .task ul { margin: .55rem 0 0; padding-left: 1.15rem; color: var(--muted); }
-    .badge { align-self: start; justify-self: end; padding: .25rem .58rem; border-radius: 999px; color: #176153; background: var(--teal-soft); font: 800 .7rem/1.2 var(--mono); text-transform: uppercase; }
+    .badge { align-self: start; justify-self: end; padding: .25rem .58rem; border-radius: 999px; color: #775018; background: var(--amber-soft); font: 800 .7rem/1.2 var(--mono); text-transform: uppercase; }
     .checklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; padding: 0; list-style: none; }
     .checklist li { padding: .75rem .85rem .75rem 2.35rem; border: 1px solid var(--line); border-radius: .62rem; background: var(--panel); position: relative; }
-    .checklist li::before { position: absolute; left: .82rem; content: "✓"; color: var(--teal); font-size: 1.1rem; }
+    .checklist li::before { position: absolute; left: .82rem; content: "□"; color: var(--teal); font-size: 1.1rem; }
     .closeout { padding: 1.3rem; border: 2px solid var(--teal); border-radius: .8rem; background: var(--teal-soft); }
     footer { padding: 1.3rem 0; border-top: 1px solid var(--line); color: var(--muted); }
     .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 20; padding: .65rem .85rem; border-radius: .5rem; color: white; background: var(--navy); opacity: 0; transform: translateY(.6rem); transition: .18s ease; pointer-events: none; }
@@ -141,19 +141,18 @@
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
-    "name": "celld version metadata completion record",
-    "dateModified": "2026-08-09",
+    "name": "celld version metadata implementation plan",
+    "dateModified": "2026-08-08",
     "version": "1.0"
   }
   </script>
 
   <script id="agent-plan" type="application/json">
   {
-    "schema": "celld.binding-record/version-metadata-v1",
+    "schema": "celld.binding-plan/version-metadata-v1",
     "title": "Cloudflare-shaped celld binary version metadata",
-    "updated_at": "2026-08-09",
+    "updated_at": "2026-08-08",
     "status": "complete",
-    "completed_at": "2026-08-08",
     "completed_tasks": ["VM-001", "VM-002", "VM-003", "VM-004", "VM-005", "VM-006"],
     "completion_evidence": {
       "provenance": ["crates/celld/build.rs", "crates/celld/build_metadata.rs", "Dockerfile", ".github/workflows/release.yml"],
@@ -187,8 +186,6 @@
       {
         "id": "VM-001",
         "title": "Compile deterministic build provenance",
-        "status": "complete",
-        "completed_at": "2026-08-08",
         "depends_on": [],
         "files": ["crates/celld/build.rs", "crates/celld/build_metadata.rs", "crates/celld/lib.rs", "Dockerfile", ".github/workflows/release.yml"],
         "acceptance": [
@@ -201,8 +198,6 @@
       {
         "id": "VM-002",
         "title": "Normalize version_metadata.binding",
-        "status": "complete",
-        "completed_at": "2026-08-08",
         "depends_on": [],
         "files": ["crates/celld/deploy.rs"],
         "acceptance": [
@@ -216,8 +211,6 @@
       {
         "id": "VM-003",
         "title": "Load the alias without changing Manifest schema",
-        "status": "complete",
-        "completed_at": "2026-08-08",
         "depends_on": ["VM-002"],
         "files": ["crates/celld/fleet.rs", "crates/celld/control_plane.rs", "crates/celld/js.rs"],
         "acceptance": [
@@ -231,10 +224,7 @@
       {
         "id": "VM-004",
         "title": "Inject one frozen object before module evaluation",
-        "status": "complete",
-        "completed_at": "2026-08-08",
-        "depends_on": ["VM-001", "VM-003"],
-        "satisfied_shared_seam": "TJ-004 pre-evaluation environment ordering",
+        "depends_on": ["VM-001", "VM-003", "TJ-004"],
         "files": ["crates/celld/js.rs", "crates/celld/js/harness.js"],
         "acceptance": [
           "CELLD_VERSION_METADATA is present for normal, internal, and dynamically loaded Workers.",
@@ -246,8 +236,6 @@
       {
         "id": "VM-005",
         "title": "Add parser, loader, runtime, and release tests",
-        "status": "complete",
-        "completed_at": "2026-08-08",
         "depends_on": ["VM-001", "VM-002", "VM-003", "VM-004"],
         "files": ["crates/celld/deploy.rs", "crates/celld/fleet.rs", "crates/celld/js.rs", ".github/workflows/release.yml"],
         "acceptance": [
@@ -260,8 +248,6 @@
       {
         "id": "VM-006",
         "title": "Close documentation and roadmap",
-        "status": "complete",
-        "completed_at": "2026-08-08",
         "depends_on": ["VM-005"],
         "files": ["docs/cloudflare-compat.md", "docs/README.md", "docs/cloudflare-bindings-roadmap.html", "docs/bindings/VERSION-METADATA-IMPLEMENTATION-PLAN.html"],
         "acceptance": [
@@ -271,22 +257,21 @@
         ]
       }
     ],
-    "integration_record": "VM-004 landed the one-time build_env-before-module-evaluation reorder shared with TJ-004. Typed JSON vars must reuse that object and path rather than introducing another environment.",
+    "integration_rule": "TJ-004 owns the one-time build_env-before-module-evaluation reorder. If version metadata lands first, implement that shared step once and mark it satisfied in both plans; never introduce a second env object.",
     "verification_commands": [
       "cargo fmt --all -- --check",
       "cargo test --locked -p celld",
       "cargo clippy --locked -p celld --all-targets -- -D warnings"
     ],
     "roadmap_closeout": {
-      "status": "complete",
       "file": "docs/cloudflare-bindings-roadmap.html",
       "anchor": "version-metadata",
-      "completed_edits": [
-        "The card state is Implemented.",
-        "The card records the celld-binary semantic decision.",
-        "Source and test evidence replace future-tense implementation wording.",
-        "The Cloudflare deployment-semantic divergence remains explicit.",
-        "This completion record remains linked as the durable design record."
+      "required_edits": [
+        "Change the card state from Missing to Implemented.",
+        "Replace deployment-derived wording with the celld-binary semantic decision.",
+        "Replace future-tense celld path text with source and test evidence.",
+        "Keep the Cloudflare semantic divergence explicit.",
+        "Keep the implementation-plan link as the durable design record."
       ],
       "do_not": "Do not update the page's Cloudflare last-checked date unless the external Cloudflare documentation was rechecked during closeout."
     },
@@ -296,10 +281,10 @@
 </head>
 
 <body>
-  <a class="skip-link" href="#main">Skip to completion record</a>
+  <a class="skip-link" href="#main">Skip to implementation plan</a>
   <header>
     <div class="wrap">
-      <p class="eyebrow">celld · completed binding VM-001–VM-006</p>
+      <p class="eyebrow">celld · binding plan VM-001–VM-006</p>
       <h1>Version metadata.<br><span>The binary is the version.</span></h1>
       <p class="hero-copy">The completed implementation record for one Cloudflare-shaped object that reports the celld build, is always available as <code>CELLD_VERSION_METADATA</code>, and may be aliased by Wrangler’s <code>version_metadata.binding</code>.</p>
       <ul class="meta">
@@ -323,7 +308,7 @@
       <a href="#contract">Contract</a>
       <a href="#flow">Data flow</a>
       <a href="#files">Files</a>
-      <a href="#tasks">Completed work</a>
+      <a href="#tasks">Tasks</a>
       <a href="#tests">Tests</a>
       <a href="#rollout">Rollout</a>
       <a href="#closeout">Closeout</a>
@@ -428,17 +413,17 @@ export default {
     </section>
 
     <section id="tasks">
-      <p class="section-kicker">05 · completed work</p>
-      <h2>Six bounded tasks closed together.</h2>
+      <p class="section-kicker">05 · executable task order</p>
+      <h2>Six bounded tasks, with one shared env dependency.</h2>
       <div class="tasks" style="margin-top:1.2rem">
         <article class="task"><div><span class="task-id">VM-001</span>Provenance</div><div><h3>Compile deterministic build inputs</h3><p>Create the build metadata module and wire native, Docker, candidate, and release builds. Release builds must never take the local fallback.</p></div><span class="badge">complete</span></article>
         <article class="task"><div><span class="task-id">VM-002</span>Deploy</div><div><h3>Normalize the Cloudflare config form</h3><p>Parse <code>version_metadata.binding</code>, validate binding syntax and collisions, emit <code>type: version_metadata</code>, and set the feature marker.</p></div><span class="badge">complete</span></article>
         <article class="task"><div><span class="task-id">VM-003</span>Transport</div><div><h3>Carry only the alias to the isolate</h3><p>Teach fleet and managed-control validation the new feature; add <code>Option&lt;String&gt;</code> to every <code>WorkerConfigOptions</code> construction path.</p></div><span class="badge">complete</span></article>
-        <article class="task"><div><span class="task-id">VM-004</span>Runtime</div><div><h3>Construct and freeze before evaluation</h3><p>Create one object, assign the implicit name, then assign the optional alias to that same reference. This task landed the shared pre-evaluation env initialization seam now reused by TJ-004.</p></div><span class="badge">complete</span></article>
+        <article class="task"><div><span class="task-id">VM-004</span>Runtime</div><div><h3>Construct and freeze before evaluation</h3><p>Create one object, assign the implicit name, then assign the optional alias to that same reference. Reuse the imported-env initialization work owned by TJ-004.</p></div><span class="badge">complete</span></article>
         <article class="task"><div><span class="task-id">VM-005</span>Evidence</div><div><h3>Pin parser, runtime, and release behavior</h3><p>Test identity, field values and types, freeze behavior, module-scope visibility, invalid config, mixed-version gating, and release inputs.</p></div><span class="badge">complete</span></article>
         <article class="task"><div><span class="task-id">VM-006</span>Closeout</div><div><h3>Update compatibility docs and roadmap</h3><p>Mark only this roadmap card implemented, preserve the semantic divergence, attach source/test evidence, and change both visible and JSON plan status.</p></div><span class="badge">complete</span></article>
       </div>
-      <div class="callout warning" style="margin-top:.9rem"><strong>Shared initialization record:</strong> VM-004 landed the one-time pre-evaluation environment construction required by <a href="TYPED-JSON-VARS-IMPLEMENTATION-PLAN.html#module-env">typed-vars TJ-004</a>. That open plan must reuse the same object and add typed-value coverage without creating a parallel path.</div>
+      <div class="callout warning" style="margin-top:.9rem"><strong>Shared initialization ownership:</strong> the <a href="TYPED-JSON-VARS-IMPLEMENTATION-PLAN.html#module-env">typed-vars plan’s TJ-004</a> owns moving environment construction before module evaluation. Whichever implementation lands first performs that reorder once; the other adds regression coverage without creating a parallel path.</div>
     </section>
 
     <section id="tests">
@@ -491,7 +476,7 @@ cargo clippy --locked -p celld --all-targets -- -D warnings</code></pre></div>
     </section>
   </main>
 
-  <footer><div class="wrap">celld binding completion record · version metadata · reviewed 9 August 2026</div></footer>
+  <footer><div class="wrap">celld binding implementation plan · version metadata · 8 August 2026</div></footer>
   <div class="toast" role="status" aria-live="polite"></div>
   <script>
     (() => {

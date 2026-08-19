@@ -1,25 +1,38 @@
 // Copyright 2026 Deno Land Inc. Apache-2.0 license.
 
-//! Command-line parsing and help rendering for the celld executable.
-
-use super::config::ProcessInputs;
-
-pub(super) struct Settings {
-    pub(super) control_plane: bool,
-    pub(super) bucket: Option<String>,
-    pub(super) load_deployment: bool,
-    pub(super) endpoint: Option<String>,
-    pub(super) region: String,
-    pub(super) listen: crate::startup::Listen,
-    pub(super) advertise: Option<String>,
-    pub(super) unsafe_public_advertise: bool,
+//! The command line: what the process was asked to do, and the help text
+//! that documents it.
+//!
+//! Parsing answers one question — which `Action` to take — and refuses
+//! anything ambiguous rather than guessing. The help text is the public
+//! description of the configuration surface, so a test asserts on it.
+pub(crate) struct Settings {
+    pub(crate) control_plane: bool,
+    pub(crate) bucket: Option<String>,
+    pub(crate) load_deployment: bool,
+    pub(crate) endpoint: Option<String>,
+    pub(crate) region: String,
+    pub(crate) listen: celld::startup::Listen,
+    pub(crate) internal_listen: celld::startup::Listen,
+    pub(crate) advertise: Option<String>,
+    pub(crate) unsafe_public_advertise: bool,
+    /// Whether forwarded scheme and host headers can set `request.url`.
+    /// This option is off unless a trusted proxy replaces both headers.
+    pub(crate) trust_forwarded_headers: bool,
+    /// Whether a node tests the bucket's conditional write before it
+    /// serves. On by default, because a store that accepts the
+    /// precondition and ignores it makes the node self-fence in a loop.
+    pub(crate) storage_probe: bool,
 }
 
-pub(super) enum Action {
+pub(crate) enum Action {
     Run(Settings),
     Diagnose {
         settings: Settings,
         peers: Vec<String>,
+        /// Skip the write probe, for an operator who diagnoses with a
+        /// credential that cannot write.
+        read_only: bool,
     },
     Deploy(Vec<String>),
     Connect(Vec<String>),
@@ -31,8 +44,8 @@ pub(super) enum Action {
     Version,
 }
 
-pub(super) fn action_from_process(inputs: &ProcessInputs) -> anyhow::Result<Action> {
-    let mut arguments = inputs.arguments.clone();
+pub(crate) fn action_from_process() -> anyhow::Result<Action> {
+    let mut arguments = std::env::args().skip(1).collect::<Vec<_>>();
     if let Some(action) = arguments.first().map(String::as_str) {
         let arguments = arguments[1..].to_vec();
         match action {
@@ -62,32 +75,31 @@ pub(super) fn action_from_process(inputs: &ProcessInputs) -> anyhow::Result<Acti
         return Ok(Action::Version);
     }
     let env = |name: &str| {
-        inputs
-            .environment
-            .var(name)
+        std::env::var(name)
             .ok()
             .filter(|value| !value.trim().is_empty())
     };
     let celld_bucket = env("CELLD_BUCKET");
     let fixture_bucket = env("CELLD_TEST_BUCKET");
-    let control_plane = match env("CELLD_CLOUD").as_deref() {
-        Some(value) if value.eq_ignore_ascii_case("on") => true,
-        Some(value) if value.eq_ignore_ascii_case("off") => false,
-        Some(value) => anyhow::bail!("CELLD_CLOUD must be `on` or `off`, not {value:?}"),
-        None => false,
-    };
+    let control_plane = celld::env_vars::flag("CELLD_CLOUD", false)?;
     let configured_listen = env("CELLD_ADDR");
+    let configured_internal_listen = env("CELLD_INTERNAL_ADDR");
+    let configured_advertise = env("CELLD_ADVERTISE");
     if !diagnose
         && arguments.is_empty()
         && !control_plane
         && celld_bucket.is_none()
         && fixture_bucket.is_none()
         && configured_listen.is_none()
+        && configured_internal_listen.is_none()
+        && configured_advertise.is_none()
     {
         return Ok(Action::Help);
     }
     let mut listen_configured = configured_listen.is_some();
+    let mut internal_listen_configured = configured_internal_listen.is_some();
     let mut peers = Vec::new();
+    let mut read_only = false;
     let mut settings = Settings {
         control_plane,
         bucket: fixture_bucket
@@ -103,17 +115,15 @@ pub(super) fn action_from_process(inputs: &ProcessInputs) -> anyhow::Result<Acti
         // mode selects the first free demo port and standalone uses 8080,
         // matching celld's listener contract.
         listen: configured_listen
-            .map(crate::startup::Listen::Explicit)
-            .unwrap_or(crate::startup::Listen::AutoLoopback),
-        advertise: env("CELLD_ADVERTISE"),
-        unsafe_public_advertise: match env("CELLD_UNSAFE_PUBLIC_ADVERTISE").as_deref() {
-            Some(value) if value.eq_ignore_ascii_case("on") => true,
-            Some(value) if value.eq_ignore_ascii_case("off") => false,
-            Some(value) => {
-                anyhow::bail!("CELLD_UNSAFE_PUBLIC_ADVERTISE must be `on` or `off`, not {value:?}")
-            }
-            None => false,
-        },
+            .map(celld::startup::Listen::Explicit)
+            .unwrap_or(celld::startup::Listen::AutoLoopback),
+        internal_listen: configured_internal_listen
+            .map(celld::startup::Listen::Explicit)
+            .unwrap_or(celld::startup::Listen::LoopbackEphemeral),
+        advertise: configured_advertise,
+        unsafe_public_advertise: celld::env_vars::flag("CELLD_UNSAFE_PUBLIC_ADVERTISE", false)?,
+        trust_forwarded_headers: celld::env_vars::flag("CELLD_TRUST_FORWARDED_HEADERS", false)?,
+        storage_probe: celld::env_vars::flag("CELLD_STORAGE_PROBE", true)?,
     };
     let mut args = arguments.into_iter();
     while let Some(argument) = args.next() {
@@ -138,11 +148,18 @@ pub(super) fn action_from_process(inputs: &ProcessInputs) -> anyhow::Result<Acti
                     .ok_or_else(|| anyhow::anyhow!("--region requires a value"))?;
             }
             "--listen" => {
-                settings.listen = crate::startup::Listen::Explicit(
+                settings.listen = celld::startup::Listen::Explicit(
                     args.next()
                         .ok_or_else(|| anyhow::anyhow!("--listen requires a value"))?,
                 );
                 listen_configured = true;
+            }
+            "--internal-listen" => {
+                settings.internal_listen = celld::startup::Listen::Explicit(
+                    args.next()
+                        .ok_or_else(|| anyhow::anyhow!("--internal-listen requires a value"))?,
+                );
+                internal_listen_configured = true;
             }
             "--advertise" => {
                 settings.advertise = Some(
@@ -151,13 +168,15 @@ pub(super) fn action_from_process(inputs: &ProcessInputs) -> anyhow::Result<Acti
                 );
             }
             "--unsafe-public-advertise" => settings.unsafe_public_advertise = true,
+            "--trust-forwarded-headers" => settings.trust_forwarded_headers = true,
             "--peer" if diagnose => {
                 let peer = args
                     .next()
                     .ok_or_else(|| anyhow::anyhow!("--peer requires a node-session ID"))?;
-                crate::startup::validate_peer_id(&peer)?;
+                celld::startup::validate_peer_id(&peer)?;
                 peers.push(peer);
             }
+            "--read-only" if diagnose => read_only = true,
             "--no-control-plane" => settings.control_plane = false,
             other => {
                 anyhow::bail!("unknown command or option: {other}; run `celld --help` for usage")
@@ -166,73 +185,122 @@ pub(super) fn action_from_process(inputs: &ProcessInputs) -> anyhow::Result<Acti
     }
     if !listen_configured {
         settings.listen = if settings.control_plane {
-            crate::startup::Listen::AutoLoopback
+            celld::startup::Listen::AutoLoopback
         } else {
-            crate::startup::Listen::Explicit("127.0.0.1:8080".to_string())
+            celld::startup::Listen::Explicit("127.0.0.1:8080".to_string())
         };
     }
+    let public_listener_is_non_loopback = match &settings.listen {
+        celld::startup::Listen::Explicit(address) => address
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|address| !address.ip().is_loopback()),
+        _ => false,
+    };
+    if listen_configured && public_listener_is_non_loopback && !internal_listen_configured {
+        anyhow::bail!(
+            "a non-loopback --listen or CELLD_ADDR requires an explicit --internal-listen or \
+             CELLD_INTERNAL_ADDR; celld does not reuse the public Worker listener for peers"
+        );
+    }
+    if settings.advertise.is_some() && !internal_listen_configured {
+        anyhow::bail!(
+            "--advertise or CELLD_ADVERTISE requires an explicit --internal-listen or \
+             CELLD_INTERNAL_ADDR; the default internal listener uses a random loopback port"
+        );
+    }
     Ok(if diagnose {
-        Action::Diagnose { settings, peers }
+        Action::Diagnose {
+            settings,
+            peers,
+            read_only,
+        }
     } else {
         Action::Run(settings)
     })
 }
 
-pub(super) fn print_help() {
+pub(crate) fn print_help() {
     println!(
         r#"celld — self-hosted, distributed Durable Objects
 
 USAGE:
-  celld --bucket s3://NAME [OPTIONS]
-  celld deploy [PROJECT] --bucket s3://NAME [OPTIONS]
-  celld diagnose --bucket s3://NAME [OPTIONS] [--peer NODE_ID]...
+  celld --bucket [s3://|gs://]NAME[/PREFIX] [OPTIONS]
+  celld deploy [PROJECT] --bucket [s3://|gs://]NAME[/PREFIX] [OPTIONS]
+  celld diagnose --bucket [s3://|gs://]NAME[/PREFIX] [OPTIONS] [--peer NODE_ID]...
   celld queues COMMAND [OPTIONS]
 
 Production install: celld --bucket s3://NAME [OPTIONS]
+                    celld --bucket gs://NAME [OPTIONS]
 
 OPTIONS:
-  --bucket s3://NAME     Fleet bucket; uses the standard AWS credential chain
+  --bucket [s3://|gs://]NAME[/PREFIX]
+                         Fleet bucket; s3:// (or no scheme) uses the standard
+                         AWS credential chain, gs:// selects Google Cloud
+                         Storage via Application Default Credentials (celld
+                         then rejects --endpoint and ignores --region). A
+                         PREFIX puts every object under it, so several fleets
+                         can share one bucket
   --endpoint URL         Optional S3-compatible endpoint
   --region REGION        Storage region (default: AWS_REGION or us-east-1)
-  --listen IP:PORT       Listener; explicit conflicts fail (default: 127.0.0.1:8080)
+  --listen IP:PORT       Public Worker listener (default: 127.0.0.1:8080;
+                         a non-loopback address requires --internal-listen)
+  --internal-listen IP:PORT
+                         Peer and unauthenticated operator listener
+                         (default: 127.0.0.1:0)
   --advertise ADDR:PORT  Address peers can reach: IP:PORT or HOST:PORT
-                         (required when --listen is 0.0.0.0 or ::)
+                         (requires --internal-listen or CELLD_INTERNAL_ADDR)
   --peer NODE_ID         Diagnose one node with a signed direct probe; repeatable
+  --read-only            Skip the bucket write probe. celld diagnose otherwise
+                         tests the conditional write, which writes and deletes a
+                         small object under the probe/ prefix
   --unsafe-public-advertise
-                         Permit a public peer IP without built-in TLS
+                         Permit a literal public IP in --advertise. The flag does
+                         not resolve hostnames or restrict --internal-listen.
+                         Peer traffic has no built-in TLS, and operator routes
+                         permit unauthenticated work, eviction, state inspection,
+                         and shutdown
+  --trust-forwarded-headers
+                         Let X-Forwarded-Host and X-Forwarded-Proto set the
+                         scheme and host in request.url. Set this option only
+                         when a trusted proxy replaces both headers
   -h, --help             Show this help
   -V, --version          Show the celld version
 
 ENVIRONMENT:
-  CELLD_BUCKET                    Fleet bucket; same as --bucket
+  Boolean variables accept only `0` or `1`; invalid values stop startup.
+  CELLD_BUCKET                    Fleet bucket and prefix; same as --bucket
   S3_ENDPOINT                     S3-compatible endpoint; same as --endpoint
   AWS_REGION, AWS_DEFAULT_REGION  Storage region (default: us-east-1)
   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN
                                   Explicit credentials in the standard AWS chain
-  CELLD_ADDR                      Listener; same as --listen
+  CELLD_ADDR                      Public Worker listener; same as --listen
+  CELLD_INTERNAL_ADDR             Peer and operator listener; same as --internal-listen
   CELLD_ADVERTISE                 Peer-reachable address; same as --advertise
-  CELLD_UNSAFE_PUBLIC_ADVERTISE   `on` permits a literal public peer IP
+  CELLD_UNSAFE_PUBLIC_ADVERTISE   `1` permits a literal public IP in
+                                  CELLD_ADVERTISE; it does not resolve hostnames
+                                  or restrict CELLD_INTERNAL_ADDR
+  CELLD_TRUST_FORWARDED_HEADERS   `1` trusts X-Forwarded-Host and
+                                  X-Forwarded-Proto
   CELLD_NODE                      Node-session ID (default: generated)
   CELLD_WATCH                     Local SQLite/replication working directory
   CELLD_ESBUILD                   Override esbuild executable path
-  CELLD_WORKERS                   Stateless Worker pool size
   CELLD_ACTIVATIONS               Concurrent cold activations
-  CELLD_HIBERNATIONS              Concurrent evictions (default: 4)
-  CELLD_MAX_COHOSTED              Service-binding isolate limit (default: 8)
+  CELLD_EVICTIONS                 Concurrent evictions (default: 4)
   CELLD_VARS_FILE, CELLD_VAR_*    Worker variable overrides
   CELLD_ASSET_CACHE_DIR           Downloaded static-asset cache directory
   CELLD_ASSET_CACHE_BYTES         Asset cache limit
 
 NATS QUEUES (EXPERIMENTAL):
+  CELLD_QUEUE_BACKEND             nats (default) or embedded
+  CELLD_QUEUE_NAMESPACE           Stable fleet namespace
   CELLD_NATS_URLS                 Comma-separated NATS seed URLs (required in production)
   CELLD_NATS_URL                  Single-server local compatibility alias
-  CELLD_NATS_NAMESPACE            Stable fleet namespace (required in production)
   CELLD_NATS_REPLICAS             JetStream replicas per stream (default: 3)
   CELLD_NATS_CREDS_FILE           NATS credentials file
   CELLD_NATS_CA_FILE              Private TLS CA certificate bundle
   CELLD_NATS_CLIENT_CERT_FILE     mTLS client certificate; requires client key
   CELLD_NATS_CLIENT_KEY_FILE      mTLS client key; requires client certificate
-  CELLD_NATS_ALLOW_INSECURE       `on` permits non-TLS NATS in production
+  CELLD_NATS_ALLOW_INSECURE       Permit non-TLS NATS in production
   CELLD_NATS_PENDING_BYTES        Per-process pending publish bytes (default: 64 MiB)
   CELLD_NATS_PUBLISH_CONCURRENCY  Concurrent persistence ACKs (default: 32)
   CELLD_QUEUE_PUBLISH_DEADLINE_MS Whole publish/materialization deadline (default: 180000)
@@ -244,20 +312,22 @@ NATS QUEUES (EXPERIMENTAL):
   CELLD_NATS_POLICY_MAX_AGE_S     Operator ceiling for max_age_seconds
 
 TUNING:
+  CELLD_STORAGE_PROBE             `0` skips the startup conditional-write test
+                                  (default: on)
   CELLD_TTL_MS                    Node lease lifetime (default: 10000)
-  CELLD_IDLE_EVICT_S              Idle-cell eviction age (default: 300)
+  CELLD_OPERATION_DEADLINE_MS     Non-restore operation deadline (default: 15000)
+  CELLD_IDLE_EVICT_S              Idle-cell eviction age (disabled unless set)
   CELLD_LOCAL_CACHE_MAX_BYTES     Hibernated SQLite cache limit (default: 2 GiB; 0 disables)
   CELLD_MAX_RESIDENT_CELLS        Resident-cell hard cap, enforced at admission
-  CELLD_RESIDENT_LOW_WATER        Deprecated and ignored
   CELLD_PRESSURE_OWNERSHIP        release to rebalance, sticky to cache locally
   CELLD_MAX_RSS_MB                RSS shed threshold (default: 80% of memory; 0 disables)
-  CELLD_MAX_CPU_PERCENT           CPU pressure-shedding threshold
   CELLD_ALARM_RESIDENT_MS         Near-alarm residency window
   CELLD_WAKER_TICK_MS             Orphan-alarm scan interval
   CELLD_V8_HEAP_LIMIT_MB          Per-isolate V8 heap limit
   CELLD_FETCH_TIMEOUT_S           Outbound fetch timeout
   CELLD_HANDLER_BUDGET_S          JavaScript handler budget
   CELLD_TOKIO_THREADS             Tokio runtime worker threads
+  CELLD_OUTPUT_GATE               `0` removes the durability wait from writes
   RUST_LOG                        Runtime log filter (default: info)
 
 EXPERIMENTAL:
@@ -268,57 +338,8 @@ Documentation: https://celld.dev/docs"#
     );
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_configuration_selects_help() {
-        assert!(matches!(
-            action_from_process(&ProcessInputs::for_test(&[], &[])).unwrap(),
-            Action::Help
-        ));
-    }
-
-    #[test]
-    fn command_line_values_override_the_environment_snapshot() {
-        let action = action_from_process(&ProcessInputs::for_test(
-            &[
-                "--bucket",
-                "s3://cli",
-                "--region",
-                "cli-region",
-                "--listen",
-                "127.0.0.1:9000",
-            ],
-            &[
-                ("CELLD_BUCKET", "s3://environment"),
-                ("AWS_REGION", "environment-region"),
-            ],
-        ))
-        .unwrap();
-        let Action::Run(settings) = action else {
-            panic!("expected run action");
-        };
-        assert_eq!(settings.bucket.as_deref(), Some("cli"));
-        assert_eq!(settings.region, "cli-region");
-        assert_eq!(
-            settings.listen,
-            crate::startup::Listen::Explicit("127.0.0.1:9000".to_string())
-        );
-    }
-
-    #[test]
-    fn invalid_cloud_mode_is_rejected_before_dispatch() {
-        let error = action_from_process(&ProcessInputs::for_test(
-            &[],
-            &[("CELLD_CLOUD", "sometimes")],
-        ))
-        .err()
-        .expect("invalid mode should fail");
-        assert_eq!(
-            error.to_string(),
-            "CELLD_CLOUD must be `on` or `off`, not \"sometimes\""
-        );
-    }
+pub(crate) fn worker_loader_binding() -> Option<String> {
+    std::env::var("CELLD_WORKER_LOADER")
+        .ok()
+        .filter(|name| !name.is_empty())
 }

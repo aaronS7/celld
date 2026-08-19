@@ -19,7 +19,7 @@ gaps have marks below.
 
 | service | notes |
 | --- | --- |
-| **Workers** | Module Workers: `fetch`, JS RPC, service bindings, Durable Object bindings, string `vars`, and celld build version metadata. |
+| **Workers** | Module Workers: `fetch`, JS RPC, service bindings, Durable Object bindings, `vars`. |
 | **Durable Objects** | The stateful core. SQLite storage, alarms, inbound hibernatable WebSockets, outbound `ws:`/`wss:` WebSocket clients (constructor and `fetch()` upgrade), one writer for each cell, names as addresses, RPC methods on stubs. |
 | **Static assets** | Immutable files, served from the fleet bucket: `assets.directory`, `binding`, `html_handling`, `not_found_handling`, `run_worker_first`, plus `_headers` and `_redirects`. An asset-only project deploys without a Worker. |
 | **Queues (experimental)** | JSON producer bindings and native module-Worker `queue(batch, env, ctx)` consumers over NATS JetStream, plus an opt-in embedded Durable Object backend for low-volume pilots. See [NATS queue bindings](#nats-queue-bindings). |
@@ -29,6 +29,15 @@ Planned: **D1** (a D1 database is a Durable Object with a SQL API; celld
 already has the hard part) and **Workflows** (durable execution over cells
 and alarms).
 
+A note on durable execution, because the two terms are close. A
+durable-execution engine (Temporal, Restate, Azure Durable Functions)
+models a process: a sequence of steps that ends. A cell models an
+entity: a named unit with state that persists indefinitely. You can
+build either primitive on the other — Cloudflare builds Workflows on
+Durable Objects — so choose the one that matches the shape of the
+problem. A concert, a user, and a document are entities; an order
+pipeline is a process.
+
 Not planned: **KV** (a different consistency model), **R2** (celld runs
 *on* blob storage; celld does not provide blob storage; declared
 `r2_buckets` bindings load, but each method throws), **Cache API**,
@@ -36,7 +45,10 @@ Not planned: **KV** (a different consistency model), **R2** (celld runs
 platform services; an experimental HTTP adapter for an AI binding exists
 behind `CELLD_AI_URL`), **cron triggers, custom domains, TLS
 termination** (platform surface; celld has its own durable alarms; put
-TLS in your ingress proxy).
+TLS in your ingress proxy), **Python Workers** (workerd supplies the
+Pyodide runtime and the Python module shim; that layer is platform
+surface, not a function on Durable Objects; celld can add support if
+demand appears).
 
 ## Runtime APIs
 
@@ -47,86 +59,24 @@ by category:
 | API | status |
 | --- | --- |
 | Fetch, Request, Response, Headers | **Yes.** Gaps: `Response.redirect()`, `Response.error()`, and the `cache` request option are missing. |
-| Bindings (`env`) | **Yes** for Durable Objects, service bindings, string `vars`, assets, celld build version metadata, and experimental JSON queue producers. Other binding types are out of scope (see Services). |
-| Context (`ctx`) | **Yes**: `waitUntil`, `props`, `exports`. `passThroughOnException()` is accepted but has no effect. There is no CDN behind it. |
-| Handlers | `fetch`, experimental `queue`, `alarm`, `webSocketMessage`/`Close`/`Error`, RPC methods. **No** `scheduled` (cron), `tail`, or `email` handlers. |
+| Bindings (`env`) | **Yes** for Durable Objects, service bindings, `vars`, assets. Other binding types are out of scope (see Services). |
+| Context (`ctx`) | **Yes**: `waitUntil`, `props`, `exports`. `passThroughOnException()` is accepted but has no effect. There is no CDN behind it. `ctx.facets` is absent (see Facets). |
+| Handlers | `fetch`, `alarm`, `webSocketMessage`/`Close`/`Error`, RPC methods. **No** `scheduled` (cron), `queue`, `tail`, or `email` handlers. |
 | RPC | **Yes**, for most of the surface. See [RPC](#rpc). |
 | Streams | **Yes.** This includes byte streams, BYOB readers, `tee`/`pipeTo`/`pipeThrough`, `IdentityTransformStream`, `FixedLengthStream`, and `CompressionStream`/`DecompressionStream`. Gap: `ReadableStream.from()`. |
 | Encoding | **Yes**: `TextEncoder`/`TextDecoder` (legacy encodings included), encoder and decoder streams, `atob`/`btoa`. |
-| WebSockets | **Yes**, inbound (hibernatable, with attachments) and outbound. Gap: auto-response (`WebSocketRequestResponsePair`) and `getTags()`. |
-| Web Crypto | **Partial**: `digest`, HMAC sign and verify, AES-GCM, RSA-OAEP decrypt, Ed25519 and ECDSA-P256 sign, `getRandomValues`, `randomUUID`. Missing: `deriveKey`/`deriveBits`/`wrapKey`/`unwrapKey`, verify other than HMAC, `DigestStream`. An algorithm that is not available throws. |
-| Web standards | **Yes**: `URL`, `URLSearchParams`, `URLPattern`, `AbortController`/`AbortSignal` (with `timeout()`, `any()`), `Blob`/`File`/`FormData`, `Event`/`EventTarget`, `DOMException`, `queueMicrotask`, `structuredClone` (not conformant on exotic types), `navigator.userAgent`. |
-| WebAssembly | **Yes** (V8's own, without restrictions). |
+| WebSockets | **Yes**, inbound (hibernatable, with attachments) and outbound. An attachment holds anything that structured clone accepts. Auto-response works: `setWebSocketAutoResponse` answers a matched message without a wake of the cell. Gap: `getTags()`. |
+| Web Crypto | **Partial**: `digest` (including MD5), HMAC sign and verify, AES-GCM, RSA-OAEP decrypt, Ed25519 and ECDSA-P256 sign, and `verify` for RSASSA-PKCS1-v1_5 and ECDSA-P256 (RS256 and ES256 JWTs). `importKey` and `exportKey` handle `spki`, `pkcs8`, `jwk` and `raw` for RSA, EC (P-256, P-384, P-521), Ed25519 and X25519, validating at import; keys cross to `node:crypto` through `KeyObject.from()`. `generateKey` covers AES, HMAC, RSA (OAEP, PKCS#1 v1.5, PSS), EC P-256 and Ed25519. Cloudflare's extensions `timingSafeEqual` and `DigestStream` (with CRC32, CRC32C and CRC64-NVME) are available. AES-CBC, AES-CTR and AES-GCM (12- or 16-byte IVs). ECDH `deriveBits` and `deriveKey` on P-256, P-384 and P-521. Missing: `wrapKey`/`unwrapKey`, RSA-PSS *signing*, HKDF and PBKDF2 through `deriveBits` (they are available through `node:crypto`). An algorithm that is not available throws. |
+| Web standards | **Yes**: `URL`, `URLSearchParams`, `URLPattern`, `AbortController`/`AbortSignal` (with `timeout()`, `any()`; a signal does **not** abort across an RPC call, and `signal.onabort` is accepted but never invoked — use `addEventListener('abort')`), `Blob`/`File`/`FormData`, `Event`/`EventTarget`, `DOMException`, `queueMicrotask`, `structuredClone` (not conformant on exotic types), `navigator.userAgent`. |
+| WebAssembly | **Yes** (V8's own, without restrictions). A bundle can import a `.wasm` file as a compiled module, as on Cloudflare; see [WebAssembly](wasm.md). |
 | Performance and timers | `setTimeout`/`clearTimeout`, `setImmediate`, `scheduler.wait()`. `setInterval` throws. `performance.now()` has millisecond resolution. The other parts of `performance` are stubs. |
 | Console | `log`/`info`/`warn`/`error` are real. `debug`/`trace`/`group`/`table` do nothing. `assert`/`time`/`count` are absent. |
 | Node.js compatibility | **Partial.** See [node: imports](#node-imports). |
+| Facets (`ctx.facets`) | **No.** A Durable Object cannot create a facet, and `ctx.facets` is not defined. celld also has no first-class `DurableObjectClass` value, so `ctx.exports` gives no stub for a Durable Object class that the configuration does not declare. |
 | Cache (`caches`) | **No.** |
 | HTMLRewriter | **No.** |
 | TCP sockets (`cloudflare:sockets`) | **No.** Known silent gap: `connect()` currently gives an inert stub. It does not throw. |
 | EventSource, MessageChannel, BroadcastChannel | **No.** The classes exist so that bundles load, but they do nothing. |
-
-## Version metadata binding
-
-Every Worker receives `env.CELLD_VERSION_METADATA`, including internal and
-dynamically loaded Workers. It is a frozen object compiled into the celld
-executable:
-
-```json
-{
-  "id": "0.1.0+g9b21a50e4c17",
-  "tag": "v0.1.0",
-  "timestamp": "2026-08-08T14:21:09.000Z"
-}
-```
-
-`id` contains the Cargo package version and the first 12 characters of the
-build commit, or ends in `+local` when commit provenance was not supplied.
-`tag` is `v` plus that version. `timestamp` is UTC RFC 3339 derived from the
-compiled build epoch. Runtime process environment variables cannot change
-these values; `celld --version` reports the same build ID.
-
-The optional Cloudflare configuration form adds an alias:
-
-```json
-{
-  "version_metadata": {
-    "binding": "CF_VERSION_METADATA"
-  }
-}
-```
-
-```js
-import { env as importedEnv } from "cloudflare:workers";
-
-const bootVersion = importedEnv.CELLD_VERSION_METADATA.tag;
-
-export default {
-  fetch(_request, env) {
-    return Response.json({
-      bootVersion,
-      metadata: env.CF_VERSION_METADATA,
-      sameObject: Object.is(
-        env.CF_VERSION_METADATA,
-        env.CELLD_VERSION_METADATA,
-      ),
-      sameEnv: Object.is(env, importedEnv),
-    });
-  },
-};
-```
-
-Both names reference the exact same frozen object, and the imported lowercase
-`env` is populated before the Worker module evaluates. `CELLD_VERSION_METADATA`
-is reserved from other binding families. Configuring an alias adds manifest
-feature `version-metadata-v1`, so an older node rejects the deployment instead
-of serving an undefined alias. The implicit name requires no project config.
-
-This is shape-compatible with Cloudflare, with one deliberate semantic
-difference: Cloudflare reports a Worker deployment version, while celld reports
-the binary hosting the isolate. Deploying Worker code alone therefore does not
-change these values. See the [completed implementation
-record](bindings/VERSION-METADATA-IMPLEMENTATION-PLAN.html) and [roadmap
-entry](cloudflare-bindings-roadmap.html#version-metadata).
 
 ## NATS queue bindings
 
@@ -278,12 +228,23 @@ entrypoints on service bindings, and method calls on Durable Object stubs
 (this needs `extends DurableObject`, or the `js_rpc` compat flag).
 Arguments and returns use structured clone. Functions, streams, and
 `RpcTarget`s become stubs. Promise pipelining, `ctx.exports` loopback
-stubs, and stubs in DO storage are available.
+stubs, and stubs in DO storage are available. `ctx.exports` covers the
+entrypoints that the configuration declares, so it gives no stub for an
+undeclared Durable Object class.
 
 The current limits: a cross-isolate service binding with a named
 entrypoint can do single method calls, but not `fetch()`, awaitable
 properties, or pipelined paths; a same-isolate binding has the full
 surface.
+
+A stub cannot cross an isolate boundary yet, and a Durable Object is its
+own isolate. A Durable Object method therefore takes and returns
+structured-cloneable values. If you pass a function to one, or return an
+`RpcTarget` from one, the call throws `RPC stubs cannot cross isolate
+boundaries yet`. Callbacks, `RpcTarget` instances and promise pipelining
+all work through `ctx.exports`, which shares the isolate. The
+[`rpc` example](https://github.com/denoland/celld/tree/main/examples/rpc)
+shows each of these.
 
 ## Dynamic Worker loading (Code Mode)
 
@@ -310,10 +271,18 @@ use the Wrangler-style unenv polyfills):
   `AsyncLocalStorage`), `node:buffer`, `node:events`, `node:path`,
   `node:stream` (+ `stream/web`, `stream/promises`, `stream/consumers`),
   `node:timers/promises`, `node:util`.
-- **Partial**: `node:crypto` (hashes, HMAC, HKDF, PBKDF2, key objects,
-  `webcrypto`; signatures, ciphers, and DH throw), `node:zlib` (only the
-  sync `gzip`/`deflate` family), `node:fs` (reads fail with `ENOENT`,
-  `existsSync` is `false`).
+- **Partial**: `node:crypto` (hashes, HMAC, HKDF, PBKDF2, `webcrypto`, secret
+  key objects, asymmetric keys, and one-shot signatures. `createPublicKey` and
+  `createPrivateKey` read PEM, DER and JWK for RSA, EC (P-256, P-384, P-521),
+  Ed25519, X25519 and DSA, including password-protected PKCS#8, and give a key
+  with `asymmetricKeyType`, `asymmetricKeyDetails`, `toCryptoKey()` and
+  `export()` to DER, PEM or JWK. `generateKeyPairSync` covers RSA, EC P-256,
+  Ed25519 and X25519. `sign()` and `verify()` cover Ed25519, RSA PKCS#1 v1.5
+  and ECDSA P-256, with DER signatures as Node's `dsaEncoding` default
+  requires. What still throws: Diffie-Hellman throughout, the streaming
+  `createSign`/`createVerify`, ciphers, RSA-PSS, DSA signing, and key
+  generation for DSA and DH), `node:zlib` (only the sync `gzip`/`deflate`
+  family), `node:fs` (reads fail with `ENOENT`, `existsSync` is `false`).
 - **Not implemented**: the rest — `node:http(s)`, `node:net`,
   `node:tls`, `node:dns`, `node:os`, `node:process` (the `process`
   global exists, the module does not), `node:worker_threads`, `node:vm`,
@@ -324,8 +293,10 @@ use the Wrangler-style unenv polyfills):
 
 `compatibility_date` and `compatibility_flags` are honored for the
 switches that celld models: `delete_all_deletes_alarm`, `js_rpc`,
-`fetcher_no_get_put_delete`, `websocket_standard_binary_type`, and the
-assets navigation behavior. `Cloudflare.compatibilityFlags` reports only
+`fetcher_no_get_put_delete`, `sqlite_vec`, `websocket_standard_binary_type`,
+and the assets navigation behavior. The `sqlite_vec` flag enables the pre-v1
+sqlite-vec extension, and a compatibility date never enables it.
+`Cloudflare.compatibilityFlags` reports only
 the flags that celld honors. A flag that celld does not model is absent
 rather than reported as enabled, and celld accepts it without effect.
 

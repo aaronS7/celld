@@ -6,7 +6,8 @@ Durable Object surface supported by `celld`:
 - `hello/` — a stateless Worker `fetch` handler
 - `webapi/` — common Web Platform APIs
 - `counter/` — a SQLite-backed Durable Object
-- `async/` — asynchronous storage and `waitUntil`
+- `vectordb/` — nearest-color search with a per-object `vec0` index
+- `async/` — a timer, an outbound fetch, and asynchronous storage
 - `body/` — request and response bodies
 - `router/` — Worker-to-Durable-Object routing
 - `wsecho/` — WebSocket echo with hibernation
@@ -28,6 +29,11 @@ Durable Object surface supported by `celld`:
 - [`llm-queue-jsonl/`](llm-queue-jsonl/) — `/work` summarizes JSON through the
   exe.dev Luna integration, queues the enriched record, and appends it through
   an idempotent loopback JSONL sink
+- `rpc/` — JS RPC: Durable Object methods, a named entrypoint, callbacks,
+  `RpcTarget`, and promise pipelining
+- `wasm/` — a Durable Object counter in Rust, compiled to Wasm with
+  [workers-rs](https://github.com/cloudflare/workers-rs); needs a build
+  step first (see its [README](wasm/README.md))
 
 Deploy an example from its directory to the same bucket the nodes use:
 

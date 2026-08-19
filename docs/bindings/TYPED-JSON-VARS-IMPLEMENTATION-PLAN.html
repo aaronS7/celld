@@ -111,7 +111,6 @@
     .task h3 { margin-top: .12rem; }
     .task ul { margin: .55rem 0 0; padding-left: 1.15rem; color: var(--muted); }
     .badge { align-self: start; justify-self: end; padding: .25rem .58rem; border-radius: 999px; color: #4c3d8c; background: var(--violet-soft); font: 800 .7rem/1.2 var(--mono); text-transform: uppercase; }
-    .badge.partial { color: #774614; background: var(--amber-soft); }
     .checklist { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; padding: 0; list-style: none; }
     .checklist li { padding: .75rem .85rem .75rem 2.35rem; border: 1px solid var(--line); border-radius: .62rem; background: var(--panel); position: relative; }
     .checklist li::before { position: absolute; left: .82rem; content: "□"; color: var(--violet); font-size: 1.1rem; }
@@ -128,7 +127,7 @@
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "name": "celld typed JSON vars and imported env implementation plan",
-    "dateModified": "2026-08-09",
+    "dateModified": "2026-08-08",
     "version": "1.0"
   }
   </script>
@@ -137,16 +136,10 @@
   {
     "schema": "celld.binding-plan/typed-json-vars-v1",
     "title": "Typed JSON Worker vars and module-scope imported env",
-    "updated_at": "2026-08-09",
+    "updated_at": "2026-08-08",
     "status": "planned",
-    "status_vocabulary": ["planned", "partial", "complete"],
-    "landed_prerequisites": {
-      "pre_evaluation_env_ordering": {
-        "status": "complete",
-        "landed_by": "VM-004",
-        "record": "docs/bindings/VERSION-METADATA-IMPLEMENTATION-PLAN.html",
-        "scope": "inject_namespace_keys and build_env now run before module.evaluate while preserving one __cell.env object"
-      }
+    "shared_progress": {
+      "TJ-004": "The one-time inject_namespace_keys/build_env-before-module.evaluate reorder landed with version metadata VM-004. Typed value transport and the remaining TJ acceptance work are still planned."
     },
     "goal": "Preserve every Wrangler JSON var type through deployment and expose the completed environment through handler env and import { env } from cloudflare:workers before user-module evaluation.",
     "naming_clarification": "The public Cloudflare API is lowercase env. This plan does not add a global uppercase ENV object.",
@@ -159,7 +152,7 @@
     },
     "related": {
       "roadmap": "docs/cloudflare-bindings-roadmap.html#typed-json-vars",
-      "version_metadata_completion_record": "docs/bindings/VERSION-METADATA-IMPLEMENTATION-PLAN.html",
+      "version_metadata_plan": "docs/bindings/VERSION-METADATA-IMPLEMENTATION-PLAN.html",
       "compatibility_page": "docs/cloudflare-compat.md"
     },
     "required_feature": "json-vars-v1 when a manifest contains at least one json binding",
@@ -167,7 +160,6 @@
       {
         "id": "TJ-001",
         "title": "Normalize strings and JSON values without coercion",
-        "status": "planned",
         "depends_on": [],
         "files": ["crates/celld/deploy.rs"],
         "acceptance": [
@@ -181,7 +173,6 @@
       {
         "id": "TJ-002",
         "title": "Carry serde_json::Value through fleet and WorkerConfig",
-        "status": "planned",
         "depends_on": ["TJ-001"],
         "files": ["crates/celld/fleet.rs", "crates/celld/control_plane.rs", "crates/celld/js.rs", "crates/celld/main.rs", "crates/celld/queue/embedded.rs"],
         "acceptance": [
@@ -195,7 +186,6 @@
       {
         "id": "TJ-003",
         "title": "Convert JSON values safely into V8",
-        "status": "planned",
         "depends_on": ["TJ-002"],
         "files": ["crates/celld/js.rs"],
         "acceptance": [
@@ -208,8 +198,6 @@
       {
         "id": "TJ-004",
         "title": "Build the complete env before user-module evaluation",
-        "status": "partial",
-        "partial_reason": "VM-004 landed the shared pre-evaluation ordering; typed JSON transport and the TJ-specific regression matrix remain open.",
         "depends_on": ["TJ-003"],
         "files": ["crates/celld/js.rs", "crates/celld/js/harness.js"],
         "acceptance": [
@@ -223,7 +211,6 @@
       {
         "id": "TJ-005",
         "title": "Add end-to-end type, precedence, and initialization tests",
-        "status": "planned",
         "depends_on": ["TJ-001", "TJ-002", "TJ-003", "TJ-004"],
         "files": ["crates/celld/deploy.rs", "crates/celld/fleet.rs", "crates/celld/js.rs"],
         "acceptance": [
@@ -237,7 +224,6 @@
       {
         "id": "TJ-006",
         "title": "Close documentation and roadmap",
-        "status": "planned",
         "depends_on": ["TJ-005"],
         "files": ["docs/cloudflare-compat.md", "docs/README.md", "docs/cloudflare-bindings-roadmap.html", "docs/bindings/TYPED-JSON-VARS-IMPLEMENTATION-PLAN.html"],
         "acceptance": [
@@ -248,9 +234,7 @@
         ]
       }
     ],
-    "open_tasks": ["TJ-001", "TJ-002", "TJ-003", "TJ-004", "TJ-005", "TJ-006"],
-    "completed_tasks": [],
-    "integration_rule": "VM-004 landed the shared pre-evaluation environment reorder. Typed JSON transport must reuse the existing __cell.env object and build_env path; do not introduce a second initialization path.",
+    "integration_rule": "TJ-004 owns the one-time pre-evaluation environment reorder shared with version metadata VM-004. Reuse one __cell.env object and one build_env path.",
     "verification_commands": [
       "cargo fmt --all -- --check",
       "cargo test --locked -p celld",
@@ -266,7 +250,7 @@
         "State that import { env } is populated at module scope.",
         "Keep the implementation-plan link as the durable design record."
       ],
-      "do_not": "Version metadata is already complete; preserve its roadmap state and completion record. Do not update the Cloudflare last-checked date without rechecking the external docs."
+      "do_not": "Do not mark the version metadata card complete unless its separate acceptance plan is also satisfied, and do not update the Cloudflare last-checked date without rechecking the external docs."
     },
     "completion_definition": "TJ-001 through TJ-006 are complete, all Wrangler JSON value types survive config to pre-evaluation V8 env, override semantics remain explicit, old nodes fail closed on typed manifests, tests pass, and the roadmap is updated."
   }
@@ -291,7 +275,7 @@
         <a class="button primary" href="#tasks">Start with TJ-001</a>
         <button type="button" data-copy-plan>Copy agent plan JSON</button>
         <a class="button" href="../cloudflare-bindings-roadmap.html#typed-json-vars">Roadmap card</a>
-        <a class="button" href="VERSION-METADATA-IMPLEMENTATION-PLAN.html">Version metadata completion record</a>
+        <a class="button" href="VERSION-METADATA-IMPLEMENTATION-PLAN.html">Version metadata plan</a>
       </div>
     </div>
   </header>
@@ -459,12 +443,12 @@ pub struct WorkerConfigOptions {
       <p class="section-kicker">07 · executable task order</p>
       <h2>Implement the path from the outside inward.</h2>
       <div class="tasks" style="margin-top:1.2rem">
-        <article class="task"><div><span class="task-id">TJ-001</span>Deploy</div><div><h3>Normalize without coercion</h3><p>Classify each Wrangler var, write the correct binding variant, set the feature marker only when needed, and keep duplicate/asset-only errors.</p></div><span class="badge">planned</span></article>
-        <article class="task"><div><span class="task-id">TJ-002</span>Transport</div><div><h3>Carry typed values to WorkerConfig</h3><p>Introduce <code>WorkerVar</code>, decode normalized bindings strictly, preserve override precedence, and update every config constructor.</p></div><span class="badge">planned</span></article>
-        <article class="task"><div><span class="task-id">TJ-003</span>V8</div><div><h3>Parse JSON through V8’s JSON API</h3><p>Serialize each validated value, call <code>v8::json::parse</code>, and assign the result with clear binding-specific errors.</p></div><span class="badge">planned</span></article>
-        <article class="task"><div><span class="task-id">TJ-004</span>Timing</div><div><h3>Reuse the completed pre-evaluation ordering</h3><p>Namespace keys and the one environment now populate before the user module runs. Add typed-var regression coverage without introducing another object or initialization path.</p></div><span class="badge partial">partial · seam landed</span></article>
-        <article class="task"><div><span class="task-id">TJ-005</span>Evidence</div><div><h3>Test types, precedence, and all binding families</h3><p>Pin the six value categories, malformed metadata, feature gating, top-level imports, loader merge order, and capability-binding regressions.</p></div><span class="badge">planned</span></article>
-        <article class="task"><div><span class="task-id">TJ-006</span>Closeout</div><div><h3>Update compatibility docs and roadmap</h3><p>Mark only the typed-vars card implemented, attach evidence, document lowercase imported env and override semantics, and close visible/JSON plan state.</p></div><span class="badge">planned</span></article>
+        <article class="task"><div><span class="task-id">TJ-001</span>Deploy</div><div><h3>Normalize without coercion</h3><p>Classify each Wrangler var, write the correct binding variant, set the feature marker only when needed, and keep duplicate/asset-only errors.</p></div><span class="badge">start here</span></article>
+        <article class="task"><div><span class="task-id">TJ-002</span>Transport</div><div><h3>Carry typed values to WorkerConfig</h3><p>Introduce <code>WorkerVar</code>, decode normalized bindings strictly, preserve override precedence, and update every config constructor.</p></div><span class="badge">after TJ-001</span></article>
+        <article class="task"><div><span class="task-id">TJ-003</span>V8</div><div><h3>Parse JSON through V8’s JSON API</h3><p>Serialize each validated value, call <code>v8::json::parse</code>, and assign the result with clear binding-specific errors.</p></div><span class="badge">runtime</span></article>
+        <article class="task"><div><span class="task-id">TJ-004</span>Timing</div><div><h3>Reuse the completed pre-evaluation ordering</h3><p>Namespace keys and the one environment now populate before the user module runs. Add typed-var regression coverage without introducing another object or initialization path.</p></div><span class="badge">shared seam landed</span></article>
+        <article class="task"><div><span class="task-id">TJ-005</span>Evidence</div><div><h3>Test types, precedence, and all binding families</h3><p>Pin the six value categories, malformed metadata, feature gating, top-level imports, loader merge order, and capability-binding regressions.</p></div><span class="badge">required</span></article>
+        <article class="task"><div><span class="task-id">TJ-006</span>Closeout</div><div><h3>Update compatibility docs and roadmap</h3><p>Mark only the typed-vars card implemented, attach evidence, document lowercase imported env and override semantics, and close visible/JSON plan state.</p></div><span class="badge">last</span></article>
       </div>
     </section>
 
@@ -521,12 +505,12 @@ cargo clippy --locked -p celld --all-targets -- -D warnings</code></pre></div>
           <li>Keep the link to this plan as the design/evidence record.</li>
           <li>Set this page’s visible status and <code>#agent-plan.status</code> to <code>complete</code> in the same change.</li>
         </ol>
-        <p><strong>Independence rule:</strong> <a href="../cloudflare-bindings-roadmap.html#version-metadata">version metadata</a> is already complete; preserve that state and its separate evidence record while closing typed vars. Do not change the roadmap’s Cloudflare last-checked date unless those external docs were revalidated.</p>
+        <p><strong>Independence rule:</strong> do not mark <a href="../cloudflare-bindings-roadmap.html#version-metadata">version metadata</a> complete unless its separate VM plan has passed. Do not change the roadmap’s Cloudflare last-checked date unless those external docs were revalidated.</p>
       </div>
     </section>
   </main>
 
-  <footer><div class="wrap">celld binding implementation plan · typed JSON vars and imported env · 9 August 2026</div></footer>
+  <footer><div class="wrap">celld binding implementation plan · typed JSON vars and imported env · 8 August 2026</div></footer>
   <div class="toast" role="status" aria-live="polite"></div>
   <script>
     (() => {
