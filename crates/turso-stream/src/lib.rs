@@ -8,8 +8,11 @@
     unreachable_pub
 )]
 
+mod blocking;
+pub mod cache;
 mod compatibility;
 pub mod format;
+pub mod reader;
 pub mod remote;
 pub mod snapshot;
 mod turso;

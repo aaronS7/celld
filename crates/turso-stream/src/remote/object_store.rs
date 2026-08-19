@@ -406,7 +406,7 @@ impl RemoteStore for ObjectStoreRemoteStore {
             .bytes()
             .await
             .map_err(|error| read_error("GET body", key, error))?;
-        Ok(RemoteObject::new(body, version))
+        Ok(RemoteObject::from_parts(body, version))
     }
 
     async fn get_range(&self, key: &ObjectKey, range: Range<u64>) -> Result<Bytes> {
@@ -536,7 +536,7 @@ impl RemoteStoreMaintenance for ObjectStoreRemoteStore {
             if !key_is_within_prefix(&key, prefix) {
                 continue;
             }
-            objects.push(RemoteObjectMetadata::new(
+            objects.push(RemoteObjectMetadata::from_parts(
                 key,
                 meta.size as u64,
                 version_from_meta(&meta),

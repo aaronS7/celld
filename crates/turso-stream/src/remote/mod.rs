@@ -74,7 +74,8 @@ pub struct RemoteObject {
 }
 
 impl RemoteObject {
-    fn new(body: Bytes, version: ObjectVersion) -> Self {
+    /// Constructs a successful exact read for a custom [`RemoteStore`] backend.
+    pub fn from_parts(body: Bytes, version: ObjectVersion) -> Self {
         Self { body, version }
     }
 
@@ -103,7 +104,8 @@ pub struct RemoteObjectMetadata {
 }
 
 impl RemoteObjectMetadata {
-    fn new(key: ObjectKey, size: u64, version: ObjectVersion) -> Self {
+    /// Constructs one listing result for a custom [`RemoteStoreMaintenance`] backend.
+    pub fn from_parts(key: ObjectKey, size: u64, version: ObjectVersion) -> Self {
         Self { key, size, version }
     }
 

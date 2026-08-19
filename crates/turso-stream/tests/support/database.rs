@@ -44,6 +44,38 @@ pub fn create_turso_database(path: &Path) -> QuerySummary {
     expected
 }
 
+#[allow(dead_code)]
+pub fn create_schema_heavy_turso_database(path: &Path) {
+    let path = path.to_str().expect("test path is UTF-8");
+    let io = Arc::new(PlatformIO::new().expect("create platform I/O"));
+    let database = Database::open_file(io, path).expect("open Turso schema fixture");
+    let writer = database.connect().expect("connect Turso schema fixture");
+    writer.wal_auto_actions_disable();
+
+    let mut schema = String::from("PRAGMA page_size=512; BEGIN;");
+    for index in 0..96 {
+        schema.push_str(&format!(
+            "CREATE TABLE schema_spill_{index:03} (id INTEGER PRIMARY KEY, payload_{index:03} TEXT);\
+             CREATE INDEX schema_spill_index_{index:03} ON schema_spill_{index:03}(payload_{index:03});"
+        ));
+    }
+    schema.push_str("COMMIT;");
+    writer.execute(schema).expect("create spilling schema");
+    let upper_bound = writer.wal_state().expect("read WAL state").max_frame;
+    writer.close().expect("close schema writer");
+
+    let maintenance = database
+        .connect()
+        .expect("connect schema checkpoint worker");
+    maintenance.wal_auto_actions_disable();
+    maintenance
+        .checkpoint(CheckpointMode::Truncate {
+            upper_bound_inclusive: Some(upper_bound),
+        })
+        .expect("checkpoint schema fixture");
+    maintenance.close().expect("close schema checkpoint worker");
+}
+
 pub fn query_turso_database(path: &Path) -> QuerySummary {
     let path = path.to_str().expect("test path is UTF-8");
     let io: Arc<dyn IO> = Arc::new(PlatformIO::new().expect("create platform I/O"));

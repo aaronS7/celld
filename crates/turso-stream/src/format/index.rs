@@ -4,8 +4,8 @@ use std::cmp::Ordering;
 
 use super::{
     ByteRangeV1, ChunkCodecV1, CommitSeq, FormatError, PackFooterV1, PackHistoryV1, Result,
-    Sha256Hash, MAX_PACK_BYTES_V1, MAX_PACK_UNCOMPRESSED_BYTES_V1, PACK_HEADER_SIZE_V1,
-    PACK_RECORD_HEADER_SIZE_V1,
+    Sha256Hash, MAX_CHUNK_COMPRESSED_BYTES_V1, MAX_PACK_BYTES_V1, MAX_PACK_UNCOMPRESSED_BYTES_V1,
+    PACK_HEADER_SIZE_V1, PACK_RECORD_HEADER_SIZE_V1,
 };
 
 const SECTION_HEADER_SIZE: usize = 16;
@@ -417,6 +417,13 @@ impl PackIndexV1 {
             {
                 return invalid_index("compressed chunk ranges are not contiguous");
             }
+            if chunk.compressed_range.length() > MAX_CHUNK_COMPRESSED_BYTES_V1 {
+                return Err(FormatError::PackLimitExceeded {
+                    resource: "compressed chunk",
+                    actual: chunk.compressed_range.length(),
+                    maximum: MAX_CHUNK_COMPRESSED_BYTES_V1,
+                });
+            }
             next_range_offset = chunk.compressed_range.end();
 
             let expected_size = u64::from(chunk.record_count)
@@ -506,6 +513,7 @@ impl PackIndexV1 {
                 if entry.commit_seq != commit.commit_seq
                     || entry.frame_number < commit.first_frame_number
                     || entry.frame_number > commit.last_frame_number
+                    || entry.page_number > commit.database_size_pages
                 {
                     return invalid_index("commit span does not match page records");
                 }

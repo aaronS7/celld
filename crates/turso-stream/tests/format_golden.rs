@@ -9,7 +9,9 @@ use celld_turso_stream::format::{
     decode_pack_v1, decode_pack_v1_for_ref, encode_pack_v1, ByteRangeV1, CommitSeq, DatabaseId,
     FormatError, Generation, HeadV1, ManifestV1, ManifestV1Params, ObjectKey, PackCommitV1,
     PackKindV1, PackOptionsV1, PackPageV1, PackRefV1, PackRefV1Params, PackV1Params, PageLocatorV1,
-    Revision, Sha256Hash, MAX_DELTA_PACKS_V1, MAX_HEAD_BYTES_V1, MAX_MANIFEST_BYTES_V1,
+    Revision, Sha256Hash, MAX_CHUNK_COMPRESSED_BYTES_V1, MAX_CHUNK_UNCOMPRESSED_BYTES_V1,
+    MAX_DELTA_PACKS_V1, MAX_HEAD_BYTES_V1, MAX_INDEX_BYTES_V1, MAX_MANIFEST_BYTES_V1,
+    MAX_PACK_BYTES_V1,
 };
 
 const GENERATION: &str = "0123456789abcdef0123456789abcdef";
@@ -62,9 +64,9 @@ fn pack_for(
         8_192
     };
     let index_range = if kind == PackKindV1::Base {
-        ByteRangeV1::new(15_000, 1_000).expect("base index range is valid")
+        ByteRangeV1::new(15_000, 1_128).expect("base index range is valid")
     } else {
-        ByteRangeV1::new(7_000, 800).expect("delta index range is valid")
+        ByteRangeV1::new(7_000, 936).expect("delta index range is valid")
     };
     PackRefV1::new(PackRefV1Params {
         object_key: ObjectKey::pack(&database_id, sha256),
@@ -567,7 +569,7 @@ fn format_pack_references_reject_invalid_keys_ranges_and_summaries() {
         sha256,
         root_sha256: sha256,
         size_bytes: 16_384,
-        index_range: ByteRangeV1::new(15_000, 1_000).expect("index range"),
+        index_range: ByteRangeV1::new(15_000, 1_128).expect("index range"),
         min_page_number: 1,
         max_page_number: 3,
         page_version_count: 3,
@@ -600,7 +602,7 @@ fn format_pack_references_reject_invalid_keys_ranges_and_summaries() {
     ));
 
     params.size_bytes = 16_384;
-    params.index_range = ByteRangeV1::new(15_000, 1_000).expect("index range");
+    params.index_range = ByteRangeV1::new(15_000, 1_128).expect("index range");
     params.max_commit_seq = CommitSeq::new(11);
     assert!(matches!(
         PackRefV1::new(params.clone()),
@@ -633,12 +635,91 @@ fn format_pack_references_reject_invalid_keys_ranges_and_summaries() {
             sha256: delta_hash,
             root_sha256: delta_hash,
             size_bytes: 8_192,
-            index_range: ByteRangeV1::new(7_000, 800).expect("index range"),
+            index_range: ByteRangeV1::new(7_000, 936).expect("index range"),
             min_page_number: 1,
             max_page_number: 3,
             page_version_count: 1,
         }),
         Err(FormatError::InvalidPack { .. })
+    ));
+}
+
+#[test]
+fn format_manifest_ranges_obey_reader_io_limits() {
+    let sha256 = hash(0x55);
+    let valid = PackRefV1Params {
+        database_id: database_id(),
+        generation: generation(),
+        kind: PackKindV1::Base,
+        min_commit_seq: CommitSeq::new(1),
+        max_commit_seq: CommitSeq::new(1),
+        object_key: ObjectKey::pack(&database_id(), sha256),
+        sha256,
+        root_sha256: sha256,
+        size_bytes: 16_384,
+        index_range: ByteRangeV1::new(15_000, 1_128).unwrap(),
+        min_page_number: 1,
+        max_page_number: 1,
+        page_version_count: 1,
+    };
+
+    let mut oversized_object = valid.clone();
+    oversized_object.size_bytes = MAX_PACK_BYTES_V1 + 1;
+    assert!(matches!(
+        PackRefV1::new(oversized_object),
+        Err(FormatError::PackLimitExceeded {
+            resource: "object",
+            ..
+        })
+    ));
+
+    let mut oversized_index = valid.clone();
+    oversized_index.size_bytes = MAX_INDEX_BYTES_V1 + 1 + 512;
+    oversized_index.index_range = ByteRangeV1::new(257, MAX_INDEX_BYTES_V1 + 1).unwrap();
+    assert!(matches!(
+        PackRefV1::new(oversized_index),
+        Err(FormatError::PackLimitExceeded {
+            resource: "index",
+            ..
+        })
+    ));
+
+    let mut detached_index = valid;
+    detached_index.index_range = ByteRangeV1::new(15_000, 1_000).unwrap();
+    assert!(matches!(
+        PackRefV1::new(detached_index),
+        Err(FormatError::InvalidRange {
+            field: "pack index"
+        })
+    ));
+
+    assert!(matches!(
+        PageLocatorV1::new(
+            sha256,
+            CommitSeq::new(1),
+            ByteRangeV1::new(256, 1).unwrap(),
+            sha256,
+            MAX_CHUNK_UNCOMPRESSED_BYTES_V1 + 1,
+            0,
+        ),
+        Err(FormatError::PackLimitExceeded {
+            resource: "decoded chunk",
+            ..
+        })
+    ));
+    assert!(matches!(
+        PageLocatorV1::new(
+            sha256,
+            CommitSeq::new(1),
+            ByteRangeV1::new(256, MAX_CHUNK_COMPRESSED_BYTES_V1 + 1).unwrap(),
+            sha256,
+            512,
+            0,
+        ),
+        Err(FormatError::PackLimitExceeded {
+            resource: "compressed chunk",
+            ..
+        })
     ));
 }
 

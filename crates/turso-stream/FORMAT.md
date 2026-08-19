@@ -103,6 +103,7 @@ and the per-chunk digests carried by the index.
 | Encoded object | 64 MiB |
 | Aggregate decoded records | 64 MiB |
 | Combined index | 16 MiB |
+| One encoded chunk | 512 KiB |
 | One decoded chunk | 256 KiB |
 | Configured chunk target | 64, 128, or 256 KiB range (inclusive) |
 | SQLite page size | Power of two from 512 through 65,536 bytes |

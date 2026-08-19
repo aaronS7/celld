@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use super::{
     decode_canonical, encode_canonical, validate_page_size, CommitSeq, DatabaseId, EncodedMetadata,
     FormatError, Generation, ObjectKey, Result, Revision, Sha256Hash, FORMAT_VERSION_V1,
-    MAX_DELTA_PACKS_V1, MAX_MANIFEST_BYTES_V1,
+    MAX_CHUNK_COMPRESSED_BYTES_V1, MAX_CHUNK_UNCOMPRESSED_BYTES_V1, MAX_DELTA_PACKS_V1,
+    MAX_INDEX_BYTES_V1, MAX_MANIFEST_BYTES_V1, MAX_PACK_BYTES_V1, PACK_HEADER_SIZE_V1,
+    PACK_TRAILER_SIZE_V1,
 };
 
 /// A nonempty half-open byte range represented by offset and length.
@@ -148,8 +150,35 @@ impl PackRefV1 {
                 reason: "pack size must be nonzero",
             });
         }
+        if self.size_bytes > MAX_PACK_BYTES_V1 {
+            return Err(FormatError::PackLimitExceeded {
+                resource: "object",
+                actual: self.size_bytes,
+                maximum: MAX_PACK_BYTES_V1,
+            });
+        }
         self.index_range
             .validate_within(self.size_bytes, "pack index")?;
+        if self.index_range.length() > MAX_INDEX_BYTES_V1 {
+            return Err(FormatError::PackLimitExceeded {
+                resource: "index",
+                actual: self.index_range.length(),
+                maximum: MAX_INDEX_BYTES_V1,
+            });
+        }
+        let trailer_offset = self
+            .size_bytes
+            .checked_sub(PACK_TRAILER_SIZE_V1 as u64)
+            .ok_or(FormatError::InvalidRange {
+                field: "pack index",
+            })?;
+        if self.index_range.offset() <= PACK_HEADER_SIZE_V1 as u64
+            || self.index_range.end() != trailer_offset
+        {
+            return Err(FormatError::InvalidRange {
+                field: "pack index",
+            });
+        }
         if self.min_page_number == 0
             || self.max_page_number < self.min_page_number
             || self.page_version_count == 0
@@ -273,6 +302,20 @@ impl PageLocatorV1 {
         chunk_uncompressed_size: u32,
         page_offset: u32,
     ) -> Result<Self> {
+        if chunk_uncompressed_size > MAX_CHUNK_UNCOMPRESSED_BYTES_V1 {
+            return Err(FormatError::PackLimitExceeded {
+                resource: "decoded chunk",
+                actual: u64::from(chunk_uncompressed_size),
+                maximum: u64::from(MAX_CHUNK_UNCOMPRESSED_BYTES_V1),
+            });
+        }
+        if chunk_range.length() > MAX_CHUNK_COMPRESSED_BYTES_V1 {
+            return Err(FormatError::PackLimitExceeded {
+                resource: "compressed chunk",
+                actual: chunk_range.length(),
+                maximum: MAX_CHUNK_COMPRESSED_BYTES_V1,
+            });
+        }
         if chunk_uncompressed_size == 0 || page_offset >= chunk_uncompressed_size {
             return Err(FormatError::InvalidPack {
                 reason: "invalid page-one chunk bounds",

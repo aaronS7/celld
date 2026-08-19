@@ -19,13 +19,13 @@ pub use manifest::{
     PageLocatorV1,
 };
 pub use pack::{
-    decode_pack_v1, decode_pack_v1_for_ref, encode_pack_v1, DecodedChunkV1, DecodedPackCommitV1,
-    DecodedPackV1, DecodedPageV1, EncodedPackV1, PackCommitV1, PackFooterV1, PackHeaderV1,
-    PackHistoryV1, PackOptionsV1, PackPageV1, PackV1Params, VerifiedPackFooterV1,
-    VerifiedPackLayoutV1, DEFAULT_CHUNK_TARGET_BYTES_V1, MAX_CHUNK_TARGET_BYTES_V1,
-    MAX_CHUNK_UNCOMPRESSED_BYTES_V1, MAX_PACK_BYTES_V1, MAX_PACK_UNCOMPRESSED_BYTES_V1,
-    MIN_CHUNK_TARGET_BYTES_V1, PACK_HEADER_SIZE_V1, PACK_RECORD_HEADER_SIZE_V1,
-    PACK_TRAILER_SIZE_V1,
+    decode_pack_v1, decode_pack_v1_for_ref, decode_page_one_v1, encode_pack_v1, DecodedChunkV1,
+    DecodedPackCommitV1, DecodedPackV1, DecodedPageV1, EncodedPackV1, PackCommitV1, PackFooterV1,
+    PackHeaderV1, PackHistoryV1, PackOptionsV1, PackPageV1, PackV1Params, VerifiedPackFooterV1,
+    VerifiedPackLayoutV1, DEFAULT_CHUNK_TARGET_BYTES_V1, MAX_CHUNK_COMPRESSED_BYTES_V1,
+    MAX_CHUNK_TARGET_BYTES_V1, MAX_CHUNK_UNCOMPRESSED_BYTES_V1, MAX_INDEX_BYTES_V1,
+    MAX_PACK_BYTES_V1, MAX_PACK_UNCOMPRESSED_BYTES_V1, MIN_CHUNK_TARGET_BYTES_V1,
+    PACK_HEADER_SIZE_V1, PACK_RECORD_HEADER_SIZE_V1, PACK_TRAILER_SIZE_V1,
 };
 
 /// The only metadata format version understood by this crate.

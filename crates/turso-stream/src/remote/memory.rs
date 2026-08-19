@@ -70,7 +70,10 @@ impl RemoteStore for MemoryRemoteStore {
             .objects
             .get(key)
             .ok_or_else(|| RemoteError::NotFound { key: key.clone() })?;
-        Ok(RemoteObject::new(entry.body.clone(), entry.version.clone()))
+        Ok(RemoteObject::from_parts(
+            entry.body.clone(),
+            entry.version.clone(),
+        ))
     }
 
     async fn get_range(&self, key: &ObjectKey, range: Range<u64>) -> Result<Bytes> {
@@ -150,7 +153,7 @@ impl RemoteStoreMaintenance for MemoryRemoteStore {
         let mut objects = Vec::new();
         for (key, entry) in &state.objects {
             if key_is_within_prefix(key, prefix) {
-                objects.push(RemoteObjectMetadata::new(
+                objects.push(RemoteObjectMetadata::from_parts(
                     key.clone(),
                     entry.body.len() as u64,
                     entry.version.clone(),

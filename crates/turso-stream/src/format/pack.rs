@@ -11,8 +11,8 @@ use super::{
     codec::{compress, decompress_exact},
     index::{encode_sections, ChunkDescriptorV1, CommitDirectoryEntryV1, PageVersionEntryV1},
     validate_page_size, ByteRangeV1, ChunkCodecV1, CommitSeq, DatabaseId, FormatError, Generation,
-    ObjectKey, PackIndexV1, PackKindV1, PackRefV1, PackRefV1Params, PageLocatorV1, Result,
-    Sha256Hash, FORMAT_VERSION_V1,
+    ManifestV1, ObjectKey, PackIndexV1, PackKindV1, PackRefV1, PackRefV1Params, PageLocatorV1,
+    Result, Sha256Hash, FORMAT_VERSION_V1,
 };
 
 const PACK_MAGIC_V1: &[u8; 8] = b"TSPACK01";
@@ -20,8 +20,6 @@ const PACK_TRAILER_MAGIC_V1: &[u8; 8] = b"TSPTRLR1";
 const ROOT_DOMAIN_V1: &[u8] = b"TursoStream pack root v1\0";
 const COLLAPSED_HISTORY_FLAG: u32 = 1;
 const KNOWN_FLAGS: u32 = COLLAPSED_HISTORY_FLAG;
-const MAX_INDEX_BYTES_V1: u64 = 16 * 1024 * 1024;
-
 /// Bytes in a v1 pack header.
 pub const PACK_HEADER_SIZE_V1: usize = 256;
 /// Bytes in a v1 page record header.
@@ -36,6 +34,10 @@ pub const MIN_CHUNK_TARGET_BYTES_V1: u32 = 64 * 1024;
 pub const MAX_CHUNK_TARGET_BYTES_V1: u32 = 256 * 1024;
 /// Largest decoded chunk accepted by v1 readers.
 pub const MAX_CHUNK_UNCOMPRESSED_BYTES_V1: u32 = MAX_CHUNK_TARGET_BYTES_V1;
+/// Defensive maximum for one encoded LZ4 frame.
+pub const MAX_CHUNK_COMPRESSED_BYTES_V1: u64 = 2 * MAX_CHUNK_UNCOMPRESSED_BYTES_V1 as u64;
+/// Defensive maximum for one combined pack index.
+pub const MAX_INDEX_BYTES_V1: u64 = 16 * 1024 * 1024;
 /// Defensive maximum for one encoded pack object.
 pub const MAX_PACK_BYTES_V1: u64 = 64 * 1024 * 1024;
 /// Defensive maximum for all decoded records in one pack.
@@ -181,6 +183,12 @@ impl PackCommitV1 {
         }
         if pages.is_empty() {
             return invalid("commit directory", "a source commit has no page frames");
+        }
+        if pages
+            .iter()
+            .any(|page| page.page_number > database_size_pages)
+        {
+            return invalid("record", "page number exceeds the committed database size");
         }
         Ok(Self {
             commit_seq,
@@ -756,6 +764,57 @@ impl VerifiedPackLayoutV1 {
     pub fn decode_chunk(&self, chunk_id: u32, compressed: &[u8]) -> Result<DecodedChunkV1> {
         decode_pack_chunk_v1(&self.footer, &self.index, chunk_id, compressed)
     }
+
+    /// Verifies a chunk but materializes only the indexed page record requested by the caller.
+    pub fn decode_page(
+        &self,
+        entry: PageVersionEntryV1,
+        compressed: &[u8],
+    ) -> Result<DecodedPageV1> {
+        let indexed = self
+            .index
+            .entry_by_record_index(entry.record_index())
+            .filter(|indexed| **indexed == entry)
+            .ok_or(FormatError::InvalidPackBytes {
+                section: "record",
+                reason: "page entry does not belong to this pack layout",
+            })?;
+        let descriptor =
+            self.index
+                .chunk(indexed.chunk_id())
+                .ok_or(FormatError::InvalidPackBytes {
+                    section: "chunk",
+                    reason: "unknown chunk identifier",
+                })?;
+        let decoded = decode_chunk_bytes(
+            descriptor.compressed_range(),
+            descriptor.sha256(),
+            descriptor.codec(),
+            descriptor.uncompressed_size(),
+            compressed,
+        )?;
+        let record_size = PACK_RECORD_HEADER_SIZE_V1 + self.footer.page_size() as usize;
+        let expected_decoded = decoded_chunk_size(descriptor, record_size)?;
+        if decoded.len() != expected_decoded {
+            return Err(FormatError::ChunkSizeMismatch);
+        }
+        let record_offset = indexed.record_offset() as usize;
+        let record_end =
+            record_offset
+                .checked_add(record_size)
+                .ok_or(FormatError::InvalidPackBytes {
+                    section: "record",
+                    reason: "record bounds overflow",
+                })?;
+        let record = decoded
+            .get(record_offset..record_end)
+            .ok_or(FormatError::TruncatedPack {
+                section: "record",
+                expected: record_end,
+                actual: decoded.len(),
+            })?;
+        decode_indexed_page(&self.index, indexed, record)
+    }
 }
 
 /// A verified record decoded from one compressed chunk.
@@ -792,6 +851,11 @@ impl DecodedPageV1 {
     /// Returns the verified page bytes.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Consumes the record and returns its page bytes.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
     }
 }
 
@@ -1030,7 +1094,10 @@ pub fn encode_pack_v1(params: PackV1Params) -> Result<EncodedPackV1> {
         let first_frame_number = commit.pages[0].frame_number;
         let last_frame_number = commit.pages.last().unwrap().frame_number;
         for page in commit.pages {
-            if page.page_number == 0 || page.bytes.len() != params.page_size as usize {
+            if page.page_number == 0
+                || page.page_number > commit.database_size_pages
+                || page.bytes.len() != params.page_size as usize
+            {
                 return invalid("record", "page number or byte length is invalid");
             }
             if previous_frame.is_some_and(|previous| page.frame_number <= previous) {
@@ -1162,6 +1229,13 @@ pub fn encode_pack_v1(params: PackV1Params) -> Result<EncodedPackV1> {
             });
         }
         let compressed = compress(codec, &decoded)?;
+        if compressed.len() as u64 > MAX_CHUNK_COMPRESSED_BYTES_V1 {
+            return Err(FormatError::PackLimitExceeded {
+                resource: "compressed chunk",
+                actual: compressed.len() as u64,
+                maximum: MAX_CHUNK_COMPRESSED_BYTES_V1,
+            });
+        }
         let compressed_offset = (PACK_HEADER_SIZE_V1 as u64)
             .checked_add(payload.len() as u64)
             .ok_or(FormatError::InvalidRange {
@@ -1277,53 +1351,22 @@ fn decode_pack_chunk_v1(
         section: "chunk",
         reason: "unknown chunk identifier",
     })?;
-    let expected_length =
-        usize::try_from(descriptor.compressed_range().length()).map_err(|_| {
-            FormatError::PackLimitExceeded {
-                resource: "compressed chunk",
-                actual: descriptor.compressed_range().length(),
-                maximum: usize::MAX as u64,
-            }
-        })?;
-    if compressed.len() != expected_length {
-        return Err(FormatError::TruncatedPack {
-            section: "chunk",
-            expected: expected_length,
-            actual: compressed.len(),
-        });
-    }
-    if Sha256Hash::digest(compressed) != descriptor.sha256() {
-        return Err(FormatError::HashMismatch {
-            object: "pack chunk",
-        });
-    }
-    let decoded = decompress_exact(
+    let decoded = decode_chunk_bytes(
+        descriptor.compressed_range(),
+        descriptor.sha256(),
         descriptor.codec(),
-        compressed,
         descriptor.uncompressed_size(),
-        MAX_CHUNK_UNCOMPRESSED_BYTES_V1,
+        compressed,
     )?;
+
     let record_size = PACK_RECORD_HEADER_SIZE_V1 + footer.page_size() as usize;
-    let expected_decoded = (descriptor.record_count() as usize)
-        .checked_mul(record_size)
-        .ok_or(FormatError::InvalidPackBytes {
-            section: "chunk",
-            reason: "decoded record size overflow",
-        })?;
+    let expected_decoded = decoded_chunk_size(descriptor, record_size)?;
     if decoded.len() != expected_decoded {
         return Err(FormatError::ChunkSizeMismatch);
     }
 
     let mut pages = Vec::with_capacity(descriptor.record_count() as usize);
     for (local_index, record) in decoded.chunks_exact(record_size).enumerate() {
-        require_zero(&record[24..PACK_RECORD_HEADER_SIZE_V1], "record")?;
-        let commit_seq = CommitSeq::new(read_u64(record, 0));
-        let frame_number = read_u64(record, 8);
-        let page_number = read_u32(record, 16);
-        let database_size_pages = read_u32(record, 20);
-        if page_number == 0 || database_size_pages == 0 {
-            return invalid("record", "page number or database size is zero");
-        }
         let record_index = descriptor.first_record_index() + local_index as u64;
         let expected =
             index
@@ -1334,36 +1377,173 @@ fn decode_pack_chunk_v1(
                 })?;
         if expected.chunk_id() != chunk_id
             || expected.record_offset() as usize != local_index * record_size
-            || expected.commit_seq() != commit_seq
-            || expected.frame_number() != frame_number
-            || expected.page_number() != page_number
         {
             return invalid("record", "record does not match the page index");
         }
-        let commit = index
-            .commits()
-            .binary_search_by_key(&commit_seq, |entry| entry.commit_seq())
-            .ok()
-            .map(|position| index.commits()[position])
-            .ok_or(FormatError::InvalidPackBytes {
-                section: "record",
-                reason: "record has no commit-directory entry",
-            })?;
-        if commit.database_size_pages() != database_size_pages {
-            return invalid(
-                "record",
-                "database size does not match the commit directory",
-            );
-        }
-        pages.push(DecodedPageV1 {
-            commit_seq,
-            frame_number,
-            page_number,
-            database_size_pages,
-            bytes: record[PACK_RECORD_HEADER_SIZE_V1..].to_vec(),
-        });
+        pages.push(decode_indexed_page(index, expected, record)?);
     }
     Ok(DecodedChunkV1 { chunk_id, pages })
+}
+
+fn decoded_chunk_size(descriptor: &ChunkDescriptorV1, record_size: usize) -> Result<usize> {
+    (descriptor.record_count() as usize)
+        .checked_mul(record_size)
+        .ok_or(FormatError::InvalidPackBytes {
+            section: "chunk",
+            reason: "decoded record size overflow",
+        })
+}
+
+fn decode_indexed_page(
+    index: &PackIndexV1,
+    expected: &PageVersionEntryV1,
+    record: &[u8],
+) -> Result<DecodedPageV1> {
+    require_zero(&record[24..PACK_RECORD_HEADER_SIZE_V1], "record")?;
+    let commit_seq = CommitSeq::new(read_u64(record, 0));
+    let frame_number = read_u64(record, 8);
+    let page_number = read_u32(record, 16);
+    let database_size_pages = read_u32(record, 20);
+    if page_number == 0 || database_size_pages == 0 || page_number > database_size_pages {
+        return invalid(
+            "record",
+            "page number is outside the committed database size",
+        );
+    }
+    if expected.commit_seq() != commit_seq
+        || expected.frame_number() != frame_number
+        || expected.page_number() != page_number
+    {
+        return invalid("record", "record does not match the page index");
+    }
+    let commit = index
+        .commits()
+        .binary_search_by_key(&commit_seq, |entry| entry.commit_seq())
+        .ok()
+        .map(|position| index.commits()[position])
+        .ok_or(FormatError::InvalidPackBytes {
+            section: "record",
+            reason: "record has no commit-directory entry",
+        })?;
+    if commit.database_size_pages() != database_size_pages {
+        return invalid(
+            "record",
+            "database size does not match the commit directory",
+        );
+    }
+    Ok(DecodedPageV1 {
+        commit_seq,
+        frame_number,
+        page_number,
+        database_size_pages,
+        bytes: record[PACK_RECORD_HEADER_SIZE_V1..].to_vec(),
+    })
+}
+
+/// Verifies and decodes page one directly from its pinned manifest locator.
+pub fn decode_page_one_v1(manifest: &ManifestV1, compressed: &[u8]) -> Result<DecodedPageV1> {
+    manifest.validate()?;
+    let locator = manifest.page_one();
+    let decoded = decode_chunk_bytes(
+        locator.chunk_range(),
+        locator.chunk_sha256(),
+        ChunkCodecV1::Lz4Frame,
+        locator.chunk_uncompressed_size(),
+        compressed,
+    )?;
+
+    let page_size = manifest.page_size() as usize;
+    let record_size = PACK_RECORD_HEADER_SIZE_V1 + page_size;
+    let page_offset = locator.page_offset() as usize;
+    let record_offset = page_offset.checked_sub(PACK_RECORD_HEADER_SIZE_V1).ok_or(
+        FormatError::InvalidPackBytes {
+            section: "record",
+            reason: "page-one offset precedes its record header",
+        },
+    )?;
+    let record_end =
+        record_offset
+            .checked_add(record_size)
+            .ok_or(FormatError::InvalidPackBytes {
+                section: "record",
+                reason: "page-one record bounds overflow",
+            })?;
+    if record_end > decoded.len() {
+        return Err(FormatError::TruncatedPack {
+            section: "record",
+            expected: record_end,
+            actual: decoded.len(),
+        });
+    }
+    if decoded.len() % record_size != 0 || record_offset % record_size != 0 {
+        return invalid("record", "page-one locator is not record-aligned");
+    }
+
+    let record = &decoded[record_offset..record_end];
+    require_zero(&record[24..PACK_RECORD_HEADER_SIZE_V1], "record")?;
+    let commit_seq = CommitSeq::new(read_u64(record, 0));
+    if commit_seq != locator.commit_seq() {
+        return Err(FormatError::LineageMismatch {
+            field: "page-one commit sequence",
+        });
+    }
+    let frame_number = read_u64(record, 8);
+    let page_number = read_u32(record, 16);
+    let database_size_pages = read_u32(record, 20);
+    if page_number != 1 {
+        return invalid("record", "page-one locator does not reference page one");
+    }
+    if database_size_pages == 0 {
+        return invalid("record", "database size is zero");
+    }
+
+    Ok(DecodedPageV1 {
+        commit_seq,
+        frame_number,
+        page_number,
+        database_size_pages,
+        bytes: record[PACK_RECORD_HEADER_SIZE_V1..].to_vec(),
+    })
+}
+
+fn decode_chunk_bytes(
+    compressed_range: ByteRangeV1,
+    expected_sha256: Sha256Hash,
+    codec: ChunkCodecV1,
+    uncompressed_size: u32,
+    compressed: &[u8],
+) -> Result<Vec<u8>> {
+    if compressed_range.length() > MAX_CHUNK_COMPRESSED_BYTES_V1 {
+        return Err(FormatError::PackLimitExceeded {
+            resource: "compressed chunk",
+            actual: compressed_range.length(),
+            maximum: MAX_CHUNK_COMPRESSED_BYTES_V1,
+        });
+    }
+    let expected_length =
+        usize::try_from(compressed_range.length()).map_err(|_| FormatError::PackLimitExceeded {
+            resource: "compressed chunk",
+            actual: compressed_range.length(),
+            maximum: usize::MAX as u64,
+        })?;
+    if compressed.len() != expected_length {
+        return Err(FormatError::TruncatedPack {
+            section: "chunk",
+            expected: expected_length,
+            actual: compressed.len(),
+        });
+    }
+    if Sha256Hash::digest(compressed) != expected_sha256 {
+        return Err(FormatError::HashMismatch {
+            object: "pack chunk",
+        });
+    }
+    decompress_exact(
+        codec,
+        compressed,
+        uncompressed_size,
+        MAX_CHUNK_UNCOMPRESSED_BYTES_V1,
+    )
 }
 
 /// Decodes and internally verifies a complete pack object.
@@ -1635,6 +1815,8 @@ fn invalid<T>(section: &'static str, reason: &'static str) -> Result<T> {
 
 #[cfg(test)]
 mod tests {
+    use crate::format::{ManifestV1Params, Revision};
+
     use super::*;
 
     fn sample_pack() -> EncodedPackV1 {
@@ -1655,6 +1837,176 @@ mod tests {
             options: PackOptionsV1::default(),
         })
         .unwrap()
+    }
+
+    #[test]
+    fn source_commit_rejects_pages_beyond_its_database_size() {
+        assert!(matches!(
+            PackCommitV1::new(
+                CommitSeq::new(1),
+                1,
+                vec![PackPageV1::new(1, 2, vec![0; 512]).unwrap()],
+            ),
+            Err(FormatError::InvalidPackBytes {
+                section: "record",
+                reason: "page number exceeds the committed database size",
+            })
+        ));
+    }
+
+    fn sample_manifest(pack: &EncodedPackV1, page_one: PageLocatorV1) -> ManifestV1 {
+        let base_pack = pack.pack_ref().unwrap();
+        ManifestV1::new(ManifestV1Params {
+            database_id: base_pack.database_id().clone(),
+            generation: base_pack.generation(),
+            revision: Revision::new(1),
+            commit_seq: base_pack.max_commit_seq(),
+            page_size: pack.header().page_size(),
+            database_size_pages: 2,
+            base_pack,
+            delta_packs: Vec::new(),
+            page_one,
+        })
+        .unwrap()
+    }
+
+    fn page_one_chunk(pack: &EncodedPackV1) -> (PageLocatorV1, Vec<u8>) {
+        let locator = pack.page_one_locator().unwrap();
+        let compressed = checked_slice(pack.bytes(), locator.chunk_range(), "chunk")
+            .unwrap()
+            .to_vec();
+        (locator, compressed)
+    }
+
+    fn decoded_page_one_chunk(pack: &EncodedPackV1) -> (PageLocatorV1, Vec<u8>) {
+        let (locator, compressed) = page_one_chunk(pack);
+        let decoded = decompress_exact(
+            ChunkCodecV1::Lz4Frame,
+            &compressed,
+            locator.chunk_uncompressed_size(),
+            MAX_CHUNK_UNCOMPRESSED_BYTES_V1,
+        )
+        .unwrap();
+        (locator, decoded)
+    }
+
+    fn manifest_for_chunk(
+        pack: &EncodedPackV1,
+        decoded: &[u8],
+        page_offset: u32,
+    ) -> (ManifestV1, Vec<u8>) {
+        let compressed = compress(ChunkCodecV1::Lz4Frame, decoded).unwrap();
+        let locator = PageLocatorV1::new(
+            pack.sha256(),
+            CommitSeq::new(1),
+            ByteRangeV1::new(0, compressed.len() as u64).unwrap(),
+            Sha256Hash::digest(&compressed),
+            decoded.len() as u32,
+            page_offset,
+        )
+        .unwrap();
+        (sample_manifest(pack, locator), compressed)
+    }
+
+    #[test]
+    fn direct_page_one_decode_verifies_and_returns_the_record() {
+        let pack = sample_pack();
+        let (locator, compressed) = page_one_chunk(&pack);
+        let manifest = sample_manifest(&pack, locator);
+
+        let page = decode_page_one_v1(&manifest, &compressed).unwrap();
+
+        assert_eq!(page.commit_seq(), CommitSeq::new(1));
+        assert_eq!(page.frame_number(), 1);
+        assert_eq!(page.page_number(), 1);
+        assert_eq!(page.database_size_pages(), 2);
+        assert_eq!(page.bytes(), &[1; 512]);
+    }
+
+    #[test]
+    fn direct_page_one_decode_rejects_length_and_hash_mismatches() {
+        let pack = sample_pack();
+        let (locator, compressed) = page_one_chunk(&pack);
+        let manifest = sample_manifest(&pack, locator);
+
+        assert!(matches!(
+            decode_page_one_v1(&manifest, &compressed[..compressed.len() - 1]),
+            Err(FormatError::TruncatedPack {
+                section: "chunk",
+                ..
+            })
+        ));
+
+        let mut corrupted = compressed;
+        corrupted[0] ^= 0xff;
+        assert!(matches!(
+            decode_page_one_v1(&manifest, &corrupted),
+            Err(FormatError::HashMismatch {
+                object: "pack chunk"
+            })
+        ));
+    }
+
+    #[test]
+    fn direct_page_one_decode_checks_commit_and_page_metadata() {
+        let pack = sample_pack();
+        let (locator, mut decoded) = decoded_page_one_chunk(&pack);
+        let record_offset = locator.page_offset() as usize - PACK_RECORD_HEADER_SIZE_V1;
+
+        decoded[record_offset..record_offset + 8].copy_from_slice(&2u64.to_be_bytes());
+        let (manifest, compressed) = manifest_for_chunk(&pack, &decoded, locator.page_offset());
+        assert!(matches!(
+            decode_page_one_v1(&manifest, &compressed),
+            Err(FormatError::LineageMismatch {
+                field: "page-one commit sequence"
+            })
+        ));
+
+        decoded[record_offset..record_offset + 8].copy_from_slice(&1u64.to_be_bytes());
+        decoded[record_offset + 16..record_offset + 20].copy_from_slice(&2u32.to_be_bytes());
+        let (manifest, compressed) = manifest_for_chunk(&pack, &decoded, locator.page_offset());
+        assert!(matches!(
+            decode_page_one_v1(&manifest, &compressed),
+            Err(FormatError::InvalidPackBytes {
+                section: "record",
+                reason: "page-one locator does not reference page one"
+            })
+        ));
+    }
+
+    #[test]
+    fn direct_page_one_decode_checks_record_header_and_bounds() {
+        let pack = sample_pack();
+        let (locator, mut decoded) = decoded_page_one_chunk(&pack);
+        let record_offset = locator.page_offset() as usize - PACK_RECORD_HEADER_SIZE_V1;
+        decoded[record_offset + 24] = 1;
+        let (manifest, compressed) = manifest_for_chunk(&pack, &decoded, locator.page_offset());
+        assert!(matches!(
+            decode_page_one_v1(&manifest, &compressed),
+            Err(FormatError::InvalidPackBytes {
+                section: "record",
+                reason: "reserved bytes are nonzero"
+            })
+        ));
+
+        let (original_locator, compressed) = page_one_chunk(&pack);
+        let invalid_locator = PageLocatorV1::new(
+            original_locator.pack_sha256(),
+            original_locator.commit_seq(),
+            original_locator.chunk_range(),
+            original_locator.chunk_sha256(),
+            original_locator.chunk_uncompressed_size(),
+            0,
+        )
+        .unwrap();
+        let manifest = sample_manifest(&pack, invalid_locator);
+        assert!(matches!(
+            decode_page_one_v1(&manifest, &compressed),
+            Err(FormatError::InvalidPackBytes {
+                section: "record",
+                reason: "page-one offset precedes its record header"
+            })
+        ));
     }
 
     #[test]

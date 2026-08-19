@@ -610,7 +610,7 @@
       {"id":"TS-002","phase":"foundation","title":"Implement the indexed, chunk-verifiable pack codec","estimate":"3–5 days","depends_on":["TS-001"],"status":"complete"},
       {"id":"TS-003","phase":"foundation","title":"Implement RemoteStore and CAS conformance","estimate":"2–4 days","depends_on":["TS-001"],"status":"complete"},
       {"id":"TS-004","phase":"read","title":"Publish and fully materialize an initial snapshot","estimate":"2–4 days","depends_on":["TS-002","TS-003"],"status":"complete"},
-      {"id":"TS-005","phase":"read","title":"Implement lazy DatabaseStorage and its async completion bridge","estimate":"4–7 days","depends_on":["TS-004"]},
+      {"id":"TS-005","phase":"read","title":"Implement lazy DatabaseStorage and its async completion bridge","estimate":"4–7 days","depends_on":["TS-004"],"status":"complete"},
       {"id":"TS-006","phase":"read","title":"Add miss coalescing and adaptive hydration","estimate":"3–5 days","depends_on":["TS-005"]},
       {"id":"TS-007","phase":"write","title":"Capture committed WAL transactions into a durable spool","estimate":"4–6 days","depends_on":["TS-002","TS-004"]},
       {"id":"TS-008","phase":"write","title":"Publish packs with CAS and remote-durable tickets","estimate":"3–5 days","depends_on":["TS-003","TS-007"]},
@@ -1113,8 +1113,8 @@ for frame_no in cursor.next_frame..=state.max_frame {
         </ol>
 
         <div class="progress-shell">
-          <div class="progress-meta"><span>Local planning checklist</span><span id="progress-label">5 / 12 tasks</span></div>
-          <progress class="progress-track" id="progress-track" max="12" value="5">5 of 12 tasks</progress>
+          <div class="progress-meta"><span>Local planning checklist</span><span id="progress-label">6 / 12 tasks</span></div>
+          <progress class="progress-track" id="progress-track" max="12" value="6">6 of 12 tasks</progress>
         </div>
         <div class="filters" role="group" aria-label="Filter roadmap tasks">
           <button type="button" data-filter="all" aria-pressed="true">All tasks</button>
@@ -1172,8 +1172,8 @@ for frame_no in cursor.next_frame..=state.max_frame {
             </div>
           </details>
 
-          <details class="task" data-phase="read" data-task="TS-005" open>
-            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-005 complete"><span class="task-id">TS-005</span><span class="task-title">Implement lazy DatabaseStorage and its async completion bridge</span><span class="task-estimate">4–7 days</span><span class="task-phase">read path</span></summary>
+          <details class="task" data-phase="read" data-task="TS-005" data-status="complete" open>
+            <summary><input class="task-check" type="checkbox" aria-label="Mark TS-005 complete" checked><span class="task-id">TS-005</span><span class="task-title">Implement lazy DatabaseStorage and its async completion bridge</span><span class="task-estimate">4–7 days</span><span class="task-phase">read path</span></summary>
             <div class="task-content">
               <div><h4>Work</h4><ul><li>Pin <code>HEAD</code>/manifest, prefetch page one, and create manifest-scoped cache state.</li><li>Implement all <code>DatabaseStorage</code> methods with 1-based Turso page indexing and local-only writes.</li><li>Bridge object_store futures to pending Turso completions without blocking.</li><li>Use <code>Database::open_with_flags_async</code> and drive I/O during schema loading.</li></ul></div>
               <div><h4>Acceptance</h4><ul><li>A database with no local image can execute representative point queries.</li><li>Repeated reads of a hydrated page perform no remote GET.</li><li>Concurrent cancellation/error paths complete exactly once and leak no waiters.</li><li>Remote corruption is detected before the page reaches Turso.</li><li>Checkpoint writes do not publish or invalidate the pinned remote view.</li></ul></div>
