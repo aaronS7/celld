@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en" data-document-kind="celld-pool-implementation-plan">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A detailed, human- and agent-readable implementation plan for scaling a celld Durable Object execution pool on exe.dev with celldctl.">
+  <meta name="theme-color" content="#11281f">
+  <title>celld pool · implementation plan</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f4f6ef; --panel: #fffef9; --ink: #17231f; --muted: #5d6a64;
+      --dark: #11281f; --green: #287653; --lime: #c9f26b; --blue: #286c8a;
+      --green-soft: #dff2e5; --blue-soft: #dfedf4; --amber: #976019;
+      --amber-soft: #f7e8ce; --red: #9e4139; --red-soft: #f6dfdc;
+      --line: rgb(23 35 31 / 16%); --shadow: 0 17px 48px rgb(17 40 31 / 8%);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --serif: Georgia, "Times New Roman", serif; --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; color: var(--ink); background: radial-gradient(circle at 8% 1%, rgb(201 242 107 / 20%), transparent 28rem), radial-gradient(circle at 95% 12%, rgb(40 108 138 / 10%), transparent 30rem), var(--paper); font: 16px/1.62 var(--sans); }
+    a { color: var(--blue); text-underline-offset: .18em; } a:hover { color: var(--green); }
+    code { font-family: var(--mono); } :not(pre) > code { padding: .1rem .3rem; border-radius: .28rem; background: rgb(23 35 31 / 7%); font-size: .9em; }
+    pre { margin: .82rem 0 0; padding: 1rem 1.1rem; overflow: auto; border-radius: .7rem; color: #effff3; background: var(--dark); font: .81rem/1.58 var(--mono); white-space: pre-wrap; }
+    .skip-link { position: fixed; top: .5rem; left: .5rem; z-index: 50; transform: translateY(-180%); padding: .55rem .8rem; color: var(--dark); background: var(--lime); } .skip-link:focus { transform: none; }
+    .wrap { width: min(1160px, calc(100% - 2rem)); margin-inline: auto; }
+    header { position: relative; overflow: hidden; padding: 4.8rem 0 3.5rem; color: white; background: linear-gradient(rgb(255 255 255 / 4%) 1px, transparent 1px), linear-gradient(90deg, rgb(255 255 255 / 4%) 1px, transparent 1px), linear-gradient(126deg, #0d2119, #173b2c 58%, #245f45); background-size: 3rem 3rem, 3rem 3rem, auto; }
+    header::after { position: absolute; right: -9rem; bottom: -15rem; width: 38rem; height: 38rem; border: 5rem solid rgb(201 242 107 / 9%); border-radius: 50%; content: ""; }
+    .eyebrow, .kicker, .task-id { display: block; margin: 0 0 .72rem; color: var(--green); font: 820 .73rem/1.2 var(--mono); letter-spacing: .13em; text-transform: uppercase; } header .eyebrow { color: #78e39d; }
+    h1, h2 { font-family: var(--serif); font-weight: 500; } h1 { max-width: 1000px; margin: 0; font-size: clamp(3rem, 7vw, 6.3rem); line-height: .94; letter-spacing: -.055em; } h1 span { color: var(--lime); }
+    .hero-copy { max-width: 900px; margin: 1.4rem 0 0; color: #dceddf; font-size: clamp(1.03rem, 2vw, 1.18rem); }
+    .pills, .actions { display: flex; flex-wrap: wrap; gap: .62rem; } .pills { margin: 1.45rem 0 0; padding: 0; list-style: none; } .pills li { padding: .4rem .68rem; border: 1px solid rgb(255 255 255 / 25%); border-radius: 999px; background: rgb(255 255 255 / 8%); font-size: .88rem; } .pills b { color: var(--lime); }
+    .actions { position: relative; z-index: 2; margin-top: 1.45rem; } .button, button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.55rem; padding: .58rem .85rem; border: 1px solid currentColor; border-radius: .52rem; color: inherit; background: transparent; font: inherit; font-weight: 760; text-decoration: none; cursor: pointer; } header .button, header button { color: white; border-color: rgb(255 255 255 / 48%); } header .primary { color: var(--dark); border-color: var(--lime); background: var(--lime); }
+    button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid var(--lime); outline-offset: 3px; }
+    nav { position: sticky; top: 0; z-index: 20; border-bottom: 1px solid var(--line); background: rgb(244 246 239 / 94%); backdrop-filter: blur(14px); } nav .wrap { display: flex; gap: 1.05rem; overflow-x: auto; } nav a { padding: .82rem 0; color: var(--muted); font-size: .81rem; font-weight: 780; text-decoration: none; white-space: nowrap; }
+    main { padding-bottom: 5rem; } section { padding-top: 4.15rem; scroll-margin-top: 3.6rem; }
+    h2 { max-width: 950px; margin: 0; font-size: clamp(2.15rem, 4.2vw, 3.7rem); line-height: 1.03; letter-spacing: -.04em; } h3 { margin: 0 0 .45rem; font-size: 1.08rem; } h4 { margin: .9rem 0 .35rem; } p { margin: .58rem 0; } ul, ol { margin-top: .55rem; }
+    .intro { max-width: 910px; margin: .9rem 0 1.5rem; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; } .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .card, .callout, .table-shell, .task, .contract { border: 1px solid var(--line); border-radius: .82rem; background: var(--panel); box-shadow: var(--shadow); }
+    .card { padding: 1.2rem 1.25rem; } .card p { color: var(--muted); } .label { display: block; margin-bottom: .5rem; color: var(--green); font: 800 .72rem/1.2 var(--mono); letter-spacing: .09em; text-transform: uppercase; }
+    .callout { padding: 1.25rem 1.35rem; } .callout.warning { border-left: .38rem solid var(--amber); background: linear-gradient(90deg, var(--amber-soft), var(--panel) 43%); } .callout.danger { border-left: .38rem solid var(--red); background: linear-gradient(90deg, var(--red-soft), var(--panel) 43%); } .callout.good { border-left: .38rem solid var(--green); background: linear-gradient(90deg, var(--green-soft), var(--panel) 43%); } .callout.info { border-left: .38rem solid var(--blue); background: linear-gradient(90deg, var(--blue-soft), var(--panel) 43%); }
+    .table-shell { overflow-x: auto; } table { width: 100%; min-width: 760px; border-collapse: collapse; } th, td { padding: .82rem .9rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; } th { color: var(--muted); background: #f1f3ed; font-size: .76rem; letter-spacing: .07em; text-transform: uppercase; } tr:last-child td { border-bottom: 0; }
+    .status { display: inline-flex; padding: .22rem .5rem; border-radius: 999px; font: 800 .69rem var(--mono); text-transform: uppercase; white-space: nowrap; } .status.current { color: var(--green); background: var(--green-soft); } .status.planned { color: var(--blue); background: var(--blue-soft); } .status.gate { color: var(--amber); background: var(--amber-soft); } .status.blocked { color: var(--red); background: var(--red-soft); }
+    .task { margin-top: .9rem; overflow: hidden; } .task summary { display: grid; grid-template-columns: 6.2rem minmax(0, 1fr) auto; gap: .8rem; align-items: center; padding: 1rem 1.1rem; cursor: pointer; } .task summary::marker { color: var(--green); } .task summary h3 { margin: 0; } .task-id { margin: 0; } .task-body { padding: 0 1.2rem 1.2rem; border-top: 1px solid var(--line); } .task-body .grid { margin-top: 1rem; } .task-body .card { box-shadow: none; }
+    .contract { padding: 1.25rem 1.35rem; } .contract dl { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: .46rem 1rem; margin: 0; } .contract dt { color: var(--muted); font-weight: 750; } .contract dd { margin: 0; overflow-wrap: anywhere; }
+    footer { padding: 2rem 0 3rem; border-top: 1px solid var(--line); color: var(--muted); } .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 40; transform: translateY(150%); padding: .7rem .9rem; border-radius: .5rem; color: white; background: var(--dark); transition: transform .18s ease; } .toast.show { transform: none; }
+    @media (max-width: 900px) { .grid, .grid.two { grid-template-columns: 1fr 1fr; } .task summary { grid-template-columns: 5.3rem minmax(0, 1fr); } .task summary .status { grid-column: 2; justify-self: start; } }
+    @media (max-width: 650px) { .grid, .grid.two { grid-template-columns: 1fr; } .contract dl { grid-template-columns: 1fr; } .contract dd { margin-bottom: .5rem; } h1 { font-size: clamp(2.7rem, 15vw, 4.5rem); } }
+    @media print { nav, .actions, .toast { display: none !important; } body { background: white; } details.task:not([open]) > *:not(summary) { display: block; } .card, .callout, .table-shell, .task, .contract { break-inside: avoid; box-shadow: none; } a { color: inherit; } }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "name": "celld pool implementation plan",
+    "description": "An implementation and operations plan for scaling celld on exe.dev using the current celldctl as a foundation.",
+    "dateModified": "2026-08-20",
+    "version": "1.0.0"
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema_version": "1.0.0",
+    "document_kind": "celld_pool_implementation_plan",
+    "title": "celld pool implementation plan on exe.dev",
+    "status": "proposed",
+    "last_verified": "2026-08-20",
+    "objective": "Create an elastic, version-consistent celld pool whose remaining capacity meets the target workload after the declared node failure, without exposing the internal listener or weakening single-owner Durable Object semantics.",
+    "scope": {
+      "in": [
+        "exe.dev VM inventory and documented provisioning flow",
+        "encrypted overlay connectivity",
+        "celld artifact pinning and service installation",
+        "shared fleet bucket and deployment",
+        "public and internal listener separation",
+        "capacity limits, scale-out, drain, compatible rolling maintenance, diagnostics, and rollback gates",
+        "celldctl roadmap required to automate the process safely"
+      ],
+      "out": [
+        "JetStream server bootstrap and peer movement, which are in NATS-JETSTREAM-POOL-PLAN.html",
+        "application-level sharding design for a specific Durable Object class",
+        "claims of independent exe.dev availability zones or hosts",
+        "automatic public exposure or credential issuance"
+      ]
+    },
+    "current_evidence": {
+      "installed_celld_version": "0.1.0",
+      "source_celld_version": "0.2.1",
+      "upgrade_boundary": "v0.1.0 to v0.2.x requires a full-fleet stop and must not be rolling or mixed.",
+      "celldctl_implemented": [
+        "fleet init NAME --bucket S3_URI [--endpoint URL] [--region REGION]",
+        "fleet add-node FLEET NODE --target SSH_TARGET --advertise HOST:PORT [--supervisor systemd|docker|external]",
+        "fleet validate FLEET",
+        "fleet show FLEET",
+        "fleet exec FLEET NODE -- COMMAND"
+      ],
+      "celldctl_not_implemented": [
+        "exe.dev provisioning",
+        "role-aware inventory",
+        "artifact distribution and checksum enforcement",
+        "bounded parallel apply",
+        "fleet-wide status or diagnose",
+        "drain and rollout pacing",
+        "automatic load-balancer registration"
+      ]
+    },
+    "external_dependencies": [
+      {
+        "id": "EXT-NATS-RUNTIME",
+        "status": "required",
+        "description": "A qualified JetStream endpoint, reconciled R3 queue resources, and restricted runtime credentials from NATS-JETSTREAM-POOL-PLAN.html."
+      }
+    ],
+    "node_contract": {
+      "shared": [
+        "one selected celld release and SHA-256 checksum",
+        "fleet bucket URI, endpoint, region, and deployment generation",
+        "queue backend, namespace, NATS seed set, replica policy, and operator ceilings",
+        "security policy, public listener port, and service-manager stop budget"
+      ],
+      "unique": [
+        "celldctl node name and SSH target",
+        "overlay address and CELLD_ADVERTISE value",
+        "node-local CELLD_WATCH path",
+        "runtime credential identity where per-node NATS users are issued",
+        "machine identity and telemetry labels"
+      ],
+      "secret_policy": "Fleet inventory stores no bucket or NATS secrets. Each VM obtains credentials from a restricted environment file, workload identity, or secret delivery system."
+    },
+    "invariants": [
+      "Every node in one fleet uses the same conditional-write-capable bucket and deployment.",
+      "Every active cell has one fenced owner; adding nodes does not split one cell across nodes.",
+      "CELLD_INTERNAL_ADDR and CELLD_ADVERTISE remain reachable only on the encrypted overlay.",
+      "Adding a node requires no celld join command and does not rebalance resident cells automatically.",
+      "One-node maintenance is not started until the previous drain completed and every node reports restoring=0.",
+      "Service-manager stop timeout exceeds celld queue shutdown grace and cell-drain budget.",
+      "No rollout crosses the documented v0.1-to-v0.2 incompatible boundary."
+    ],
+    "capacity_model": {
+      "formula": "(node_count - tolerated_failed_nodes) * measured_safe_capacity_per_node >= peak_demand",
+      "dimensions": [
+        "resident cells and CELLD_MAX_RESIDENT_CELLS",
+        "process RSS and CELLD_MAX_RSS_MB",
+        "loaded workers and CELLD_MAX_LOADED_WORKERS",
+        "cold activations and CELLD_ACTIVATIONS",
+        "stateless concurrency, queue handlers, and admission waits",
+        "local cache and disk",
+        "fleet-bucket request latency and throughput"
+      ],
+      "non_solution": "Adding nodes does not accelerate one hot Durable Object; shard the application keyspace or redesign that object boundary."
+    },
+    "celldctl_roadmap": [
+      {
+        "id": "CTL-001",
+        "command": "fleet provision-exe",
+        "status": "planned",
+        "requirements": ["wrap only documented ssh exe.dev new options", "support --plan and --json", "require explicit names and resource sizes", "never inject long-lived secrets into command output"]
+      },
+      {
+        "id": "CTL-002",
+        "command": "fleet apply",
+        "status": "planned",
+        "requirements": ["verify artifact SHA-256", "bounded parallelism", "idempotent service/config install", "redacted results", "stop on version mismatch"]
+      },
+      {
+        "id": "CTL-003",
+        "command": "fleet status and fleet diagnose",
+        "status": "planned",
+        "requirements": ["bounded parallel read-only checks", "stable JSON", "per-node version and checksum", "listener, bucket, peer, NATS, and restore-state evidence"]
+      },
+      {
+        "id": "CTL-004",
+        "command": "fleet drain and fleet rollout",
+        "status": "planned",
+        "requirements": ["max_unavailable=1 default", "SIGTERM or release-coupled operator API", "wait for drain and restoring=0", "health gate before next node", "explicit incompatible-upgrade refusal"]
+      }
+    ],
+    "phases": [
+      {
+        "id": "C-000",
+        "title": "Freeze release and topology contracts",
+        "status": "ready",
+        "depends_on": [],
+        "tasks": [
+          "Select one celld version and produce a release artifact plus SHA-256 manifest.",
+          "Declare failure budget F, workload SLOs, object-store provider, fleet bucket, NATS namespace, overlay DNS convention, and public ingress model.",
+          "Record the v0.1-to-v0.2 full-stop migration and rollback limitations."
+        ],
+        "acceptance": [
+          "No selected node can report a different version or checksum.",
+          "The topology document does not claim unproven exe.dev failure-domain separation."
+        ]
+      },
+      {
+        "id": "C-100",
+        "title": "Extend celldctl safely",
+        "status": "ready",
+        "depends_on": ["C-000"],
+        "tasks": [
+          "Keep schema-v1 fleet inventory readable and add role/release/capacity metadata through a backward-compatible schema migration.",
+          "Implement plan-first exe.dev provisioning, idempotent artifact apply, bounded status/diagnose, drain, and rollout commands.",
+          "Add structured results, concurrency bounds, exact target selection, timeout handling, and secret redaction tests."
+        ],
+        "acceptance": [
+          "Every mutation has a dry-run or plan view and an explicit target set.",
+          "A failed node cannot silently allow rollout to continue.",
+          "Existing fleet init/add-node/validate/show/exec workflows remain compatible."
+        ]
+      },
+      {
+        "id": "C-200",
+        "title": "Provision and secure exe.dev nodes",
+        "status": "ready",
+        "depends_on": ["C-000"],
+        "tasks": [
+          "Create explicitly named and sized VMs using documented exe.dev new options and production tags.",
+          "Enroll each VM in the encrypted overlay and enforce ACLs for peer, operator, object-store, and NATS paths.",
+          "Configure the exe.dev HTTPS proxy only for the celld public listener; keep the internal listener bound to the overlay address.",
+          "Install the pinned artifact, restricted environment file, persistent CELLD_WATCH directory, telemetry, and systemd unit."
+        ],
+        "acceptance": [
+          "The internal listener is unreachable from the public internet.",
+          "Each VM reports the approved artifact checksum and has persistent local work storage.",
+          "No secret appears in celldctl inventory or process URLs."
+        ]
+      },
+      {
+        "id": "C-300",
+        "title": "Bootstrap and validate the pool",
+        "status": "ready",
+        "depends_on": ["C-200", "EXT-NATS-RUNTIME"],
+        "tasks": [
+          "Initialize fleet inventory and add every celld node with its SSH target and overlay advertise address.",
+          "Start nodes against the same bucket, deployment, queue namespace, and runtime-only NATS resources.",
+          "Run manifest validation, per-node celld diagnose, peer reachability checks, health checks, and a Durable Object ownership/takeover smoke test."
+        ],
+        "acceptance": [
+          "All live leases name safe overlay addresses and compatible peer protocols.",
+          "Bucket conditional writes, restore, and fencing work from every node.",
+          "The pool processes HTTP, alarms, and queue work without ownership overlap."
+        ]
+      },
+      {
+        "id": "C-400",
+        "title": "Qualify capacity and single-node failure",
+        "status": "ready",
+        "depends_on": ["C-300"],
+        "tasks": [
+          "Measure every capacity dimension under representative object, HTTP, alarm, and queue load.",
+          "Set resident-cell, RSS, loaded-worker, activation, local-cache, and shutdown bounds from evidence.",
+          "Remove one node abruptly and one node gracefully; verify correctness, remaining SLO, queue redelivery, and object takeover.",
+          "Exercise overlay partition and object-store impairment without accepting dual ownership."
+        ],
+        "acceptance": [
+          "Capacity after F failures remains above peak demand with declared headroom.",
+          "A hot single object is identified as a sharding concern rather than hidden by aggregate pool results.",
+          "No acknowledged durable write is lost under the supported configuration."
+        ]
+      },
+      {
+        "id": "C-500",
+        "title": "Automate scale-out and maintenance",
+        "status": "ready",
+        "depends_on": ["C-100", "C-400"],
+        "tasks": [
+          "Add nodes with plan, provision, overlay, apply, diagnose, and ingress-registration gates.",
+          "Use ordinary graceful handoff to redistribute resident cells only when needed; do not promise automatic rebalance.",
+          "Roll compatible releases one node at a time and wait for health plus restoring=0 before advancing.",
+          "Retain the prior artifact but reject rollback when the older reader cannot consume formats written by the newer fleet."
+        ],
+        "acceptance": [
+          "Scale-out is idempotent and an already-enrolled node is not recreated.",
+          "max_unavailable never exceeds one during a compatible rollout.",
+          "The 0.1-to-0.2 boundary is forced into a separate full-stop runbook."
+        ]
+      }
+    ],
+    "release_gates": [
+      {"id": "CG-01", "condition": "Artifact version and checksum are identical on all nodes."},
+      {"id": "CG-02", "condition": "Every node passes bucket conditional-write, peer reachability, and compatible-protocol diagnostics."},
+      {"id": "CG-03", "condition": "The private listener and operator API are unreachable from public paths."},
+      {"id": "CG-04", "condition": "Peak workload meets SLO with the declared failed-node count removed."},
+      {"id": "CG-05", "condition": "Graceful drain finishes inside the service-manager stop timeout and every node returns to restoring=0."},
+      {"id": "CG-06", "condition": "Object takeover and queue redelivery tests prove at-least-once behavior without concurrent cell ownership."}
+    ],
+    "commands": {
+      "implemented_examples": [
+        "celldctl fleet init production-celld --bucket s3://BUCKET --endpoint https://OBJECT_STORE --region REGION",
+        "celldctl fleet add-node production-celld celld-01 --target SSH_TARGET --advertise OVERLAY_HOST:8081 --supervisor systemd",
+        "celldctl fleet validate production-celld",
+        "celldctl fleet show production-celld",
+        "celldctl fleet exec production-celld celld-01 -- sudo systemctl status celld --no-pager"
+      ],
+      "planned_not_implemented": [
+        "celldctl fleet provision-exe production-celld --role celld --count N --plan",
+        "celldctl fleet apply production-celld --artifact PATH --sha256 DIGEST --max-parallel 2",
+        "celldctl fleet diagnose production-celld --all --json",
+        "celldctl fleet rollout production-celld --artifact PATH --sha256 DIGEST --max-unavailable 1"
+      ]
+    },
+    "related_documents": [
+      {"kind": "overview", "href": "CELLD-NATS-POOL-ARCHITECTURE.html"},
+      {"kind": "nats_pool_plan", "href": "NATS-JETSTREAM-POOL-PLAN.html"}
+    ],
+    "sources": [
+      {"title": "celld operations README", "href": "../README.md"},
+      {"title": "celld limitations", "href": "../limitations.md"},
+      {"title": "celld security", "href": "../security.md"},
+      {"title": "celld fencing", "href": "../fencing.md"},
+      {"title": "exe.dev new command", "href": "https://exe.dev/docs/cli-new.md"},
+      {"title": "exe.dev resize command", "href": "https://exe.dev/docs/cli-resize.md"},
+      {"title": "exe.dev HTTP proxy", "href": "https://exe.dev/docs/proxy.md"},
+      {"title": "exe.dev cross-VM networking", "href": "https://exe.dev/docs/faq/cross-vm-networking.md"}
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to implementation plan</a>
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">Architecture set · celld pool</p>
+      <h1>Scale execution. <span>Preserve ownership.</span></h1>
+      <p class="hero-copy">
+        A staged plan for turning the existing celldctl fleet inventory into a
+        safe exe.dev provisioning and rollout workflow—without pretending one
+        hot Durable Object can be parallelized across the pool.
+      </p>
+      <ul class="pills" aria-label="Document metadata">
+        <li><b>Status</b> proposed</li><li><b>Verified</b> <time datetime="2026-08-20">2026-08-20</time></li>
+        <li><b>Current binary</b> 0.1.0</li><li><b>Source</b> 0.2.1</li>
+      </ul>
+      <div class="actions">
+        <a class="button primary" href="CELLD-NATS-POOL-ARCHITECTURE.html">Architecture overview</a>
+        <a class="button" href="NATS-JETSTREAM-POOL-PLAN.html">NATS pool plan</a>
+        <button type="button" data-copy-plan>Copy agent JSON</button><button type="button" data-print>Print</button>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Plan sections"><div class="wrap">
+    <a href="#outcome">Outcome</a><a href="#current">Current boundary</a><a href="#contract">Node contract</a>
+    <a href="#capacity">Capacity</a><a href="#ctl-roadmap">celldctl roadmap</a><a href="#exe">exe.dev</a>
+    <a href="#bootstrap">Bootstrap</a><a href="#scale">Scale + drain</a><a href="#tasks">Tasks</a>
+    <a href="#gates">Gates</a><a href="#agent-handoff">Agent handoff</a>
+  </div></nav>
+
+  <main id="main" class="wrap">
+    <section id="outcome">
+      <p class="kicker">01 · desired outcome</p>
+      <h2>An elastic celld pool with explicit limits and one-owner correctness.</h2>
+      <p class="intro">Every node runs the same release and deployment, joins through the same fleet bucket, advertises a unique private address, and has enough collective reserve to absorb the declared node failure.</p>
+      <div class="grid">
+        <article class="card"><span class="label">join model</span><h3>Same bucket, no join RPC</h3><p>A node becomes part of the fleet by using the same bucket and deployment. Ownership and live-node records are discovered there.</p></article>
+        <article class="card"><span class="label">placement model</span><h3>Traffic-driven placement</h3><p>New or released cells land on nodes with capacity. Adding a node does not migrate already resident cells.</p></article>
+        <article class="card"><span class="label">correctness model</span><h3>Fenced single ownership</h3><p>One active owner runs a Durable Object cell. More nodes increase aggregate cells and handlers, not one cell's execution lanes.</p></article>
+      </div>
+      <div class="callout danger" style="margin-top:1rem"><strong>Hard prerequisite:</strong> choose one artifact before provisioning. Installed <code>celld 0.1.0</code> and checked-out <code>0.2.1</code> cannot form a rolling mixed fleet. The v0.1-to-v0.2 migration is a planned full-fleet stop.</div>
+    </section>
+
+    <section id="current">
+      <p class="kicker">02 · current celldctl boundary</p>
+      <h2>Useful inventory exists; orchestration does not yet.</h2>
+      <p class="intro">The current shell tool validates a schema-v1 fleet directory and executes one command on one SSH target. Build on that foundation, but keep implemented and proposed commands visibly separate.</p>
+      <div class="table-shell" role="region" aria-label="celldctl capability table" tabindex="0"><table>
+        <thead><tr><th>Capability</th><th>Interface</th><th>Status</th><th>Operational meaning</th></tr></thead>
+        <tbody>
+          <tr><td>Create inventory</td><td><code>fleet init</code></td><td><span class="status current">implemented</span></td><td>Stores bucket metadata; no VM is created.</td></tr>
+          <tr><td>Add node record</td><td><code>fleet add-node</code></td><td><span class="status current">implemented</span></td><td>Stores SSH target, advertise address, and supervisor; no service is installed.</td></tr>
+          <tr><td>Validate / show</td><td><code>fleet validate</code>, <code>fleet show</code></td><td><span class="status current">implemented</span></td><td>Checks local inventory shape; it is not a live health test.</td></tr>
+          <tr><td>Run one remote command</td><td><code>fleet exec FLEET NODE -- …</code></td><td><span class="status current">implemented</span></td><td>Uses ordinary OpenSSH for one exact node.</td></tr>
+          <tr><td>Provision / apply / status</td><td>planned interfaces</td><td><span class="status planned">roadmap</span></td><td>Needs plan mode, idempotency, bounded parallelism, checksums, JSON, and redaction.</td></tr>
+          <tr><td>Drain / rollout</td><td>planned interfaces</td><td><span class="status planned">roadmap</span></td><td>Needs release-aware safety gates and one-node pacing.</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section id="contract">
+      <p class="kicker">03 · node contract</p>
+      <h2>Keep fleet identity shared and machine identity unique.</h2>
+      <div class="grid two">
+        <article class="card"><span class="label">identical on every node</span><ul><li>celld version and artifact checksum</li><li><code>CELLD_BUCKET</code>, endpoint, region, and deployment</li><li>queue backend, namespace, R3 policy, and NATS seed set</li><li>capacity policy and service-manager drain timeout</li><li>security and telemetry policy</li></ul></article>
+        <article class="card"><span class="label">unique per node</span><ul><li>celldctl name and SSH target</li><li>overlay IP/DNS and <code>CELLD_ADVERTISE</code></li><li>node-local persistent <code>CELLD_WATCH</code></li><li>machine and telemetry identity</li><li>preferably, a separately revocable NATS runtime user</li></ul></article>
+      </div>
+      <div class="callout warning" style="margin-top:1rem"><strong>Secret boundary:</strong> the fleet manifest must not contain bucket credentials, NATS credentials, private keys, or environment-file contents. Install mode <code>0600</code>/<code>0640</code> node-local files or use workload identity.</div>
+    </section>
+
+    <section id="capacity">
+      <p class="kicker">04 · capacity model</p>
+      <h2>Size for peak load after failure, not average load before it.</h2>
+      <div class="callout info"><strong>Planning equation:</strong> <code>(N − F) × measured safe capacity per node ≥ peak demand</code>. Use the minimum safe result across all constrained dimensions; do not collapse them into a single “requests per second” number.</div>
+      <div class="grid" style="margin-top:1rem">
+        <article class="card"><span class="label">residency + memory</span><h3>Cells are long lived</h3><p>Measure resident cell count, in-use bytes, RSS, pressure shedding, outbound WebSocket residency, and cold-restore cost. Set <code>CELLD_MAX_RESIDENT_CELLS</code> and <code>CELLD_MAX_RSS_MB</code>.</p></article>
+        <article class="card"><span class="label">activation + workers</span><h3>Cold work has a queue</h3><p>Measure activation waits, loaded-worker admission, isolate occupancy, HTTP latency, and queue-handler duration. Bound <code>CELLD_ACTIVATIONS</code> and <code>CELLD_MAX_LOADED_WORKERS</code>.</p></article>
+        <article class="card"><span class="label">external dependencies</span><h3>Nodes share bottlenecks</h3><p>Track bucket latency/rate limits, NATS publish ACK latency, consumer ACK-pending, local disk/cache, and overlay loss. More celld nodes can amplify a shared bottleneck.</p></article>
+      </div>
+      <div class="table-shell" role="region" aria-label="Scale trigger table" tabindex="0" style="margin-top:1rem"><table>
+        <thead><tr><th>Observed limit</th><th>First response</th><th>Do not assume</th></tr></thead>
+        <tbody>
+          <tr><td>High aggregate RSS or resident-cell admission waits</td><td>Add measured celld capacity; optionally drain sticky residency gradually.</td><td>One hot cell becomes parallel.</td></tr>
+          <tr><td>Cold activation or stateless admission waits</td><td>Tune proven concurrency and add nodes while watching object-store load.</td><td>Unlimited activations improve latency.</td></tr>
+          <tr><td>Queue backlog with healthy NATS</td><td>Add celld consumer workers and tune handler concurrency/idempotency.</td><td>A low shared <code>MaxAckPending</code> will feed every worker.</td></tr>
+          <tr><td>High NATS stream-leader CPU or publish latency</td><td>Shard the logical queue; follow the NATS plan.</td><td>Adding celld nodes or idle NATS followers speeds one leader.</td></tr>
+          <tr><td>One Durable Object at its CPU/event limit</td><td>Partition the application keyspace or redesign the object.</td><td>Fleet scale-out changes single-owner semantics.</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section id="ctl-roadmap">
+      <p class="kicker">05 · celldctl roadmap</p>
+      <h2>Add orchestration as small, auditable layers.</h2>
+      <p class="intro">The names below define a proposed contract; they are intentionally not presented as runnable current commands.</p>
+      <div class="grid two">
+        <article class="card"><span class="label">CTL-001 · planned</span><h3><code>fleet provision-exe</code></h3><p>Wrap documented <code>ssh exe.dev new</code> arguments, require exact names/sizes/tags, emit JSON, support <code>--plan</code>, and never transport durable secrets.</p></article>
+        <article class="card"><span class="label">CTL-002 · planned</span><h3><code>fleet apply</code></h3><p>Install a checksum-pinned artifact, environment template, and service unit idempotently with bounded parallelism and version mismatch refusal.</p></article>
+        <article class="card"><span class="label">CTL-003 · planned</span><h3><code>fleet status|diagnose</code></h3><p>Fan out read-only checks with stable JSON: version, checksum, service state, listener scope, bucket probe, peer protocol, queue readiness, and restore counters.</p></article>
+        <article class="card"><span class="label">CTL-004 · planned</span><h3><code>fleet drain|rollout</code></h3><p>Default to one unavailable node, initiate graceful handoff, wait for exit/health and fleet-wide <code>restoring=0</code>, and refuse incompatible release boundaries.</p></article>
+      </div>
+      <div class="callout good" style="margin-top:1rem"><strong>Keep the current primitives:</strong> schema-v1 inventories and <code>fleet exec</code> remain valuable escape hatches. Migrate the schema compatibly and make higher-level commands call testable library functions rather than duplicating SSH behavior.</div>
+    </section>
+
+    <section id="exe">
+      <p class="kicker">06 · exe.dev provisioning</p>
+      <h2>Use documented VM operations and an explicit overlay.</h2>
+      <p class="intro">The values below are placeholders. Node size and count must come from the capacity gate; the commands show the documented shape, not a recommended production size.</p>
+      <pre><code># Create one explicitly named node. Repeat with unique names.
+ssh exe.dev new \
+  --name=celld-01 \
+  --cpu=&lt;VCPU_COUNT&gt; \
+  --memory=&lt;MEMORY_SIZE&gt; \
+  --disk=&lt;DISK_SIZE&gt; \
+  --tag=celld,production \
+  --json
+
+# Later vertical growth; exe.dev documents disk growth, not shrink.
+ssh exe.dev resize celld-01 \
+  --cpu=&lt;VCPU_COUNT&gt; \
+  --memory=&lt;MEMORY_SIZE&gt; \
+  --disk=&lt;LARGER_TOTAL_DISK&gt;
+
+# Point the HTTPS proxy at the public Worker listener.
+ssh exe.dev share port celld-01 8080
+
+# Public exposure is a separate, deliberate decision.
+ssh exe.dev share set-public celld-01</code></pre>
+      <div class="callout warning" style="margin-top:1rem"><strong>Networking:</strong> exe.dev documents that account VMs are isolated and do not share a private network. Enroll the VM in Tailscale or WireGuard before starting celld. Bind <code>CELLD_INTERNAL_ADDR</code> to that overlay address and do not route it through the public proxy.</div>
+    </section>
+
+    <section id="bootstrap">
+      <p class="kicker">07 · bootstrap runbook</p>
+      <h2>Install, inventory, then prove live membership.</h2>
+      <h3>1. Establish the inventory with current commands</h3>
+      <pre><code>celldctl fleet init production-celld \
+  --bucket s3://&lt;FLEET_BUCKET&gt; \
+  --endpoint https://&lt;OBJECT_STORE_ENDPOINT&gt; \
+  --region &lt;REGION&gt;
+
+celldctl fleet add-node production-celld celld-01 \
+  --target &lt;OPENSSH_TARGET_OR_ALIAS&gt; \
+  --advertise celld-01.&lt;TAILNET&gt;.ts.net:8081 \
+  --supervisor systemd
+
+celldctl fleet validate production-celld
+celldctl fleet show production-celld</code></pre>
+      <h3 style="margin-top:1.5rem">2. Give every node a shared/unique environment</h3>
+      <pre><code># Shared fleet identity
+CELLD_BUCKET=s3://&lt;FLEET_BUCKET&gt;
+S3_ENDPOINT=https://&lt;OBJECT_STORE_ENDPOINT&gt;
+AWS_REGION=&lt;REGION&gt;
+CELLD_ADDR=0.0.0.0:8080
+CELLD_WATCH=/var/lib/celld/state
+
+# Unique overlay listener and advertisement on celld-01
+CELLD_INTERNAL_ADDR=&lt;CELLD_01_OVERLAY_IP&gt;:8081
+CELLD_ADVERTISE=celld-01.&lt;TAILNET&gt;.ts.net:8081
+
+# Shared queue identity; credentials remain in restricted files
+CELLD_QUEUE_BACKEND=nats
+CELLD_NATS_URLS=tls://nats-01.&lt;TAILNET&gt;.ts.net:4222,tls://nats-02.&lt;TAILNET&gt;.ts.net:4222,tls://nats-03.&lt;TAILNET&gt;.ts.net:4222
+CELLD_NATS_NAMESPACE=&lt;STABLE_FLEET_NAMESPACE&gt;
+CELLD_NATS_REPLICAS=3
+CELLD_NATS_MODE=runtime
+CELLD_NATS_CREDS_FILE=/etc/celld/nats.creds
+CELLD_NATS_CA_FILE=/etc/celld/pki/ca.pem
+
+# Evidence-derived limits; do not copy placeholder values blindly
+CELLD_MAX_RESIDENT_CELLS=&lt;MEASURED_HARD_CAP&gt;
+CELLD_MAX_RSS_MB=&lt;MEASURED_SHED_THRESHOLD&gt;
+CELLD_MAX_LOADED_WORKERS=&lt;MEASURED_WORKER_CAP&gt;
+CELLD_ACTIVATIONS=&lt;MEASURED_ACTIVATION_CAP&gt;</code></pre>
+      <h3 style="margin-top:1.5rem">3. Validate both inventory and reality</h3>
+      <pre><code># Current celldctl executes one exact remote check at a time.
+celldctl fleet exec production-celld celld-01 -- \
+  sudo systemctl status celld --no-pager
+
+celldctl fleet exec production-celld celld-01 -- \
+  sudo -u celld sh -c '
+    set -a
+    . /etc/celld/celld.env
+    exec /usr/local/bin/celld diagnose --read-only
+  '
+
+# Repeat for every node until fleet-wide status/diagnose is implemented.</code></pre>
+      <div class="callout info" style="margin-top:1rem">A successful <code>fleet validate</code> proves inventory syntax only. Production admission also requires the pinned checksum, systemd state, public/internal bind scope, bucket conditional-write probe, peer reachability, compatible protocol version, NATS runtime validation, and an application smoke test.</div>
+    </section>
+
+    <section id="scale">
+      <p class="kicker">08 · scale, rebalance, and roll</p>
+      <h2>Add capacity first; move residency only when necessary.</h2>
+      <div class="grid two">
+        <article class="card"><span class="label">scale out</span><ol><li>Prove a capacity trigger and update the failure budget.</li><li>Create named exe.dev VM and overlay identity.</li><li>Install the exact artifact/checksum and node-local secrets.</li><li>Add inventory, validate, start, and run diagnose.</li><li>Observe a healthy lease and add the public endpoint to ingress.</li></ol></article>
+        <article class="card"><span class="label">redistribute</span><ol><li>Allow new/unowned cells to settle naturally first.</li><li>If imbalance persists, remove one old node from ingress.</li><li>Send SIGTERM for ordinary graceful handoff.</li><li>Wait for process exit, peer takeover, and fleet-wide <code>restoring=0</code>.</li><li>Repeat only after SLO and capacity recover.</li></ol></article>
+      </div>
+      <div class="callout warning" style="margin-top:1rem"><strong>Drain timing:</strong> configure systemd <code>TimeoutStopSec</code> above both <code>CELLD_SHUTDOWN_DRAIN_MS</code> and the queue shutdown grace, with operational margin. SIGKILL before handoff finishes converts planned maintenance into crash recovery.</div>
+      <h3 style="margin-top:1.5rem">Release paths</h3>
+      <div class="table-shell" role="region" aria-label="Release path table" tabindex="0"><table>
+        <thead><tr><th>Path</th><th>Allowed procedure</th><th>Gate</th></tr></thead>
+        <tbody>
+          <tr><td>Compatible release already qualified for rolling use</td><td>One node at a time: remove from ingress, SIGTERM, install, start, health, diagnose, <code>restoring=0</code>.</td><td>Maximum unavailable is one; all peers compatible.</td></tr>
+          <tr><td>Installed v0.1.0 → v0.2.x</td><td>Remove traffic, stop every v0.1 node, install every v0.2 artifact, then start the new fleet.</td><td>No mixed ownership records or old reader after new block objects exist.</td></tr>
+          <tr><td>Rollback across a storage/protocol boundary</td><td>Only a rehearsed, release-specific recovery plan; do not flip the <code>current</code> symlink blindly.</td><td>Older binary is proven able to read every format already written, or state is restored through an approved migration.</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section id="tasks">
+      <p class="kicker">09 · execution plan</p>
+      <h2>Six phases with machine-checkable dependencies.</h2>
+      <p class="intro">Task IDs and acceptance conditions match the embedded JSON. Open each phase for the human runbook.</p>
+      <details class="task" open><summary><span class="task-id">C-000</span><h3>Freeze release and topology contracts</h3><span class="status current">ready</span></summary><div class="task-body"><div class="grid two"><article class="card"><h4>Work</h4><ul><li>Select artifact and SHA-256 manifest.</li><li>Declare F, SLO, bucket, namespace, overlay names, and ingress.</li><li>Write the full-stop v0.1→v0.2 migration.</li></ul></article><article class="card"><h4>Exit</h4><ul><li>No node can select another release.</li><li>Failure-domain claims match exe.dev documentation.</li><li>Rollback boundary is explicit.</li></ul></article></div></div></details>
+      <details class="task"><summary><span class="task-id">C-100</span><h3>Extend celldctl safely</h3><span class="status current">ready</span></summary><div class="task-body"><p>Implement backward-compatible role metadata, plan-first documented exe.dev provisioning, idempotent checksum apply, bounded parallel read-only status, and release-aware drain/rollout. Preserve the existing five commands.</p></div></details>
+      <details class="task"><summary><span class="task-id">C-200</span><h3>Provision and secure nodes</h3><span class="status current">ready</span></summary><div class="task-body"><p>Create named VMs, enroll the overlay, bind listeners to the correct trust zones, install the pinned artifact and systemd service, persist <code>CELLD_WATCH</code>, and keep credentials outside inventory.</p></div></details>
+      <details class="task"><summary><span class="task-id">C-300</span><h3>Bootstrap and validate the pool</h3><span class="status gate">dependency</span></summary><div class="task-body"><p>Depends on the NATS runtime endpoint. Start all nodes against one bucket/deployment/namespace, then prove live leases, peer probes, bucket conditional writes, fencing, restore, queue resource validation, and application behavior.</p></div></details>
+      <details class="task"><summary><span class="task-id">C-400</span><h3>Qualify capacity and failure</h3><span class="status current">ready after C-300</span></summary><div class="task-body"><p>Measure representative mixed load, set bounds, remove one node abruptly and gracefully, partition the overlay, impair the bucket, and prove the declared remaining-capacity SLO without dual ownership.</p></div></details>
+      <details class="task"><summary><span class="task-id">C-500</span><h3>Automate scale-out and maintenance</h3><span class="status current">ready after C-100/C-400</span></summary><div class="task-body"><p>Promote the rehearsed commands into idempotent workflows, pace one node at a time, refuse incompatible upgrades, and retain evidence for each node transition.</p></div></details>
+    </section>
+
+    <section id="gates">
+      <p class="kicker">10 · acceptance gates</p>
+      <h2>Evidence required before production admission.</h2>
+      <div class="table-shell" role="region" aria-label="celld gate table" tabindex="0"><table>
+        <thead><tr><th>ID</th><th>Condition</th><th>Status</th></tr></thead><tbody>
+          <tr><td>CG-01</td><td>Approved version and checksum are identical on every node.</td><td><span class="status gate">required</span></td></tr>
+          <tr><td>CG-02</td><td>Bucket conditional-write, restore, peer reachability, and compatible-protocol diagnostics pass everywhere.</td><td><span class="status gate">required</span></td></tr>
+          <tr><td>CG-03</td><td>Internal listener and operator API cannot be reached through a public path.</td><td><span class="status gate">required</span></td></tr>
+          <tr><td>CG-04</td><td>Peak mixed workload meets the SLO after removing F nodes.</td><td><span class="status gate">required</span></td></tr>
+          <tr><td>CG-05</td><td>Graceful drain completes within stop timeout and all nodes return to <code>restoring=0</code>.</td><td><span class="status gate">required</span></td></tr>
+          <tr><td>CG-06</td><td>Takeover and queue redelivery exercises preserve single ownership and explicit at-least-once effects.</td><td><span class="status gate">required</span></td></tr>
+        </tbody></table></div>
+    </section>
+
+    <section id="agent-handoff">
+      <p class="kicker">11 · agent handoff</p>
+      <h2>Parse the plan; never infer deployed state.</h2>
+      <p class="intro">The embedded <code>#agent-plan</code> object is the structured task contract. Its <code>status: proposed</code> means no VM or service mutation is authorized or proven by this file.</p>
+      <div class="contract"><dl>
+        <dt>Authoritative block</dt><dd><code>script#agent-plan[type="application/json"]</code></dd>
+        <dt>Start rule</dt><dd>Select a phase only when every <code>depends_on</code> entry has evidence marked complete.</dd>
+        <dt>Command registry</dt><dd>Only entries under <code>commands.implemented_examples</code> exist today. Entries under <code>planned_not_implemented</code> are interface requirements, not executable instructions.</dd>
+        <dt>Safety stops</dt><dd>Stop for public exposure, secret issuance, incompatible release transition, destructive rollback, missing quorum, failed drain, or a target set broader than the reviewed plan.</dd>
+        <dt>Sibling plans</dt><dd><a href="CELLD-NATS-POOL-ARCHITECTURE.html">architecture overview</a> · <a href="NATS-JETSTREAM-POOL-PLAN.html">NATS JetStream pool</a></dd>
+      </dl></div>
+    </section>
+
+    <section id="references">
+      <p class="kicker">12 · references</p><h2>Implementation sources.</h2>
+      <div class="grid two"><article class="card"><span class="label">repository</span><ul><li><a href="../README.md">operations and rollout</a></li><li><a href="../limitations.md">current limitations</a></li><li><a href="../security.md">listener security</a></li><li><a href="../fencing.md">ownership and fencing</a></li><li><a href="../nats-queues-production.md">queue environment</a></li></ul></article><article class="card"><span class="label">exe.dev</span><ul><li><a href="https://exe.dev/docs/cli-new.md">documented VM creation</a></li><li><a href="https://exe.dev/docs/cli-resize.md">documented resize</a></li><li><a href="https://exe.dev/docs/proxy.md">HTTPS proxy</a></li><li><a href="https://exe.dev/docs/faq/cross-vm-networking.md">cross-VM networking</a></li><li><a href="https://exe.dev/docs/regions.md">region model</a></li></ul></article></div>
+    </section>
+  </main>
+
+  <footer><div class="wrap">Proposed celld pool plan, not a deployment record · updated 2026-08-20</div></footer>
+  <div class="toast" role="status" aria-live="polite">Copied</div>
+  <script>
+    const toast = document.querySelector('.toast');
+    const showToast = (message) => { toast.textContent = message; toast.classList.add('show'); window.setTimeout(() => toast.classList.remove('show'), 1400); };
+    document.querySelector('[data-copy-plan]').addEventListener('click', async () => { try { await navigator.clipboard.writeText(document.querySelector('#agent-plan').textContent.trim()); showToast('Agent JSON copied'); } catch (_) { showToast('Clipboard unavailable'); } });
+    document.querySelector('[data-print]').addEventListener('click', () => window.print());
+  </script>
+</body>
+</html>

@@ -71,6 +71,7 @@ A cell fits a workload that divides into named, stateful units:
 - [Production NATS queues](nats-queues-production.md)
 - [Queue production-readiness status](queues/README.md)
 - [Queue implementation audit](queues/IMPLEMENTATION-AUDIT.md)
+- [Upstream v0.2.1 integration risk mitigation plan](architecture/UPSTREAM-V0.2.1-INTEGRATION-RISK-MITIGATION-PLAN.html)
 - [Cloudflare queue consumer compatibility](queues/07-cloudflare-consumer-compatibility.md)
 - [Cloudflare compatibility](cloudflare-compat.md)
 - [Ownership and fencing](fencing.md)

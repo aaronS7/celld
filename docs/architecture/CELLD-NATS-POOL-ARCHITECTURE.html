@@ -1,0 +1,569 @@
+<!DOCTYPE html>
+<html lang="en" data-document-kind="pool-architecture-overview">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A human- and agent-readable architecture for independently scaling a celld Durable Object pool and a NATS JetStream pool on exe.dev.">
+  <meta name="theme-color" content="#10261f">
+  <title>celld + NATS · pool architecture on exe.dev</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f4f6ef;
+      --panel: #fffef9;
+      --ink: #17231f;
+      --muted: #5d6a64;
+      --dark: #10261f;
+      --green: #267352;
+      --lime: #c9f26b;
+      --blue: #256987;
+      --blue-soft: #dceef5;
+      --green-soft: #def1e4;
+      --amber: #966018;
+      --amber-soft: #f7e8ce;
+      --red: #9d4139;
+      --red-soft: #f5dfdc;
+      --line: rgb(23 35 31 / 16%);
+      --shadow: 0 17px 48px rgb(16 38 31 / 8%);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --serif: Georgia, "Times New Roman", serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 5% 2%, rgb(201 242 107 / 19%), transparent 28rem),
+        radial-gradient(circle at 95% 9%, rgb(37 105 135 / 12%), transparent 30rem),
+        var(--paper);
+      font: 16px/1.62 var(--sans);
+    }
+    a { color: var(--blue); text-underline-offset: .18em; }
+    a:hover { color: var(--green); }
+    code { font-family: var(--mono); }
+    :not(pre) > code { padding: .1rem .3rem; border-radius: .28rem; background: rgb(23 35 31 / 7%); font-size: .9em; }
+    pre {
+      margin: .85rem 0 0;
+      padding: 1rem 1.1rem;
+      overflow: auto;
+      border-radius: .7rem;
+      color: #effff3;
+      background: var(--dark);
+      font: .82rem/1.58 var(--mono);
+      white-space: pre-wrap;
+    }
+    .skip-link { position: fixed; top: .5rem; left: .5rem; z-index: 50; transform: translateY(-180%); padding: .55rem .8rem; color: var(--dark); background: var(--lime); }
+    .skip-link:focus { transform: none; }
+    .wrap { width: min(1160px, calc(100% - 2rem)); margin-inline: auto; }
+    header {
+      position: relative;
+      overflow: hidden;
+      padding: 4.8rem 0 3.5rem;
+      color: white;
+      background:
+        linear-gradient(rgb(255 255 255 / 4%) 1px, transparent 1px),
+        linear-gradient(90deg, rgb(255 255 255 / 4%) 1px, transparent 1px),
+        linear-gradient(126deg, #0d211a, #173b2e 58%, #225a50);
+      background-size: 3rem 3rem, 3rem 3rem, auto;
+    }
+    header::after { position: absolute; right: -9rem; bottom: -15rem; width: 38rem; height: 38rem; border: 5rem solid rgb(201 242 107 / 9%); border-radius: 50%; content: ""; }
+    .eyebrow, .kicker { display: block; margin: 0 0 .72rem; color: var(--green); font: 820 .74rem/1.2 var(--mono); letter-spacing: .13em; text-transform: uppercase; }
+    header .eyebrow { color: #77e39c; }
+    h1, h2 { font-family: var(--serif); font-weight: 500; }
+    h1 { max-width: 1000px; margin: 0; font-size: clamp(3rem, 7vw, 6.3rem); line-height: .94; letter-spacing: -.055em; }
+    h1 span { color: var(--lime); }
+    .hero-copy { max-width: 880px; margin: 1.4rem 0 0; color: #dceddf; font-size: clamp(1.03rem, 2vw, 1.18rem); }
+    .pills { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1.45rem 0 0; padding: 0; list-style: none; }
+    .pills li { padding: .4rem .68rem; border: 1px solid rgb(255 255 255 / 25%); border-radius: 999px; background: rgb(255 255 255 / 8%); font-size: .88rem; }
+    .pills b { color: var(--lime); }
+    .actions { position: relative; z-index: 2; display: flex; flex-wrap: wrap; gap: .65rem; margin-top: 1.45rem; }
+    .button, button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.55rem; padding: .58rem .85rem; border: 1px solid currentColor; border-radius: .52rem; color: inherit; background: transparent; font: inherit; font-weight: 760; text-decoration: none; cursor: pointer; }
+    header .button, header button { color: white; border-color: rgb(255 255 255 / 48%); }
+    header .primary { color: var(--dark); border-color: var(--lime); background: var(--lime); }
+    button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid var(--lime); outline-offset: 3px; }
+    nav { position: sticky; top: 0; z-index: 20; border-bottom: 1px solid var(--line); background: rgb(244 246 239 / 94%); backdrop-filter: blur(14px); }
+    nav .wrap { display: flex; gap: 1.05rem; overflow-x: auto; }
+    nav a { padding: .82rem 0; color: var(--muted); font-size: .81rem; font-weight: 780; text-decoration: none; white-space: nowrap; }
+    main { padding-bottom: 5rem; }
+    section { padding-top: 4.2rem; scroll-margin-top: 3.6rem; }
+    h2 { max-width: 940px; margin: 0; font-size: clamp(2.15rem, 4.2vw, 3.7rem); line-height: 1.03; letter-spacing: -.04em; }
+    h3 { margin: 0 0 .45rem; font-size: 1.08rem; }
+    p { margin: .58rem 0; }
+    ul, ol { margin-top: .55rem; }
+    .intro { max-width: 900px; margin: .9rem 0 1.5rem; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
+    .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .card, .callout, .topology, .table-shell, .contract { border: 1px solid var(--line); border-radius: .82rem; background: var(--panel); box-shadow: var(--shadow); }
+    .card { padding: 1.2rem 1.25rem; }
+    .card p { color: var(--muted); }
+    .label { display: block; margin-bottom: .5rem; color: var(--green); font: 800 .72rem/1.2 var(--mono); letter-spacing: .09em; text-transform: uppercase; }
+    .callout { padding: 1.25rem 1.35rem; }
+    .callout.warning { border-left: .38rem solid var(--amber); background: linear-gradient(90deg, var(--amber-soft), var(--panel) 43%); }
+    .callout.danger { border-left: .38rem solid var(--red); background: linear-gradient(90deg, var(--red-soft), var(--panel) 43%); }
+    .callout.good { border-left: .38rem solid var(--green); background: linear-gradient(90deg, var(--green-soft), var(--panel) 43%); }
+    .topology { padding: 1.3rem; }
+    .flow { display: grid; grid-template-columns: 1fr auto 1.3fr auto 1fr; gap: .7rem; align-items: stretch; }
+    .flow-node { display: grid; align-content: start; min-height: 12rem; padding: 1rem; border: 1px solid var(--line); border-radius: .65rem; background: #fafbf7; }
+    .flow-node.pool { border-color: rgb(38 115 82 / 40%); background: var(--green-soft); }
+    .flow-node.state { border-color: rgb(37 105 135 / 38%); background: var(--blue-soft); }
+    .arrow { align-self: center; color: var(--green); font: 900 1.6rem var(--mono); }
+    figcaption { margin-top: 1rem; color: var(--muted); font-size: .9rem; }
+    .table-shell { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; min-width: 740px; }
+    th, td { padding: .82rem .9rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: var(--muted); background: #f1f3ed; font-size: .76rem; letter-spacing: .07em; text-transform: uppercase; }
+    tr:last-child td { border-bottom: 0; }
+    .status { display: inline-flex; padding: .22rem .5rem; border-radius: 999px; font: 800 .7rem var(--mono); text-transform: uppercase; }
+    .status.current { color: var(--green); background: var(--green-soft); }
+    .status.planned { color: var(--blue); background: var(--blue-soft); }
+    .status.gate { color: var(--amber); background: var(--amber-soft); }
+    .steps { display: grid; gap: .85rem; margin: 1.25rem 0 0; padding: 0; list-style: none; counter-reset: step; }
+    .steps li { position: relative; padding: 1rem 1.1rem 1rem 4rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--panel); }
+    .steps li::before { position: absolute; top: .9rem; left: 1rem; width: 2.15rem; height: 2.15rem; display: grid; place-items: center; border-radius: 50%; color: var(--dark); background: var(--lime); font: 850 .8rem var(--mono); counter-increment: step; content: counter(step, decimal-leading-zero); }
+    .steps strong { display: block; }
+    .contract { padding: 1.25rem 1.35rem; }
+    .contract dl { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: .45rem 1rem; margin: 0; }
+    .contract dt { color: var(--muted); font-weight: 750; }
+    .contract dd { margin: 0; overflow-wrap: anywhere; }
+    footer { padding: 2rem 0 3rem; border-top: 1px solid var(--line); color: var(--muted); }
+    .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 40; transform: translateY(150%); padding: .7rem .9rem; border-radius: .5rem; color: white; background: var(--dark); transition: transform .18s ease; }
+    .toast.show { transform: none; }
+    @media (max-width: 900px) { .grid, .grid.two { grid-template-columns: 1fr 1fr; } .flow { grid-template-columns: 1fr; } .arrow { transform: rotate(90deg); justify-self: center; } }
+    @media (max-width: 650px) { .grid, .grid.two { grid-template-columns: 1fr; } .contract dl { grid-template-columns: 1fr; } .contract dd { margin-bottom: .5rem; } h1 { font-size: clamp(2.7rem, 15vw, 4.5rem); } }
+    @media print { nav, .actions, .toast { display: none !important; } body { background: white; } .card, .callout, .topology, .table-shell, .contract, .steps li { break-inside: avoid; box-shadow: none; } a { color: inherit; } }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "name": "celld and NATS JetStream pool architecture on exe.dev",
+    "description": "A proposed architecture for independently scaling celld compute and JetStream durable messaging pools on exe.dev.",
+    "dateModified": "2026-08-20",
+    "version": "1.0.0"
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema_version": "1.0.0",
+    "document_kind": "pool_architecture_overview",
+    "title": "celld and NATS JetStream pool architecture on exe.dev",
+    "status": "proposed",
+    "last_verified": "2026-08-20",
+    "implementation_state": "not_provisioned_by_this_document",
+    "objective": "Scale celld execution capacity and NATS JetStream durable queue capacity independently while preserving single-owner Durable Object semantics and JetStream quorum safety.",
+    "assumptions": [
+      "All compute is provisioned as exe.dev Linux VMs.",
+      "A conditional-write-capable S3-compatible or Google Cloud Storage bucket is available for celld fleet state.",
+      "Raw celld peer traffic and NATS TCP traffic use an encrypted overlay such as Tailscale or WireGuard.",
+      "Capacity and failure testing will determine actual node sizes and counts; example counts are starting topology, not guarantees."
+    ],
+    "current_state": {
+      "installed_celld_version": "0.1.0",
+      "checked_out_source_version": "0.2.1",
+      "mixed_version_rollout_allowed": false,
+      "celldctl_current_commands": [
+        "fleet init",
+        "fleet add-node",
+        "fleet validate",
+        "fleet show",
+        "fleet exec"
+      ],
+      "celldctl_current_boundary": "Inventory plus single-node SSH execution; no exe.dev provisioner, parallel apply, drain, rollout, JetStream rebalance, or backup orchestration."
+    },
+    "components": [
+      {
+        "id": "public-ingress",
+        "kind": "edge_https",
+        "responsibility": "Terminate public HTTPS using the documented exe.dev proxy or another explicit ingress layer and route only Worker traffic to healthy celld public listeners.",
+        "scales_by": "Adding healthy endpoints or a dedicated ingress tier."
+      },
+      {
+        "id": "celld-pool",
+        "kind": "elastic_compute_pool",
+        "responsibility": "Run Durable Object cells, stateless Worker requests, alarms, and queue handlers. Every node uses the same fleet bucket and deployment.",
+        "scales_by": "Adding identically configured, version-pinned nodes; measuring residency, memory, activation, and worker capacity."
+      },
+      {
+        "id": "fleet-bucket",
+        "kind": "object_storage_durability",
+        "responsibility": "Store deployment assets, Durable Object state, ownership and lease records, and replication artifacts.",
+        "scales_by": "Provider capacity and request-rate planning; it is not a JetStream backup."
+      },
+      {
+        "id": "nats-pool",
+        "kind": "stateful_message_cluster",
+        "responsibility": "Store primary and DLQ streams, consumer delivery state, and JetStream metadata.",
+        "scales_by": "Odd server count, persistent disk, stream placement, R3 replicas, leader distribution, and logical queue sharding."
+      },
+      {
+        "id": "backup-store",
+        "kind": "off_cluster_recovery",
+        "responsibility": "Retain encrypted JetStream snapshots and celld bucket backups in separate recovery workflows.",
+        "scales_by": "RPO, retention, restore bandwidth, and tested restore time."
+      }
+    ],
+    "network_paths": [
+      {
+        "path": "client -> exe.dev HTTPS proxy -> celld public listener",
+        "protocol": "HTTPS at edge, proxied HTTP to selected VM port",
+        "exposure": "public only when explicitly configured"
+      },
+      {
+        "path": "celld node -> celld internal listener",
+        "protocol": "raw peer HTTP on encrypted overlay",
+        "exposure": "private overlay only"
+      },
+      {
+        "path": "celld node -> NATS client port",
+        "protocol": "NATS over TLS on encrypted overlay",
+        "exposure": "celld and operator identities only"
+      },
+      {
+        "path": "NATS server -> NATS route port",
+        "protocol": "NATS cluster routes over TLS on encrypted overlay",
+        "exposure": "NATS servers only"
+      }
+    ],
+    "invariants": [
+      "A Durable Object cell has one active owner and one execution lane; adding celld nodes does not parallelize one hot object.",
+      "Joining the same celld fleet means using the same bucket and deployment; there is no node join command.",
+      "Adding a celld node does not automatically rebalance already resident cells.",
+      "All celld queue workers for one logical queue share its durable JetStream consumer.",
+      "One logical celld queue maps to one primary stream and one DLQ stream.",
+      "A JetStream stream has one leader; adding servers does not make one hot stream linearly faster.",
+      "JetStream replication and celld object storage are independent durability systems and require independent backup and recovery.",
+      "An exe.dev account's VMs are in one documented region, and exe.dev does not document independent host or availability-zone failure domains.",
+      "The documented exe.dev VM-to-VM integration is HTTPS-only and is not a transport for NATS routes or NATS clients."
+    ],
+    "capacity_models": {
+      "celld": "Choose N such that measured usable capacity of N minus the tolerated failed-node count remains above peak demand, with separate budgets for resident cells, RSS, activations, stateless workers, queue handlers, and object-store I/O.",
+      "jetstream_physical_bytes": "replica_factor * sum(primary_max_bytes + dlq_max_bytes) plus filesystem, compaction, catch-up, snapshot, and failure headroom",
+      "three_node_r3_per_server_starting_bound": "2 * sum(logical_queue_max_bytes) plus 30-50 percent headroom when primary and DLQ have equal limits and every server stores one replica",
+      "hot_key_rule": "Split load across Durable Object IDs or logical queue shards; do not expect pool size to split one object or one stream leader."
+    },
+    "implementation_sequence": [
+      "Select and pin one celld release; do not mix installed 0.1.0 with checked-out 0.2.1.",
+      "Build the encrypted overlay and define public versus internal listener boundaries.",
+      "Bootstrap and qualify a three-server JetStream R3 pool with stable identities and persistent disks.",
+      "Create queue resource plans and reconcile them with short-lived provisioning credentials.",
+      "Bootstrap at least three celld nodes against one fleet bucket and the same NATS namespace.",
+      "Run single-failure, rolling-maintenance, load, queue-backlog, and restore gates.",
+      "Scale celld for aggregate compute; scale JetStream for storage and aggregate streams; shard hot logical queues when a leader is the limit."
+    ],
+    "release_gates": [
+      "Every node reports the pinned binary checksum and compatible protocol version.",
+      "Every celld node passes bucket conditional-write and peer reachability diagnostics.",
+      "Every R3 stream and durable consumer has a leader and current replicas.",
+      "Peak workload remains within SLO after the declared celld-node or NATS-node failure.",
+      "A graceful celld drain completes before the service manager stop timeout.",
+      "A JetStream snapshot restores into an isolated account and namespace with verified stream and consumer state.",
+      "The operator records exe.dev topology as one-region machines, not independent availability zones."
+    ],
+    "related_documents": [
+      {"kind": "celld_pool_plan", "href": "CELLD-POOL-PLAN.html"},
+      {"kind": "nats_pool_plan", "href": "NATS-JETSTREAM-POOL-PLAN.html"}
+    ],
+    "sources": [
+      {"title": "celld production NATS queues", "href": "../nats-queues-production.md"},
+      {"title": "celld limitations", "href": "../limitations.md"},
+      {"title": "exe.dev documentation index", "href": "https://exe.dev/docs.md"},
+      {"title": "exe.dev HTTP proxies", "href": "https://exe.dev/docs/proxy.md"},
+      {"title": "exe.dev cross-VM networking", "href": "https://exe.dev/docs/faq/cross-vm-networking.md"},
+      {"title": "exe.dev regions", "href": "https://exe.dev/docs/regions.md"},
+      {"title": "NATS JetStream in a cluster", "href": "https://docs.nats.io/learn/topologies/jetstream-in-a-cluster.md"},
+      {"title": "NATS scaling and peer management", "href": "https://docs.nats.io/learn/clustering/scaling-and-peers.md"}
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to architecture</a>
+
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">Architecture set · overview</p>
+      <h1>Two pools. <span>Two scaling laws.</span></h1>
+      <p class="hero-copy">
+        Run celld as an elastic execution pool and NATS JetStream as a separate,
+        stateful messaging pool. They meet at the queue API, but capacity,
+        failure, maintenance, and recovery are planned independently.
+      </p>
+      <ul class="pills" aria-label="Document metadata">
+        <li><b>Status</b> proposed</li>
+        <li><b>Verified</b> <time datetime="2026-08-20">2026-08-20</time></li>
+        <li><b>Target</b> exe.dev</li>
+        <li><b>Format</b> HTML + embedded JSON</li>
+      </ul>
+      <div class="actions">
+        <a class="button primary" href="CELLD-POOL-PLAN.html">Open celld plan</a>
+        <a class="button" href="NATS-JETSTREAM-POOL-PLAN.html">Open NATS plan</a>
+        <button type="button" data-copy-plan>Copy agent JSON</button>
+        <button type="button" data-print>Print</button>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Architecture sections">
+    <div class="wrap">
+      <a href="#decision">Decision</a>
+      <a href="#topology">Topology</a>
+      <a href="#boundaries">Boundaries</a>
+      <a href="#scaling">Scaling laws</a>
+      <a href="#network">exe.dev network</a>
+      <a href="#sequence">Sequence</a>
+      <a href="#gates">Gates</a>
+      <a href="#agent-handoff">Agent handoff</a>
+    </div>
+  </nav>
+
+  <main id="main" class="wrap">
+    <section id="decision">
+      <p class="kicker">01 · architecture decision</p>
+      <h2>Separate computation from queue durability.</h2>
+      <p class="intro">
+        The celld fleet expands the number of cells and handlers that can run at
+        once. The JetStream fleet expands durable message storage, aggregate
+        stream throughput, and failure tolerance. Neither pool is a substitute
+        for the other.
+      </p>
+      <div class="grid">
+        <article class="card">
+          <span class="label">celld pool</span>
+          <h3>Elastic execution</h3>
+          <p>Same fleet bucket and deployment, unique private advertise address, pinned binary, persistent local work directory, and identical queue namespace.</p>
+        </article>
+        <article class="card">
+          <span class="label">JetStream pool</span>
+          <h3>Stateful messaging</h3>
+          <p>Odd server count, stable server identities and store directories, R3 streams, TLS, explicit limits, monitored peer placement, and off-cluster snapshots.</p>
+        </article>
+        <article class="card">
+          <span class="label">durability split</span>
+          <h3>Two recovery plans</h3>
+          <p>The celld bucket contains Durable Object and deployment state. JetStream contains queue payloads, DLQs, and delivery position. Back up and restore both.</p>
+        </article>
+      </div>
+      <div class="callout danger" style="margin-top:1rem">
+        <strong>Version gate:</strong> this VM currently reports installed
+        <code>celld 0.1.0</code>, while the checked-out source declares
+        <code>0.2.1</code>. The v0.1-to-v0.2 boundary is not rolling-upgrade
+        compatible. Select one release artifact and checksum before creating a
+        fleet; never start a mixed 0.1/0.2 pool.
+      </div>
+    </section>
+
+    <section id="topology">
+      <p class="kicker">02 · target topology</p>
+      <h2>A public edge, a private execution mesh, and a private message cluster.</h2>
+      <p class="intro">The diagram is logical. VM counts and sizes come from measurements, while the network exposure rules are fixed.</p>
+      <figure class="topology" aria-labelledby="topology-caption">
+        <div class="flow">
+          <div class="flow-node">
+            <span class="label">public path</span>
+            <h3>Clients + ingress</h3>
+            <p>exe.dev HTTPS proxy or a dedicated ingress tier forwards Worker traffic to a healthy public celld listener.</p>
+          </div>
+          <div class="arrow" aria-hidden="true">→</div>
+          <div class="flow-node pool">
+            <span class="label">execution pool</span>
+            <h3>celld-01 … celld-N</h3>
+            <p>Each node can own cells and pull from the shared durable consumer.</p>
+            <p><strong>Shared:</strong> bucket, deployment, NATS namespace, release.</p>
+            <p><strong>Unique:</strong> node session, advertise address, local work directory.</p>
+          </div>
+          <div class="arrow" aria-hidden="true">↔</div>
+          <div class="flow-node state">
+            <span class="label">message pool</span>
+            <h3>nats-01 … nats-03/05</h3>
+            <p>TLS client port, TLS cluster routes, JetStream file storage, one RAFT group per stream and consumer.</p>
+          </div>
+        </div>
+        <figcaption id="topology-caption">
+          celld nodes also read and write the external fleet bucket. Both pools
+          send backups and telemetry to systems outside their live failure set.
+          All raw peer, NATS client, and NATS route traffic stays on an encrypted overlay.
+        </figcaption>
+      </figure>
+    </section>
+
+    <section id="boundaries">
+      <p class="kicker">03 · responsibility boundaries</p>
+      <h2>Know which system owns each piece of state.</h2>
+      <div class="table-shell" role="region" aria-label="State ownership table" tabindex="0">
+        <table>
+          <thead><tr><th>State or concern</th><th>Authority</th><th>Scale mechanism</th><th>Recovery mechanism</th></tr></thead>
+          <tbody>
+            <tr><td>Durable Object SQLite, ownership, leases, deployment</td><td>celld fleet bucket</td><td>Object-store request and capacity planning</td><td>Bucket versioning/backup plus celld recovery tests</td></tr>
+            <tr><td>Active cell execution</td><td>One celld owner</td><td>More object IDs and celld nodes</td><td>Lease expiry, fencing, takeover, replay</td></tr>
+            <tr><td>Queue payload and DLQ records</td><td>JetStream streams</td><td>More logical streams, disks, and servers</td><td>R3 for availability; snapshots for recovery</td></tr>
+            <tr><td>Delivery cursor, ACK pending, redelivery</td><td>JetStream durable consumer</td><td>More celld workers sharing the consumer</td><td>Replicated consumer state and snapshot/restore</td></tr>
+            <tr><td>Public TLS</td><td>exe.dev proxy or explicit ingress</td><td>Ingress endpoints</td><td>Config-as-code and health-based routing</td></tr>
+            <tr><td>Private TCP reachability</td><td>Encrypted overlay</td><td>Overlay membership and ACLs</td><td>Re-enrollment, key rotation, tested alternate path</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="scaling">
+      <p class="kicker">04 · scaling laws</p>
+      <h2>Aggregate load scales out; a single hot key does not.</h2>
+      <div class="grid two">
+        <article class="card">
+          <span class="label">celld capacity</span>
+          <h3>Budget for a failed node</h3>
+          <p><code>(N − F) × measured_safe_node_capacity ≥ peak_demand</code></p>
+          <p>Measure resident cells, RSS, cold activations, stateless isolates, queue handlers, object-store I/O, and latency separately. Set explicit per-node caps and retain reserve capacity.</p>
+        </article>
+        <article class="card">
+          <span class="label">JetStream disk</span>
+          <h3>Count primary and DLQ copies</h3>
+          <p><code>physical bytes ≈ R × Σ(primary limit + DLQ limit)</code></p>
+          <p>With three servers, R3, and equal primary/DLQ limits, begin with <code>2 × Σ(queue max_bytes)</code> on each server, then add 30–50% filesystem and maintenance headroom.</p>
+        </article>
+        <article class="card">
+          <span class="label">hot Durable Object</span>
+          <h3>Shard the application keyspace</h3>
+          <p>One object remains single-owner and single-lane. If it saturates, redesign the object boundary or partition work across multiple Durable Object IDs.</p>
+        </article>
+        <article class="card">
+          <span class="label">hot queue stream</span>
+          <h3>Shard the logical queue</h3>
+          <p>One stream has one leader. Define multiple logical queue names, hash work across them, reconcile a primary and DLQ for each, and accept that ordering is per shard.</p>
+        </article>
+      </div>
+      <div class="callout good" style="margin-top:1rem">
+        Adding celld nodes immediately adds aggregate request and consumer-worker
+        capacity. It does not migrate resident cells by itself. New or released
+        cells land on nodes with capacity; deliberate redistribution requires a
+        graceful one-node-at-a-time drain.
+      </div>
+    </section>
+
+    <section id="network">
+      <p class="kicker">05 · exe.dev network contract</p>
+      <h2>Use the HTTPS proxy for HTTP and an overlay for raw private traffic.</h2>
+      <p class="intro">
+        exe.dev documents VM isolation: there is no account-private VM network.
+        Its cross-VM integration is HTTPS, whereas NATS clients and cluster routes
+        are long-lived raw TCP protocols. Use Tailscale or WireGuard, restrict
+        listeners to overlay addresses, and enforce overlay ACLs.
+      </p>
+      <div class="grid">
+        <article class="card"><span class="label">public</span><h3>celld Worker listener</h3><p>Bind the service port expected by the documented exe.dev HTTPS proxy. Make it public only when intended. Keep internal operator routes off this listener.</p></article>
+        <article class="card"><span class="label">private</span><h3>celld peer listener</h3><p>Bind to the overlay address and advertise stable overlay DNS or IP. The peer protocol does not terminate TLS and the operator API must not be public.</p></article>
+        <article class="card"><span class="label">private</span><h3>NATS 4222 / 6222</h3><p>Carry client and cluster-route traffic over the overlay and still enable NATS TLS, authentication, and least-privilege authorization.</p></article>
+      </div>
+      <div class="callout warning" style="margin-top:1rem">
+        Three exe.dev VMs are three machines, but the documentation does not
+        establish separate hosts or availability zones, and all VMs for an
+        account are in one region. Record R3 testing honestly: it proves a
+        one-machine scenario, not region- or AZ-level disaster tolerance.
+      </div>
+    </section>
+
+    <section id="sequence">
+      <p class="kicker">06 · implementation sequence</p>
+      <h2>Build the stateful dependency before attaching elastic workers.</h2>
+      <ol class="steps">
+        <li><strong>Freeze the release contract.</strong> Build or obtain one celld artifact, record its version and SHA-256 checksum, and qualify the 0.1-to-0.2 non-rolling boundary.</li>
+        <li><strong>Establish private connectivity.</strong> Enroll VMs in the overlay, define stable names, bind internal listeners to overlay addresses, and enforce least-privilege ACLs.</li>
+        <li><strong>Bootstrap JetStream.</strong> Start an odd three-server pool, configure persistent file storage and TLS, and prove meta, stream, and consumer quorum.</li>
+        <li><strong>Reconcile queue resources.</strong> Generate a deployment-bound plan, review limits and replica counts, apply it with temporary provisioning credentials, and leave runtime nodes with restricted credentials.</li>
+        <li><strong>Bootstrap celld.</strong> Add at least three inventory entries to celldctl, install the pinned release and service definition, join through the shared bucket, and validate every peer.</li>
+        <li><strong>Qualify failure and recovery.</strong> Run load, single-node loss, graceful drain, queue redelivery, full NATS restart, snapshot, and isolated restore exercises.</li>
+        <li><strong>Scale the limiting dimension.</strong> Add celld nodes for aggregate execution; resize or add NATS nodes for disk and aggregate streams; shard a hot object or queue when its single-owner/leader boundary dominates.</li>
+      </ol>
+    </section>
+
+    <section id="gates">
+      <p class="kicker">07 · release gates</p>
+      <h2>Do not call the pool production-ready until evidence exists.</h2>
+      <div class="table-shell" role="region" aria-label="Release gate table" tabindex="0">
+        <table>
+          <thead><tr><th>Gate</th><th>Required evidence</th><th>Status</th></tr></thead>
+          <tbody>
+            <tr><td>Artifact identity</td><td>Every VM reports the approved version and checksum; no 0.1/0.2 mixture.</td><td><span class="status gate">required</span></td></tr>
+            <tr><td>celld failover</td><td>Peer diagnostics pass; one-node loss preserves correctness and remaining capacity meets the SLO.</td><td><span class="status gate">required</span></td></tr>
+            <tr><td>JetStream quorum</td><td>Every primary, DLQ, and durable consumer has a leader and the intended current replicas.</td><td><span class="status gate">required</span></td></tr>
+            <tr><td>Backpressure</td><td>Queue full, disk warning, ACK-pending, redelivery, and capacity-wait conditions alert before data loss or saturation.</td><td><span class="status gate">required</span></td></tr>
+            <tr><td>Recovery</td><td>Off-cluster snapshots restore into isolation; stream counts, sequence bounds, and consumer state are verified.</td><td><span class="status gate">required</span></td></tr>
+            <tr><td>Failure-domain claim</td><td>Runbook states one exe.dev account region and does not claim unproven AZ or host independence.</td><td><span class="status gate">required</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="agent-handoff">
+      <p class="kicker">08 · agent handoff</p>
+      <h2>The page carries a machine-readable architecture contract.</h2>
+      <p class="intro">
+        Automation should parse <code>script#agent-plan</code>, verify
+        <code>schema_version</code> and <code>status</code>, then follow the linked
+        pool-specific plan. A <code>proposed</code> item is not evidence that a VM,
+        stream, credential, backup, or failure test exists.
+      </p>
+      <div class="contract">
+        <dl>
+          <dt>Authoritative block</dt><dd><code>script#agent-plan[type="application/json"]</code></dd>
+          <dt>Document kind</dt><dd><code>pool_architecture_overview</code></dd>
+          <dt>Mutation policy</dt><dd>Plan and validate first. Provisioning, public exposure, credential issuance, peer removal, stream deletion, and restore require explicit operator authorization.</dd>
+          <dt>Current CLI boundary</dt><dd>Only inventory and single-node SSH execution are implemented in the installed celldctl. Commands labeled as roadmap in the detail pages must be built before use.</dd>
+          <dt>Next documents</dt><dd><a href="CELLD-POOL-PLAN.html">celld pool plan</a> and <a href="NATS-JETSTREAM-POOL-PLAN.html">NATS JetStream pool plan</a></dd>
+        </dl>
+      </div>
+    </section>
+
+    <section id="references">
+      <p class="kicker">09 · primary references</p>
+      <h2>Source and operator evidence.</h2>
+      <div class="grid two">
+        <article class="card">
+          <span class="label">repository</span>
+          <ul>
+            <li><a href="../README.md">celld operations README</a></li>
+            <li><a href="../limitations.md">celld limitations</a></li>
+            <li><a href="../security.md">celld security boundary</a></li>
+            <li><a href="../nats-queues-production.md">production NATS queues</a></li>
+          </ul>
+        </article>
+        <article class="card">
+          <span class="label">external documentation</span>
+          <ul>
+            <li><a href="https://exe.dev/docs/proxy.md">exe.dev HTTPS proxy</a></li>
+            <li><a href="https://exe.dev/docs/faq/cross-vm-networking.md">exe.dev cross-VM networking</a></li>
+            <li><a href="https://exe.dev/docs/regions.md">exe.dev regions</a></li>
+            <li><a href="https://docs.nats.io/learn/topologies/jetstream-in-a-cluster.md">JetStream clustering</a></li>
+            <li><a href="https://docs.nats.io/learn/clustering/scaling-and-peers.md">JetStream scaling and peers</a></li>
+          </ul>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">Architecture plan, not a deployment record · celld repository · updated 2026-08-20</div>
+  </footer>
+  <div class="toast" role="status" aria-live="polite">Copied</div>
+  <script>
+    const toast = document.querySelector('.toast');
+    const showToast = (message) => {
+      toast.textContent = message;
+      toast.classList.add('show');
+      window.setTimeout(() => toast.classList.remove('show'), 1400);
+    };
+    document.querySelector('[data-copy-plan]').addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(document.querySelector('#agent-plan').textContent.trim());
+        showToast('Agent JSON copied');
+      } catch (_) {
+        showToast('Clipboard unavailable');
+      }
+    });
+    document.querySelector('[data-print]').addEventListener('click', () => window.print());
+  </script>
+</body>
+</html>

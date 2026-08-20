@@ -1,0 +1,138 @@
+# syntax=docker/dockerfile:1.7
+
+ARG UBUNTU_VERSION=24.04
+
+FROM ubuntu:${UBUNTU_VERSION} AS nats-artifacts
+ARG TARGETARCH
+ARG NATS_SERVER_VERSION=2.14.4
+ARG NATS_SERVER_SHA256_AMD64=20f9d6a199560f243610908bcccea2e27e9f47213242d1c609ca46d1d73e91ea
+ARG NATS_SERVER_SHA256_ARM64=2143f4317ac8e1dd42793c912fa09b405c7036ba181b2a3002b74501d13562b0
+ARG NATS_CLI_VERSION=0.4.0
+ARG NATS_CLI_SHA256_AMD64=8dbd437c826b953dbd7432cf890ef22ba3c33dccc3dce5e71b3e8d055427849c
+ARG NATS_CLI_SHA256_ARM64=9ce0c8a6653cd697d0b32687fcb53b59c13a2ad7a6ade7af8ad8a1c0f7357a87
+SHELL ["/bin/bash", "-euxo", "pipefail", "-c"]
+# This throwaway downloader stage follows the patched Ubuntu snapshot; the
+# shipped NATS artifacts themselves are versioned and checksum-pinned below.
+# hadolint ignore=DL3008
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates curl unzip && \
+    rm -rf /var/lib/apt/lists/*
+RUN runtime_arch="${TARGETARCH:-$(dpkg --print-architecture)}" && \
+    case "${runtime_arch}" in \
+      amd64) \
+        nats_arch=amd64; \
+        server_sha256="${NATS_SERVER_SHA256_AMD64}"; \
+        cli_sha256="${NATS_CLI_SHA256_AMD64}" \
+        ;; \
+      arm64) \
+        nats_arch=arm64; \
+        server_sha256="${NATS_SERVER_SHA256_ARM64}"; \
+        cli_sha256="${NATS_CLI_SHA256_ARM64}" \
+        ;; \
+      *) printf 'unsupported image architecture: %s\n' "${runtime_arch}" >&2; exit 1 ;; \
+    esac && \
+    install -d /downloads /out /out/licenses && \
+    server_archive="nats-server-v${NATS_SERVER_VERSION}-linux-${nats_arch}.tar.gz" && \
+    cli_archive="nats-${NATS_CLI_VERSION}-linux-${nats_arch}.zip" && \
+    curl -fsSL --retry 5 --retry-delay 2 \
+      "https://github.com/nats-io/nats-server/releases/download/v${NATS_SERVER_VERSION}/${server_archive}" \
+      -o "/downloads/${server_archive}" && \
+    curl -fsSL --retry 5 --retry-delay 2 \
+      "https://github.com/nats-io/natscli/releases/download/v${NATS_CLI_VERSION}/${cli_archive}" \
+      -o "/downloads/${cli_archive}" && \
+    printf '%s  %s\n' "${server_sha256}" "/downloads/${server_archive}" | sha256sum --check - && \
+    printf '%s  %s\n' "${cli_sha256}" "/downloads/${cli_archive}" | sha256sum --check - && \
+    tar -xzf "/downloads/${server_archive}" -C /downloads && \
+    unzip -q "/downloads/${cli_archive}" -d /downloads && \
+    install -m 0755 "/downloads/nats-server-v${NATS_SERVER_VERSION}-linux-${nats_arch}/nats-server" /out/nats-server && \
+    install -m 0755 "/downloads/nats-${NATS_CLI_VERSION}-linux-${nats_arch}/nats" /out/nats && \
+    install -m 0644 "/downloads/nats-server-v${NATS_SERVER_VERSION}-linux-${nats_arch}/LICENSE" /out/licenses/nats-server-LICENSE && \
+    install -m 0644 "/downloads/nats-${NATS_CLI_VERSION}-linux-${nats_arch}/LICENSE" /out/licenses/nats-cli-LICENSE && \
+    printf '%s  %s\n%s  %s\n' \
+      "${server_sha256}" "${server_archive}" \
+      "${cli_sha256}" "${cli_archive}" \
+      > /out/ARTIFACT-SHA256SUMS && \
+    printf '%s  /usr/local/bin/nats-server\n%s  /usr/local/bin/nats\n' \
+      "$(sha256sum /out/nats-server | cut -d ' ' -f 1)" \
+      "$(sha256sum /out/nats | cut -d ' ' -f 1)" \
+      > /out/BINARY-SHA256SUMS
+
+FROM ubuntu:${UBUNTU_VERSION}
+ARG TARGETARCH
+ARG UBUNTU_VERSION
+ARG NATS_SERVER_VERSION=2.14.4
+ARG NATS_CLI_VERSION=0.4.0
+ARG FX_VERSION=0.0.4
+ARG FX_SHA256_AMD64=be9428636afb1196cb662b48ed57bbed3b95e7c37f2bc7849e02c0960fae1f01
+ARG FX_SHA256_ARM64=9905a51c213d1b7fe3b5079f00fd3e61f2dba5bde707397991e9535c4a700caf
+ARG BUN_VERSION=1.3.14
+ARG BUN_SHA256_AMD64=951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f
+ARG BUN_SHA256_ARM64=a27ffb63a8310375836e0d6f668ae17fa8d8d18b88c37c821c65331973a19a3b
+ARG HERDR_VERSION=0.8.2
+ARG HERDR_SHA256_AMD64=976150a14d490c94b243ea2e1a7eb2dfb67f12e36b182db90936f6728e6aecf4
+ARG HERDR_SHA256_ARM64=f55610658e1c2e0d2aaef730b4b2ab885f7f8ba00285ab372bfb14f2e3d5b40d
+ARG COLLIE_VERSION=0.32.0
+ARG COLLIE_COMMIT=c345ccdfbc55d974dc08ed0dc6c95cabacd280b1
+SHELL ["/bin/bash", "-euxo", "pipefail", "-c"]
+
+COPY --chmod=0755 docker/exe-dev/common/install-exe-runtime.sh /usr/local/sbin/install-exe-runtime
+RUN TARGETARCH="${TARGETARCH}" \
+    FX_VERSION="${FX_VERSION}" \
+    FX_SHA256_AMD64="${FX_SHA256_AMD64}" \
+    FX_SHA256_ARM64="${FX_SHA256_ARM64}" \
+    BUN_VERSION="${BUN_VERSION}" \
+    BUN_SHA256_AMD64="${BUN_SHA256_AMD64}" \
+    BUN_SHA256_ARM64="${BUN_SHA256_ARM64}" \
+    HERDR_VERSION="${HERDR_VERSION}" \
+    HERDR_SHA256_AMD64="${HERDR_SHA256_AMD64}" \
+    HERDR_SHA256_ARM64="${HERDR_SHA256_ARM64}" \
+    COLLIE_VERSION="${COLLIE_VERSION}" \
+    COLLIE_COMMIT="${COLLIE_COMMIT}" \
+    /usr/local/sbin/install-exe-runtime && \
+    rm /usr/local/sbin/install-exe-runtime
+
+COPY --chmod=0755 docker/exe-dev/common/init-wrapper.sh /usr/local/bin/init
+COPY --chmod=0644 docker/exe-dev/common/exe-setup.service /etc/systemd/system/exe-setup.service
+COPY --chmod=0644 docker/exe-dev/common/systemd-container.conf /etc/systemd/system.conf.d/exe-container.conf
+COPY --chmod=0644 docker/exe-dev/common/journald.conf /etc/systemd/journald.conf.d/persistent.conf
+COPY --chmod=0644 docker/exe-dev/common/tmpfiles-tmp.conf /etc/tmpfiles.d/tmp.conf
+COPY --chmod=0644 docker/exe-dev/common/AGENTS.md /home/exedev/AGENTS.md
+
+RUN groupadd --system nats && \
+    useradd --system --gid nats --home-dir /var/lib/nats --shell /usr/sbin/nologin nats && \
+    usermod -aG nats exedev && \
+    install -d -m 0750 -o root -g nats /etc/nats /etc/nats/tls /etc/nats/auth && \
+    install -d -m 0750 -o nats -g nats /var/lib/nats /var/lib/nats/jetstream /var/lib/nats/jwt && \
+    chown exedev:exedev /home/exedev/AGENTS.md
+
+COPY --from=nats-artifacts /out/nats-server /usr/local/bin/nats-server
+COPY --from=nats-artifacts /out/nats /usr/local/bin/nats
+COPY --from=nats-artifacts /out/ARTIFACT-SHA256SUMS /usr/local/share/nats/ARTIFACT-SHA256SUMS
+COPY --from=nats-artifacts /out/BINARY-SHA256SUMS /usr/local/share/nats/BINARY-SHA256SUMS
+COPY --from=nats-artifacts /out/licenses/ /usr/local/share/licenses/nats/
+COPY --chmod=0644 docker/exe-dev/NOTICE /usr/local/share/doc/nats-exe/EXEUNTU-NOTICE
+COPY --chmod=0644 docker/exe-dev/nats/nats-server.service /etc/systemd/system/nats-server.service
+COPY --chown=root:nats --chmod=0640 docker/exe-dev/nats/nats-server.conf.example /etc/nats/nats-server.conf.example
+
+RUN sha256sum --check /usr/local/share/nats/BINARY-SHA256SUMS && \
+    /usr/local/bin/nats-server --version | grep -F "v${NATS_SERVER_VERSION}" && \
+    /usr/local/bin/nats --version | grep -F "${NATS_CLI_VERSION}" && \
+    systemctl enable exe-setup.service nats-server.service
+
+ENV EXEUNTU=1
+ENV PATH="/home/exedev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+WORKDIR /home/exedev
+# Intentionally no EXPOSE: exe.dev's HTTPS proxy is not a NATS client or route
+# transport. Bind 4222/6222 to the encrypted overlay and 8222 to loopback.
+STOPSIGNAL SIGRTMIN+3
+LABEL org.opencontainers.image.title="NATS JetStream exe.dev fleet node" \
+      org.opencontainers.image.description="Lean systemd exe.dev VM image for a dedicated NATS JetStream fleet" \
+      org.opencontainers.image.source="https://github.com/nats-io/nats-server" \
+      org.opencontainers.image.base.name="ubuntu:${UBUNTU_VERSION}" \
+      org.opencontainers.image.version="${NATS_SERVER_VERSION}" \
+      dev.celld.nats-cli.version="${NATS_CLI_VERSION}" \
+      dev.celld.herdr.version="${HERDR_VERSION}" \
+      dev.celld.collie.version="${COLLIE_VERSION}" \
+      dev.celld.fleet.role="nats" \
+      exe.dev/login-user="exedev"
+CMD ["/usr/local/bin/init"]

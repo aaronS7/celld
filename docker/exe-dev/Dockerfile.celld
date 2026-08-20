@@ -1,0 +1,106 @@
+# syntax=docker/dockerfile:1.7
+
+ARG RUST_VERSION=1.97.1
+ARG UBUNTU_VERSION=24.04
+
+FROM rust:${RUST_VERSION}-bookworm AS celld-build
+ARG TARGETARCH
+ARG CELLD_COMMIT
+ARG CELLD_VERSION
+ARG CELLD_BUILD_EPOCH
+WORKDIR /src
+SHELL ["/bin/bash", "-euxo", "pipefail", "-c"]
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN test -n "${CELLD_COMMIT}" && \
+    test -n "${CELLD_VERSION}" && \
+    test -n "${CELLD_BUILD_EPOCH}" && \
+    test "$(sed -n 's/^version = "\([^"]*\)"$/\1/p' crates/celld/Cargo.toml | head -1)" = "${CELLD_VERSION#v}"
+RUN --mount=type=cache,id=celld-exe-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=celld-exe-cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=celld-exe-target-${TARGETARCH},target=/src/target,sharing=locked \
+    CELLD_BUILD_VERSION="${CELLD_VERSION}" \
+    CELLD_BUILD_COMMIT="${CELLD_COMMIT}" \
+    CELLD_BUILD_EPOCH="${CELLD_BUILD_EPOCH}" \
+    cargo build --release --locked -p celld && \
+    install -D -m 0755 target/release/celld /out/celld && \
+    short_commit="$(printf '%s' "${CELLD_COMMIT}" | tr '[:upper:]' '[:lower:]' | cut -c 1-12)" && \
+    test "$(/out/celld --version)" = "celld ${CELLD_VERSION#v}+g${short_commit}" && \
+    printf '%s  /usr/local/bin/celld\n' "$(sha256sum /out/celld | cut -d ' ' -f 1)" \
+      > /out/SHA256SUM
+
+FROM ubuntu:${UBUNTU_VERSION}
+ARG TARGETARCH
+ARG UBUNTU_VERSION
+ARG CELLD_COMMIT
+ARG CELLD_VERSION
+ARG FX_VERSION=0.0.4
+ARG FX_SHA256_AMD64=be9428636afb1196cb662b48ed57bbed3b95e7c37f2bc7849e02c0960fae1f01
+ARG FX_SHA256_ARM64=9905a51c213d1b7fe3b5079f00fd3e61f2dba5bde707397991e9535c4a700caf
+ARG BUN_VERSION=1.3.14
+ARG BUN_SHA256_AMD64=951ee2aee855f08595aeec6225226a298d3fea83a3dcd6465c09cbccdf7e848f
+ARG BUN_SHA256_ARM64=a27ffb63a8310375836e0d6f668ae17fa8d8d18b88c37c821c65331973a19a3b
+ARG HERDR_VERSION=0.8.2
+ARG HERDR_SHA256_AMD64=976150a14d490c94b243ea2e1a7eb2dfb67f12e36b182db90936f6728e6aecf4
+ARG HERDR_SHA256_ARM64=f55610658e1c2e0d2aaef730b4b2ab885f7f8ba00285ab372bfb14f2e3d5b40d
+ARG COLLIE_VERSION=0.32.0
+ARG COLLIE_COMMIT=c345ccdfbc55d974dc08ed0dc6c95cabacd280b1
+SHELL ["/bin/bash", "-euxo", "pipefail", "-c"]
+
+COPY --chmod=0755 docker/exe-dev/common/install-exe-runtime.sh /usr/local/sbin/install-exe-runtime
+RUN TARGETARCH="${TARGETARCH}" \
+    FX_VERSION="${FX_VERSION}" \
+    FX_SHA256_AMD64="${FX_SHA256_AMD64}" \
+    FX_SHA256_ARM64="${FX_SHA256_ARM64}" \
+    BUN_VERSION="${BUN_VERSION}" \
+    BUN_SHA256_AMD64="${BUN_SHA256_AMD64}" \
+    BUN_SHA256_ARM64="${BUN_SHA256_ARM64}" \
+    HERDR_VERSION="${HERDR_VERSION}" \
+    HERDR_SHA256_AMD64="${HERDR_SHA256_AMD64}" \
+    HERDR_SHA256_ARM64="${HERDR_SHA256_ARM64}" \
+    COLLIE_VERSION="${COLLIE_VERSION}" \
+    COLLIE_COMMIT="${COLLIE_COMMIT}" \
+    /usr/local/sbin/install-exe-runtime && \
+    rm /usr/local/sbin/install-exe-runtime
+
+COPY --chmod=0755 docker/exe-dev/common/init-wrapper.sh /usr/local/bin/init
+COPY --chmod=0644 docker/exe-dev/common/exe-setup.service /etc/systemd/system/exe-setup.service
+COPY --chmod=0644 docker/exe-dev/common/systemd-container.conf /etc/systemd/system.conf.d/exe-container.conf
+COPY --chmod=0644 docker/exe-dev/common/journald.conf /etc/systemd/journald.conf.d/persistent.conf
+COPY --chmod=0644 docker/exe-dev/common/tmpfiles-tmp.conf /etc/tmpfiles.d/tmp.conf
+COPY --chmod=0644 docker/exe-dev/common/AGENTS.md /home/exedev/AGENTS.md
+
+RUN groupadd --system celld && \
+    useradd --system --gid celld --home-dir /var/lib/celld --shell /usr/sbin/nologin celld && \
+    usermod -aG celld exedev && \
+    install -d -m 0750 -o root -g celld /etc/celld /etc/celld/credentials && \
+    install -d -m 0750 -o celld -g celld /var/lib/celld /var/cache/celld && \
+    chown exedev:exedev /home/exedev/AGENTS.md
+
+COPY --from=celld-build /out/celld /usr/local/bin/celld
+COPY --from=celld-build /out/SHA256SUM /usr/local/share/celld/SHA256SUM
+COPY --chmod=0644 LICENSE /usr/local/share/licenses/celld/LICENSE
+COPY --chmod=0644 docker/exe-dev/NOTICE /usr/local/share/doc/celld-exe/EXEUNTU-NOTICE
+COPY --chmod=0644 docker/exe-dev/celld/celld.service /etc/systemd/system/celld.service
+COPY --chown=root:celld --chmod=0640 docker/exe-dev/celld/celld.env.example /etc/celld/celld.env.example
+
+RUN sha256sum --check /usr/local/share/celld/SHA256SUM && \
+    /usr/local/bin/celld --version && \
+    systemctl enable exe-setup.service celld.service
+
+ENV EXEUNTU=1
+ENV PATH="/home/exedev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+WORKDIR /home/exedev
+EXPOSE 8080
+STOPSIGNAL SIGRTMIN+3
+LABEL org.opencontainers.image.title="celld exe.dev fleet node" \
+      org.opencontainers.image.description="Lean systemd exe.dev VM image for the celld execution fleet" \
+      org.opencontainers.image.source="https://github.com/denoland/celld" \
+      org.opencontainers.image.base.name="ubuntu:${UBUNTU_VERSION}" \
+      org.opencontainers.image.revision="${CELLD_COMMIT}" \
+      org.opencontainers.image.version="${CELLD_VERSION}" \
+      dev.celld.herdr.version="${HERDR_VERSION}" \
+      dev.celld.collie.version="${COLLIE_VERSION}" \
+      dev.celld.fleet.role="celld" \
+      exe.dev/login-user="exedev"
+CMD ["/usr/local/bin/init"]

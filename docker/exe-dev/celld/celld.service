@@ -1,0 +1,47 @@
+[Unit]
+Description=celld fleet runtime
+Documentation=https://github.com/denoland/celld
+ConditionPathExists=/etc/celld/celld.env
+After=network-online.target exe-setup.service tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=celld
+Group=celld
+UMask=0027
+Environment=CELLD_WATCH=/var/lib/celld/state
+Environment=CELLD_ASSET_CACHE_DIR=/var/cache/celld/assets
+EnvironmentFile=/etc/celld/celld.env
+ExecStart=/usr/local/bin/celld
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=90s
+KillSignal=SIGTERM
+KillMode=mixed
+StateDirectory=celld
+StateDirectoryMode=0750
+CacheDirectory=celld
+CacheDirectoryMode=0750
+RuntimeDirectory=celld
+RuntimeDirectoryMode=0750
+LimitNOFILE=1048576
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

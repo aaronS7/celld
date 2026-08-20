@@ -1,0 +1,607 @@
+<!DOCTYPE html>
+<html lang="en" data-document-kind="nats-jetstream-pool-implementation-plan">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A detailed, human- and agent-readable implementation plan for scaling a NATS JetStream pool for celld queues on exe.dev.">
+  <meta name="theme-color" content="#112733">
+  <title>NATS JetStream pool · implementation plan</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f2f5f3; --panel: #fffefa; --ink: #172329; --muted: #5d6970;
+      --dark: #112733; --blue: #276f91; --cyan: #79dce8; --lime: #caf26b;
+      --blue-soft: #dceef5; --green: #287652; --green-soft: #dff2e5;
+      --amber: #98611a; --amber-soft: #f7e8ce; --red: #9f4139; --red-soft: #f6dfdc;
+      --violet: #6157a6; --violet-soft: #e9e6f5; --line: rgb(23 35 41 / 16%);
+      --shadow: 0 17px 48px rgb(17 39 51 / 8%);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --serif: Georgia, "Times New Roman", serif; --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; color: var(--ink); background: radial-gradient(circle at 7% 2%, rgb(121 220 232 / 16%), transparent 29rem), radial-gradient(circle at 95% 10%, rgb(202 242 107 / 13%), transparent 31rem), var(--paper); font: 16px/1.62 var(--sans); }
+    a { color: var(--blue); text-underline-offset: .18em; } a:hover { color: var(--green); }
+    code { font-family: var(--mono); } :not(pre) > code { padding: .1rem .3rem; border-radius: .28rem; background: rgb(23 35 41 / 7%); font-size: .9em; }
+    pre { margin: .82rem 0 0; padding: 1rem 1.1rem; overflow: auto; border-radius: .7rem; color: #effcff; background: var(--dark); font: .81rem/1.58 var(--mono); white-space: pre-wrap; }
+    .skip-link { position: fixed; top: .5rem; left: .5rem; z-index: 50; transform: translateY(-180%); padding: .55rem .8rem; color: var(--dark); background: var(--lime); } .skip-link:focus { transform: none; }
+    .wrap { width: min(1160px, calc(100% - 2rem)); margin-inline: auto; }
+    header { position: relative; overflow: hidden; padding: 4.8rem 0 3.5rem; color: white; background: linear-gradient(rgb(255 255 255 / 4%) 1px, transparent 1px), linear-gradient(90deg, rgb(255 255 255 / 4%) 1px, transparent 1px), linear-gradient(126deg, #0d2029, #153a4c 58%, #245d70); background-size: 3rem 3rem, 3rem 3rem, auto; }
+    header::after { position: absolute; right: -9rem; bottom: -15rem; width: 38rem; height: 38rem; border: 5rem solid rgb(121 220 232 / 9%); border-radius: 50%; content: ""; }
+    .eyebrow, .kicker, .task-id { display: block; margin: 0 0 .72rem; color: var(--blue); font: 820 .73rem/1.2 var(--mono); letter-spacing: .13em; text-transform: uppercase; } header .eyebrow { color: var(--cyan); }
+    h1, h2 { font-family: var(--serif); font-weight: 500; } h1 { max-width: 1040px; margin: 0; font-size: clamp(3rem, 7vw, 6.3rem); line-height: .94; letter-spacing: -.055em; } h1 span { color: var(--cyan); }
+    .hero-copy { max-width: 900px; margin: 1.4rem 0 0; color: #dcecf1; font-size: clamp(1.03rem, 2vw, 1.18rem); }
+    .pills, .actions { display: flex; flex-wrap: wrap; gap: .62rem; } .pills { margin: 1.45rem 0 0; padding: 0; list-style: none; } .pills li { padding: .4rem .68rem; border: 1px solid rgb(255 255 255 / 25%); border-radius: 999px; background: rgb(255 255 255 / 8%); font-size: .88rem; } .pills b { color: var(--cyan); }
+    .actions { position: relative; z-index: 2; margin-top: 1.45rem; } .button, button { display: inline-flex; align-items: center; justify-content: center; min-height: 2.55rem; padding: .58rem .85rem; border: 1px solid currentColor; border-radius: .52rem; color: inherit; background: transparent; font: inherit; font-weight: 760; text-decoration: none; cursor: pointer; } header .button, header button { color: white; border-color: rgb(255 255 255 / 48%); } header .primary { color: var(--dark); border-color: var(--cyan); background: var(--cyan); }
+    button:focus-visible, a:focus-visible, summary:focus-visible { outline: 3px solid var(--lime); outline-offset: 3px; }
+    nav { position: sticky; top: 0; z-index: 20; border-bottom: 1px solid var(--line); background: rgb(242 245 243 / 94%); backdrop-filter: blur(14px); } nav .wrap { display: flex; gap: 1.05rem; overflow-x: auto; } nav a { padding: .82rem 0; color: var(--muted); font-size: .81rem; font-weight: 780; text-decoration: none; white-space: nowrap; }
+    main { padding-bottom: 5rem; } section { padding-top: 4.15rem; scroll-margin-top: 3.6rem; }
+    h2 { max-width: 960px; margin: 0; font-size: clamp(2.15rem, 4.2vw, 3.7rem); line-height: 1.03; letter-spacing: -.04em; } h3 { margin: 0 0 .45rem; font-size: 1.08rem; } h4 { margin: .9rem 0 .35rem; } p { margin: .58rem 0; } ul, ol { margin-top: .55rem; }
+    .intro { max-width: 920px; margin: .9rem 0 1.5rem; color: var(--muted); }
+    .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; } .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .card, .callout, .table-shell, .task, .contract, .equation { border: 1px solid var(--line); border-radius: .82rem; background: var(--panel); box-shadow: var(--shadow); }
+    .card { padding: 1.2rem 1.25rem; } .card p { color: var(--muted); } .label { display: block; margin-bottom: .5rem; color: var(--blue); font: 800 .72rem/1.2 var(--mono); letter-spacing: .09em; text-transform: uppercase; }
+    .callout { padding: 1.25rem 1.35rem; } .callout.warning { border-left: .38rem solid var(--amber); background: linear-gradient(90deg, var(--amber-soft), var(--panel) 43%); } .callout.danger { border-left: .38rem solid var(--red); background: linear-gradient(90deg, var(--red-soft), var(--panel) 43%); } .callout.good { border-left: .38rem solid var(--green); background: linear-gradient(90deg, var(--green-soft), var(--panel) 43%); } .callout.info { border-left: .38rem solid var(--blue); background: linear-gradient(90deg, var(--blue-soft), var(--panel) 43%); }
+    .equation { padding: 1.25rem 1.35rem; color: #eaffff; background: linear-gradient(125deg, #143344, #1f586c); } .equation code { display: block; margin: .45rem 0; color: var(--cyan); font-size: clamp(1rem, 2vw, 1.25rem); }
+    .table-shell { overflow-x: auto; } table { width: 100%; min-width: 760px; border-collapse: collapse; } th, td { padding: .82rem .9rem; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; } th { color: var(--muted); background: #eef2f1; font-size: .76rem; letter-spacing: .07em; text-transform: uppercase; } tr:last-child td { border-bottom: 0; }
+    .status { display: inline-flex; padding: .22rem .5rem; border-radius: 999px; font: 800 .69rem var(--mono); text-transform: uppercase; white-space: nowrap; } .status.current { color: var(--green); background: var(--green-soft); } .status.planned { color: var(--blue); background: var(--blue-soft); } .status.gate { color: var(--amber); background: var(--amber-soft); } .status.blocked { color: var(--red); background: var(--red-soft); } .status.choice { color: var(--violet); background: var(--violet-soft); }
+    .task { margin-top: .9rem; overflow: hidden; } .task summary { display: grid; grid-template-columns: 6.2rem minmax(0, 1fr) auto; gap: .8rem; align-items: center; padding: 1rem 1.1rem; cursor: pointer; } .task summary::marker { color: var(--blue); } .task summary h3 { margin: 0; } .task-id { margin: 0; } .task-body { padding: 0 1.2rem 1.2rem; border-top: 1px solid var(--line); } .task-body .grid { margin-top: 1rem; } .task-body .card { box-shadow: none; }
+    .contract { padding: 1.25rem 1.35rem; } .contract dl { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: .46rem 1rem; margin: 0; } .contract dt { color: var(--muted); font-weight: 750; } .contract dd { margin: 0; overflow-wrap: anywhere; }
+    footer { padding: 2rem 0 3rem; border-top: 1px solid var(--line); color: var(--muted); } .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 40; transform: translateY(150%); padding: .7rem .9rem; border-radius: .5rem; color: white; background: var(--dark); transition: transform .18s ease; } .toast.show { transform: none; }
+    @media (max-width: 900px) { .grid, .grid.two { grid-template-columns: 1fr 1fr; } .task summary { grid-template-columns: 5.3rem minmax(0, 1fr); } .task summary .status { grid-column: 2; justify-self: start; } }
+    @media (max-width: 650px) { .grid, .grid.two { grid-template-columns: 1fr; } .contract dl { grid-template-columns: 1fr; } .contract dd { margin-bottom: .5rem; } h1 { font-size: clamp(2.65rem, 15vw, 4.5rem); } }
+    @media print { nav, .actions, .toast { display: none !important; } body { background: white; } details.task:not([open]) > *:not(summary) { display: block; } .card, .callout, .table-shell, .task, .contract, .equation { break-inside: avoid; box-shadow: none; } a { color: inherit; } }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "name": "NATS JetStream pool implementation plan for celld",
+    "description": "An implementation and operations plan for scaling durable celld queues on a NATS JetStream cluster running on exe.dev.",
+    "dateModified": "2026-08-20",
+    "version": "1.0.0"
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema_version": "1.0.0",
+    "document_kind": "nats_jetstream_pool_implementation_plan",
+    "title": "NATS JetStream pool implementation plan for celld on exe.dev",
+    "status": "proposed",
+    "last_verified": "2026-08-20",
+    "objective": "Operate a dedicated, recoverable JetStream pool that preserves R3 queue availability through one server loss and scales aggregate celld queue throughput through placement and logical queue sharding.",
+    "scope": {
+      "in": [
+        "dedicated exe.dev NATS VMs and persistent disks",
+        "encrypted overlay, NATS TLS, authentication, and least privilege",
+        "three- or five-server odd cluster topology",
+        "JetStream metadata, primary streams, DLQ streams, and durable consumers",
+        "capacity, placement, peer movement, hot-queue sharding, monitoring, backup, restore, and maintenance",
+        "celld queue plan, permissions, reconcile, and runtime-only integration",
+        "celldctl roadmap for NATS operations"
+      ],
+      "out": [
+        "celld execution-node provisioning, covered by CELLD-POOL-PLAN.html",
+        "multi-region JetStream super-cluster design",
+        "claims that exe.dev VMs are independent availability zones or hosts",
+        "automatic destructive stream deletion or in-place restore into the live account"
+      ]
+    },
+    "current_evidence": {
+      "local_nats_server_version": "2.14.4",
+      "local_nats_cli_available": false,
+      "cluster_provisioned_by_this_document": false,
+      "celld_stream_mapping": "one primary stream plus one DLQ stream per logical queue",
+      "celld_consumer_model": "all celld nodes for a logical queue pull from the same durable consumer",
+      "celldctl_nats_orchestration": "not implemented"
+    },
+    "external_dependencies": [
+      {
+        "id": "EXT-CELLD-QUEUE-TOOLING",
+        "status": "required",
+        "description": "One selected v0.2.1-compatible celld artifact providing queues plan, diff, permissions, reconcile, and runtime-only validation."
+      },
+      {
+        "id": "EXT-CELLDCTL-ROLE-INVENTORY",
+        "status": "required",
+        "description": "A backward-compatible celldctl inventory schema that can distinguish celld and NATS node roles."
+      }
+    ],
+    "topology": {
+      "starting_server_count": 3,
+      "horizontal_growth_target": 5,
+      "stream_replica_factor": 3,
+      "recommended_co_location": false,
+      "ports": [
+        {"port": 4222, "purpose": "TLS NATS clients", "allowed_sources": "celld nodes and authorized operator/backup hosts on overlay"},
+        {"port": 6222, "purpose": "TLS NATS cluster routes", "allowed_sources": "NATS servers on overlay only"},
+        {"port": 8222, "purpose": "HTTP monitoring", "allowed_sources": "loopback collector only"}
+      ]
+    },
+    "immutable_identity": [
+      "NATS cluster name",
+      "each server_name",
+      "each server's JetStream store_dir",
+      "NATS operator and account",
+      "celld queue namespace",
+      "logical queue names and their shard routing contract",
+      "TLS CA trust and stable private DNS names, except through an explicit rotation procedure"
+    ],
+    "invariants": [
+      "Use an odd number of JetStream servers, normally three or five.",
+      "An R3 stream tolerates one server loss only while a majority remains and replicas fail independently.",
+      "One JetStream stream has one RAFT leader; extra servers do not parallelize one stream's writes.",
+      "Adding servers does not automatically move every existing stream or balance every leader.",
+      "Make one peer-membership change at a time and wait for a named leader plus current zero-lag replacement before the next.",
+      "One logical celld queue creates both a primary and a DLQ stream; size, monitor, and back up both.",
+      "R3 is availability, not backup. Snapshots must leave the live cluster's failure set and be restored in isolation.",
+      "The celld fleet bucket does not contain JetStream queue payload, DLQ, or delivery state.",
+      "The exe.dev HTTPS proxy and VM-to-VM HTTPS integration are not transports for NATS client or route traffic."
+    ],
+    "capacity_model": {
+      "cluster_physical_bytes": "replica_factor * sum(primary_max_bytes + dlq_max_bytes) plus filesystem, compaction, catch-up, snapshot, and failure headroom",
+      "three_node_r3_per_server_starting_bound": "2 * sum(logical_queue_max_bytes) plus 30-50 percent headroom when primary and DLQ limits are equal",
+      "account_limits": "NATS account and max_file_store limits remain above all allowed streams plus maintenance headroom.",
+      "consumer_concurrency": "MaxAckPending is shared across every celld worker attached to one durable consumer; set it above useful concurrency without creating an unsafe redelivery wave.",
+      "shard_count": "ceil(peak_required_queue_throughput / measured_safe_single_stream_throughput), then add failure and growth headroom",
+      "ordering": "Logical queue sharding preserves ordering only within each shard."
+    },
+    "credential_roles": [
+      {"role": "server", "permissions": "cluster route, JetStream storage, operator/account resolver", "lifetime": "rotated service identity"},
+      {"role": "provisioner", "permissions": "namespace-scoped JetStream resource management", "lifetime": "short lived and absent from runtime nodes"},
+      {"role": "celld_runtime", "permissions": "inspect, publish, pull, progress/final ACK, NAK, and DLQ transfer; explicit management deny", "lifetime": "rotatable per-node or fleet runtime identity"},
+      {"role": "monitor", "permissions": "read-only account/stream/consumer health", "lifetime": "rotated service identity"},
+      {"role": "backup", "permissions": "snapshot and isolated restore workflow", "lifetime": "job-scoped where practical"}
+    ],
+    "celldctl_roadmap": [
+      {
+        "id": "NCTL-001",
+        "command": "fleet add-node --role nats and fleet provision-exe --role nats",
+        "status": "planned",
+        "requirements": ["backward-compatible inventory schema", "stable server_name and store_dir", "documented exe.dev operations only", "plan output and exact targets"]
+      },
+      {
+        "id": "NCTL-002",
+        "command": "nats apply and nats status",
+        "status": "planned",
+        "requirements": ["config validation before restart", "bounded parallel read-only status", "meta, stream, consumer, lag, disk, version, and TLS evidence", "never print credentials"]
+      },
+      {
+        "id": "NCTL-003",
+        "command": "nats move-peer and nats rollout",
+        "status": "planned",
+        "requirements": ["one membership change at a time", "preflight eligible replacement", "wait for leader and zero lag", "max_unavailable=1", "abort on under-replication"]
+      },
+      {
+        "id": "NCTL-004",
+        "command": "nats backup and nats restore-drill",
+        "status": "planned",
+        "requirements": ["enumerate primary and DLQ streams", "off-cluster encrypted destination", "retention manifest", "isolated account and namespace", "verify counts, sequences, and consumers"]
+      }
+    ],
+    "phases": [
+      {
+        "id": "N-000",
+        "title": "Freeze versions, identities, and capacity policy",
+        "status": "ready",
+        "depends_on": [],
+        "tasks": [
+          "Pin nats-server and NATS CLI versions and checksums.",
+          "Choose the NATS cluster name, stable server names, overlay names, account, celld namespace, store directories, replica factor, and placement tags.",
+          "Inventory every logical queue, primary/DLQ limit, retention rule, consumer setting, throughput SLO, RPO, and RTO."
+        ],
+        "acceptance": [
+          "Physical and per-server disk budgets include replicas, DLQs, and maintenance headroom.",
+          "No immutable identity remains implicit."
+        ]
+      },
+      {
+        "id": "N-100",
+        "title": "Build network, TLS, and authorization",
+        "status": "ready",
+        "depends_on": ["N-000"],
+        "tasks": [
+          "Create three dedicated exe.dev VMs with persistent disks and enroll them in the encrypted overlay.",
+          "Issue a private CA, per-server SAN certificates, and distinct provisioner, runtime, monitor, and backup identities.",
+          "Bind 4222 and 6222 to private reachability, keep 8222 on loopback, and enforce overlay plus host firewall ACLs."
+        ],
+        "acceptance": [
+          "Client and route TLS validation succeeds by stable private DNS name.",
+          "The monitoring listener and cluster route port are not publicly reachable.",
+          "No credentials are embedded in CELLD_NATS_URLS."
+        ]
+      },
+      {
+        "id": "N-200",
+        "title": "Bootstrap a three-server JetStream cluster",
+        "status": "ready",
+        "depends_on": ["N-100"],
+        "tasks": [
+          "Validate each nats-server configuration before starting it.",
+          "Start all three servers with the same cluster name, stable route seeds, unique server_name, and unique persistent store_dir.",
+          "Verify JetStream health, meta leader, membership, file-store limits, and single-node-loss quorum before creating application resources."
+        ],
+        "acceptance": [
+          "Exactly three intended servers participate and the meta group has a leader.",
+          "Stopping any one server leaves quorum available.",
+          "Restarting it returns it current without changing identity."
+        ]
+      },
+      {
+        "id": "N-300",
+        "title": "Reconcile celld queue resources and restrict runtime",
+        "status": "ready",
+        "depends_on": ["N-200", "EXT-CELLD-QUEUE-TOOLING"],
+        "tasks": [
+          "Generate and review a generation-bound celld queues plan for every primary, DLQ, and durable consumer.",
+          "Generate permissions, issue runtime credentials, and reconcile with a temporary provisioning identity.",
+          "Start celld with CELLD_NATS_MODE=runtime and prove management operations are denied while publish, pull, ACK, NAK, DLQ, and health operations work."
+        ],
+        "acceptance": [
+          "Every application stream and consumer is R3 with file storage and a current leader/replica set.",
+          "The runtime identity cannot create, edit, or delete streams or consumers.",
+          "Repeated reconcile is idempotent and audited without secrets."
+        ]
+      },
+      {
+        "id": "N-400",
+        "title": "Qualify capacity, failure, and recovery",
+        "status": "ready",
+        "depends_on": ["N-300"],
+        "tasks": [
+          "Benchmark representative publish, pull, ACK, redelivery, DLQ, disk, and catch-up behavior with declared SLOs.",
+          "Test one-server stop, leader loss, route partition, disk warning/full backpressure, and complete cluster restart.",
+          "Snapshot every primary and DLQ off-cluster and restore into an isolated account/namespace; verify message counts, sequence bounds, and consumer state."
+        ],
+        "acceptance": [
+          "R3 stays available through one server loss and returns fully current afterward.",
+          "Capacity limits reject new work explicitly instead of silently evicting unacknowledged messages.",
+          "The restore drill meets declared RPO/RTO and does not touch the live namespace."
+        ]
+      },
+      {
+        "id": "N-500",
+        "title": "Scale servers, placement, and logical queues",
+        "status": "ready",
+        "depends_on": ["N-400"],
+        "tasks": [
+          "For horizontal server capacity, add two qualified nodes to move from three to five and wait for healthy meta membership.",
+          "Move one stream replica at a time using placement and peer management; after each move wait for a leader and every replacement current at zero lag.",
+          "Keep R3 unless the explicit goal is R5 failure tolerance and its write/storage cost is accepted.",
+          "For a hot single stream, create multiple logical celld queue shards, reconcile each primary/DLQ pair, and hash application work across shards."
+        ],
+        "acceptance": [
+          "Existing R3 replicas and leaders are deliberately distributed over the expanded pool.",
+          "No stream is under-replicated during or after movement.",
+          "Shard routing, per-shard ordering, idempotency, and rollback are tested before producer cutover."
+        ]
+      },
+      {
+        "id": "N-600",
+        "title": "Automate safe operations in celldctl",
+        "status": "ready",
+        "depends_on": ["N-500", "EXT-CELLDCTL-ROLE-INVENTORY"],
+        "tasks": [
+          "Implement read-only status first, then config apply, one-peer movement, one-node rollout, backup, and isolated restore drill.",
+          "Require plan output, exact targets, concurrency one for stateful mutations, health gates, audit artifacts, and secret redaction.",
+          "Refuse stream delete, purge, wildcard mutation, or live-account restore in normal scaling workflows."
+        ],
+        "acceptance": [
+          "Automation aborts on no leader, lag, under-replication, failed config validation, missing backup, or unexpected target.",
+          "Every mutation records before/after peer sets and verification evidence."
+        ]
+      }
+    ],
+    "release_gates": [
+      {"id": "NG-01", "condition": "Pinned nats-server and NATS CLI versions/checksums exist, and all server configs pass validation."},
+      {"id": "NG-02", "condition": "Meta group, every primary, every DLQ, and every durable consumer have leaders and intended current replicas."},
+      {"id": "NG-03", "condition": "TLS and least-privilege authorization tests pass; runtime management is denied."},
+      {"id": "NG-04", "condition": "Disk, account, stream, ACK-pending, redelivery, and publish-latency alerts fire before hard limits."},
+      {"id": "NG-05", "condition": "One-server loss and return-to-current tests meet the queue SLO."},
+      {"id": "NG-06", "condition": "Off-cluster snapshot and isolated restore verify primary, DLQ, and consumer state within RPO/RTO."},
+      {"id": "NG-07", "condition": "Runbook states that one exe.dev region is not proof of independent AZ or host failure domains."}
+    ],
+    "safe_commands": [
+      "nats-server -t -c /etc/nats/nats-server.conf",
+      "curl --fail http://127.0.0.1:8222/healthz?js-enabled-only=true",
+      "nats stream info STREAM",
+      "nats server check stream --stream=STREAM --peer-expect=3",
+      "celld queues diff --plan queue-plan.json",
+      "celld diagnose --read-only"
+    ],
+    "mutating_commands_requiring_operator_review": [
+      "celld queues reconcile --plan queue-plan.json",
+      "nats stream cluster peer-remove STREAM SERVER",
+      "nats stream edit STREAM --replicas=N",
+      "nats stream backup STREAM DESTINATION --consumers",
+      "nats stream restore SNAPSHOT_DIRECTORY"
+    ],
+    "related_documents": [
+      {"kind": "overview", "href": "CELLD-NATS-POOL-ARCHITECTURE.html"},
+      {"kind": "celld_pool_plan", "href": "CELLD-POOL-PLAN.html"}
+    ],
+    "sources": [
+      {"title": "celld production NATS queues", "href": "../nats-queues-production.md"},
+      {"title": "celld provisioning credentials", "href": "../queues/02-provisioning-credentials.md"},
+      {"title": "celld failure-domain testing", "href": "../queues/05-failure-domain-testing.md"},
+      {"title": "NATS JetStream clustering", "href": "https://docs.nats.io/learn/topologies/jetstream-in-a-cluster.md"},
+      {"title": "NATS scaling and peer management", "href": "https://docs.nats.io/learn/clustering/scaling-and-peers.md"},
+      {"title": "NATS durable worker pool", "href": "https://docs.nats.io/learn/jetstream/worker-pool.md"},
+      {"title": "NATS stream backup and restore", "href": "https://docs.nats.io/learn/backup-recovery/stream-backup-restore.md"},
+      {"title": "exe.dev cross-VM networking", "href": "https://exe.dev/docs/faq/cross-vm-networking.md"}
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to implementation plan</a>
+  <header><div class="wrap">
+    <p class="eyebrow">Architecture set · JetStream pool</p>
+    <h1>Scale durable streams. <span>Respect quorum.</span></h1>
+    <p class="hero-copy">A staged plan for a dedicated NATS JetStream pool on exe.dev: R3 availability, explicit disk limits, private TLS, safe peer movement, logical queue sharding, and off-cluster recovery.</p>
+    <ul class="pills" aria-label="Document metadata"><li><b>Status</b> proposed</li><li><b>Verified</b> <time datetime="2026-08-20">2026-08-20</time></li><li><b>Start</b> 3 servers / R3</li><li><b>Growth</b> 5 servers + shards</li></ul>
+    <div class="actions"><a class="button primary" href="CELLD-NATS-POOL-ARCHITECTURE.html">Architecture overview</a><a class="button" href="CELLD-POOL-PLAN.html">celld pool plan</a><button type="button" data-copy-plan>Copy agent JSON</button><button type="button" data-print>Print</button></div>
+  </div></header>
+
+  <nav aria-label="Plan sections"><div class="wrap">
+    <a href="#outcome">Outcome</a><a href="#topology">Topology</a><a href="#capacity">Capacity</a><a href="#security">Security</a>
+    <a href="#bootstrap">Bootstrap</a><a href="#resources">Queue resources</a><a href="#scale">Scale</a><a href="#backup">Backup</a>
+    <a href="#automation">Automation</a><a href="#tasks">Tasks</a><a href="#gates">Gates</a><a href="#agent-handoff">Agent handoff</a>
+  </div></nav>
+
+  <main id="main" class="wrap">
+    <section id="outcome">
+      <p class="kicker">01 · desired outcome</p>
+      <h2>A stateful pool that survives one server loss and restores after operator loss.</h2>
+      <p class="intro">Start with three dedicated persistent NATS VMs, R3 primary/DLQ streams, and replicated durable consumers. Add servers for aggregate capacity and placement; add logical queue shards when one stream leader is the limit.</p>
+      <div class="grid">
+        <article class="card"><span class="label">availability</span><h3>R3 + quorum</h3><p>Three replicas acknowledge through a majority and tolerate one server loss. A second loss removes quorum until a member returns.</p></article>
+        <article class="card"><span class="label">throughput</span><h3>Many leaders</h3><p>Aggregate throughput grows when streams and leaders spread over the pool. One hot stream still sends every write through one leader.</p></article>
+        <article class="card"><span class="label">recovery</span><h3>Snapshots off cluster</h3><p>Replication handles machine loss. Encrypted snapshots and isolated restore drills handle deletion, corruption, compromise, and full-cluster loss.</p></article>
+      </div>
+      <div class="callout warning" style="margin-top:1rem"><strong>exe.dev boundary:</strong> dedicated VMs remove celld/NATS resource contention, but exe.dev documents one account region and no private VM network. It does not document distinct hosts or availability zones. Use an encrypted overlay and do not label three VMs “three AZs.”</div>
+    </section>
+
+    <section id="topology">
+      <p class="kicker">02 · topology and identity</p>
+      <h2>Use an odd cluster and keep identities stable.</h2>
+      <div class="grid two">
+        <article class="card"><span class="label">starting pool</span><h3>nats-01 · nats-02 · nats-03</h3><p>Every server is JetStream-enabled, has a unique <code>server_name</code> and persistent <code>store_dir</code>, joins the same cluster over TLS routes, and participates in the meta group.</p></article>
+        <article class="card"><span class="label">growth pool</span><h3>nats-04 · nats-05</h3><p>Add two—not one—to reach the next odd topology. Keep application streams at R3 unless the explicit goal is R5 and its higher write/storage cost is accepted.</p></article>
+      </div>
+      <div class="table-shell" role="region" aria-label="NATS network port table" tabindex="0" style="margin-top:1rem"><table>
+        <thead><tr><th>Port</th><th>Purpose</th><th>Allowed source</th><th>Exposure</th></tr></thead><tbody>
+          <tr><td><code>4222/TCP</code></td><td>TLS NATS clients</td><td>celld nodes and authorized operator/backup identities</td><td>Encrypted overlay only</td></tr>
+          <tr><td><code>6222/TCP</code></td><td>TLS cluster routes</td><td>NATS servers</td><td>Encrypted overlay only</td></tr>
+          <tr><td><code>8222/TCP</code></td><td>HTTP monitoring</td><td>Local collector</td><td>Loopback; it has no built-in authorization</td></tr>
+        </tbody></table></div>
+      <div class="callout danger" style="margin-top:1rem"><strong>Do not rename live state:</strong> keep the cluster name, each <code>server_name</code>, account, celld namespace, logical queue names, and store paths stable. A namespace change does not migrate queues; it creates a different empty resource set.</div>
+    </section>
+
+    <section id="capacity">
+      <p class="kicker">03 · capacity and hot-stream model</p>
+      <h2>Budget every copy of both streams.</h2>
+      <div class="equation"><strong>Cluster physical storage</strong><code>R × Σ(primary max_bytes + DLQ max_bytes) + maintenance headroom</code><p>With exactly three servers, R3, and equal primary/DLQ limits, every server normally holds one copy of both: begin with <code>2 × Σ(queue max_bytes)</code> per server, then add 30–50% filesystem, compaction, catch-up, snapshot, and failure headroom.</p></div>
+      <div class="grid" style="margin-top:1rem">
+        <article class="card"><span class="label">three limit layers</span><h3>Application → operator → account</h3><p>Wrangler/celld queue policy limits each queue; <code>CELLD_NATS_POLICY_MAX_*</code> limits what a deployment may ask for; NATS account and <code>max_file_store</code> limit the whole platform.</p></article>
+        <article class="card"><span class="label">consumer window</span><h3>Concurrency is shared</h3><p>Every celld node pulls from one durable consumer per logical queue. <code>MaxAckPending</code> is shared across the pool; <code>AckWait</code> must exceed healthy processing time without delaying real crash recovery excessively.</p></article>
+        <article class="card"><span class="label">DLQ growth</span><h3>Plan it separately</h3><p>Each queue has a DLQ with its own bytes and message count. Primary age expiry does not automatically age DLQ records; alert, retain, replay, and delete through an explicit policy.</p></article>
+      </div>
+      <div class="callout info" style="margin-top:1rem"><strong>Hot stream rule:</strong> if the stream leader saturates, more followers or celld workers will not remove that serial write path. Define <code>queue-00 … queue-K</code>, reconcile one primary and DLQ per shard, hash by a stable application key, and document that ordering is per shard.</div>
+    </section>
+
+    <section id="security">
+      <p class="kicker">04 · transport and authority</p>
+      <h2>Use two private layers and several credential roles.</h2>
+      <p class="intro">The encrypted overlay supplies VM-private reachability; NATS TLS still supplies server identity and protocol encryption. NATS credentials supply account isolation and subject/API authorization.</p>
+      <div class="table-shell" role="region" aria-label="Credential role table" tabindex="0"><table>
+        <thead><tr><th>Identity</th><th>May do</th><th>Must not retain</th></tr></thead><tbody>
+          <tr><td>NATS server</td><td>Join routes, host JetStream, resolve operator/account claims</td><td>Offline account signing keys</td></tr>
+          <tr><td>Queue provisioner</td><td>Create/update exact namespace streams, consumers, and control resources</td><td>Permanent presence on celld runtime VMs</td></tr>
+          <tr><td>celld runtime</td><td>Inspect, publish, pull, progress/final ACK, NAK, and DLQ transfer</td><td>Stream/consumer create, update, purge, or delete authority</td></tr>
+          <tr><td>Monitor</td><td>Read health, replica lag, usage, and consumer state</td><td>Mutation permissions</td></tr>
+          <tr><td>Backup/recovery</td><td>Snapshot; restore only into the approved isolated target</td><td>Routine runtime placement or publish access</td></tr>
+        </tbody></table></div>
+      <div class="callout warning" style="margin-top:1rem">Never put a token, user, or password in <code>CELLD_NATS_URLS</code>. URLs leak into diagnostics and process context. Use a restricted <code>.creds</code> file, CA bundle, and optional mTLS client key with narrow file permissions.</div>
+    </section>
+
+    <section id="bootstrap">
+      <p class="kicker">05 · cluster bootstrap</p>
+      <h2>Validate configuration before state exists.</h2>
+      <p class="intro">Provision three explicitly named, disk-sized exe.dev VMs using the documented <code>new</code> command, enroll the overlay, then install pinned <code>nats-server</code> and NATS CLI artifacts. The local VM currently has <code>nats-server 2.14.4</code>, but no <code>nats</code> CLI in <code>PATH</code>; pin both rather than inheriting that state accidentally.</p>
+      <pre><code># Illustrative node 1 configuration. Substitute stable overlay DNS and PKI paths.
+server_name: nats-01
+listen: &lt;NATS_01_OVERLAY_IP&gt;:4222
+http: 127.0.0.1:8222
+
+jetstream {
+  store_dir: /var/lib/nats/jetstream
+  max_file_store: &lt;EVIDENCE_DERIVED_LIMIT&gt;
+  max_memory_store: &lt;EVIDENCE_DERIVED_LIMIT&gt;
+}
+
+include /etc/nats/auth.conf
+
+tls {
+  cert_file: /etc/nats/pki/nats-01.pem
+  key_file: /etc/nats/pki/nats-01-key.pem
+  ca_file: /etc/nats/pki/ca.pem
+  verify: true
+}
+
+cluster {
+  name: celld-queues
+  listen: &lt;NATS_01_OVERLAY_IP&gt;:6222
+  routes: [
+    tls://nats-02.&lt;TAILNET&gt;.ts.net:6222
+    tls://nats-03.&lt;TAILNET&gt;.ts.net:6222
+  ]
+  tls {
+    cert_file: /etc/nats/pki/nats-01.pem
+    key_file: /etc/nats/pki/nats-01-key.pem
+    ca_file: /etc/nats/pki/ca.pem
+    verify: true
+  }
+}</code></pre>
+      <h3 style="margin-top:1.5rem">Preflight and read-only health</h3>
+      <pre><code># Before every start or restart
+nats-server -t -c /etc/nats/nats-server.conf
+
+# On each VM through its loopback monitor
+curl --fail 'http://127.0.0.1:8222/healthz?js-enabled-only=true'
+curl --fail 'http://127.0.0.1:8222/jsz?accounts=true&amp;streams=true&amp;consumers=true'
+
+# Once the NATS CLI is pinned and configured with a read-only context
+nats server report jetstream
+nats stream find --replicas=1</code></pre>
+      <div class="callout good" style="margin-top:1rem">Before application streams exist, stop each server once and prove the other two retain a meta leader. Restart the node with the same name and store path, then wait until it is current. That is the first quorum rehearsal, not the last.</div>
+    </section>
+
+    <section id="resources">
+      <p class="kicker">06 · celld queue resources</p>
+      <h2>Plan and reconcile; runtime nodes only validate.</h2>
+      <p class="intro">Do not hand-create celld streams. The selected v0.2.1-compatible celld queue tooling derives names, subjects, limits, replicas, duplicate windows, and consumer configuration from one resource plan.</p>
+      <pre><code># Generate a plan from reviewed queue policy and consumer inputs.
+celld queues plan \
+  --namespace &lt;STABLE_FLEET_NAMESPACE&gt; \
+  --policies queue-policies.json \
+  --consumers queue-consumers.json \
+  &gt; queue-plan.json
+
+# Read-only review with provisioning context.
+celld queues diff --plan queue-plan.json
+celld queues permissions --plan queue-plan.json &gt; runtime-permissions.json
+
+# Mutating step: temporary provisioning credentials and operator approval required.
+celld queues reconcile --plan queue-plan.json
+
+# Long-running celld nodes use restricted runtime credentials.
+CELLD_NATS_MODE=runtime
+CELLD_NATS_REPLICAS=3</code></pre>
+      <div class="grid two" style="margin-top:1rem">
+        <article class="card"><span class="label">resource gate</span><h3>Validate every RAFT group</h3><p>Every primary, DLQ, and durable consumer must show the intended replica count, a named leader, current followers, zero persistent lag, file storage, and exact policy.</p></article>
+        <article class="card"><span class="label">authorization gate</span><h3>Prove denial</h3><p>Use runtime credentials to publish, pull, ACK/NAK, transfer to DLQ, and inspect. Then prove a direct stream/consumer management request is denied.</p></article>
+      </div>
+    </section>
+
+    <section id="scale">
+      <p class="kicker">07 · horizontal, vertical, and shard scaling</p>
+      <h2>Choose the operation that matches the bottleneck.</h2>
+      <div class="table-shell" role="region" aria-label="NATS scaling decision table" tabindex="0"><table>
+        <thead><tr><th>Bottleneck</th><th>Action</th><th>Safety condition</th></tr></thead><tbody>
+          <tr><td>Server disk or aggregate CPU across many streams</td><td>Add two servers to move 3→5, then deliberately redistribute R3 replica groups and leaders.</td><td>Meta healthy; eligible placement exists; one peer move at a time.</td></tr>
+          <tr><td>One VM needs more CPU, memory, or disk</td><td>Use documented exe.dev resize in a one-server maintenance window.</td><td>Other R3 members current; preserve <code>server_name</code>/<code>store_dir</code>; disk only grows.</td></tr>
+          <tr><td>One stream leader saturates</td><td>Shard the logical celld queue and route producers by stable key.</td><td>Plan/reconcile every primary+DLQ pair; test ordering/idempotency/cutover.</td></tr>
+          <tr><td>Queue handler backlog but NATS is healthy</td><td>Add celld workers and tune shared consumer settings.</td><td><code>MaxAckPending</code>, <code>AckWait</code>, handler budget, and downstream capacity support it.</td></tr>
+          <tr><td>Need to tolerate two simultaneous server losses</td><td>Evaluate R5 for selected streams.</td><td>Accept higher storage, network, catch-up, and commit cost; test actual SLO.</td></tr>
+        </tbody></table></div>
+      <h3 style="margin-top:1.5rem">Safe 3 → 5 expansion</h3>
+      <ol>
+        <li>Provision <code>nats-04</code> and <code>nats-05</code> with qualified disk, overlay, TLS, stable names, and the same cluster configuration.</li>
+        <li>Start both and wait for healthy five-member JetStream metadata. Do not claim existing application data moved.</li>
+        <li>For each stream, read its current leader, replicas, lag, and placement. Confirm an eligible replacement server exists.</li>
+        <li>Move one replica from an overloaded server using the supported peer-management command. If the command reports no placement target or under-replication, stop.</li>
+        <li>Wait for a named leader and for the replacement to become <em>current</em> with zero lag. Only then move another replica.</li>
+        <li>Repeat across primary, DLQ, and consumer groups; verify leaders and disk are acceptably distributed; rerun single-node-loss tests.</li>
+      </ol>
+      <pre><code># Read before mutation.
+nats stream info &lt;STREAM&gt;
+
+# Mutating peer move: exact stream/server and explicit operator approval.
+nats stream cluster peer-remove &lt;STREAM&gt; &lt;SERVER_TO_EVICT&gt;
+
+# Read until a leader exists and every replacement is current at zero lag.
+nats stream info &lt;STREAM&gt;
+nats server check stream --stream=&lt;STREAM&gt; --peer-expect=3</code></pre>
+      <div class="callout danger" style="margin-top:1rem">A peer removal can leave an R&gt;1 stream short if no eligible replacement exists. Never stack changes while catch-up is in progress. Adding two servers does not itself make an existing stream faster or rebalance it.</div>
+    </section>
+
+    <section id="backup">
+      <p class="kicker">08 · backup, restore, and maintenance</p>
+      <h2>Replication keeps serving; snapshots let you go back.</h2>
+      <div class="grid two">
+        <article class="card"><span class="label">backup workflow</span><ol><li>Enumerate every primary and DLQ stream from the approved plan.</li><li>Snapshot with consumer state to an encrypted destination outside the live pool.</li><li>Record stream config, counts, sequences, timestamp, checksum, retention, and tool versions.</li><li>Back up operator/account/TLS configuration separately through secret management.</li></ol></article>
+        <article class="card"><span class="label">restore drill</span><ol><li>Create an isolated account and namespace with no live publishers.</li><li>Restore under the original stream name; restore does not merge into a live stream.</li><li>Verify messages, first/last sequence, byte count, consumers, and delivery state.</li><li>Run duplicate-safe consumers, measure RPO/RTO, then destroy the isolated test by approved procedure.</li></ol></article>
+      </div>
+      <pre><code># Snapshot to a dated off-cluster mount; consumer state included explicitly.
+nats stream backup &lt;STREAM&gt; /mnt/off-cluster/&lt;DATE&gt;/&lt;STREAM&gt; --consumers
+
+# Restore only in the approved isolated context; the stream must not exist.
+nats stream restore /mnt/off-cluster/&lt;DATE&gt;/&lt;STREAM&gt;
+nats stream info &lt;STREAM&gt;</code></pre>
+      <h3 style="margin-top:1.5rem">One-server maintenance loop</h3>
+      <ol><li>Require all R3 replicas current, leaders present, disk below thresholds, and a recent verified backup.</li><li>Stop celld on that VM if co-location exists; dedicated NATS VMs avoid this coupling.</li><li>Stop one NATS member and verify service continues on the other two.</li><li>Maintain or upgrade without changing server identity or store path.</li><li>Restart, wait for all replicas current at zero lag, rerun health and publish/consume smoke tests, then proceed.</li></ol>
+    </section>
+
+    <section id="automation">
+      <p class="kicker">09 · celldctl operations roadmap</p>
+      <h2>Automate observation before mutation.</h2>
+      <p class="intro">Current celldctl has no NATS role or cluster workflow. Add these as planned interfaces only after the manual runbooks and failure gates are reproducible.</p>
+      <div class="grid two">
+        <article class="card"><span class="label">NCTL-001 · planned</span><h3>Role-aware inventory + provision</h3><p>Add NATS node role, stable server identity, overlay endpoints, store path, capacity class, version/checksum, and documented exe.dev plan output without breaking schema v1.</p></article>
+        <article class="card"><span class="label">NCTL-002 · planned</span><h3><code>nats status|apply</code></h3><p>Status fans out read-only JSON for meta, streams, consumers, lag, disk, TLS, and versions. Apply validates config before a one-node restart.</p></article>
+        <article class="card"><span class="label">NCTL-003 · planned</span><h3><code>nats move-peer|rollout</code></h3><p>Preflight replacement eligibility, mutate one group, wait for leader/current/zero lag, retain before-and-after evidence, and abort on under-replication.</p></article>
+        <article class="card"><span class="label">NCTL-004 · planned</span><h3><code>nats backup|restore-drill</code></h3><p>Enumerate exact streams, write encrypted off-cluster artifacts and manifests, create an isolated target, restore, verify, and never default to live-account recovery.</p></article>
+      </div>
+    </section>
+
+    <section id="tasks">
+      <p class="kicker">10 · execution plan</p>
+      <h2>Seven phases with explicit stateful dependencies.</h2>
+      <p class="intro">Task IDs and gates match <code>#agent-plan</code>. Open a phase for its human summary.</p>
+      <details class="task" open><summary><span class="task-id">N-000</span><h3>Freeze versions, identities, and capacity policy</h3><span class="status current">ready</span></summary><div class="task-body"><p>Pin server/CLI artifacts; declare cluster/server/account/namespace/store identities; inventory every queue, DLQ, consumer, limit, SLO, RPO, and RTO; compute replica-aware disk.</p></div></details>
+      <details class="task"><summary><span class="task-id">N-100</span><h3>Build network, TLS, and authorization</h3><span class="status current">ready after N-000</span></summary><div class="task-body"><p>Create three dedicated VMs, enroll the overlay, issue per-role identities, bind only private ports, and prove hostname validation plus public inaccessibility.</p></div></details>
+      <details class="task"><summary><span class="task-id">N-200</span><h3>Bootstrap three-server JetStream</h3><span class="status current">ready after N-100</span></summary><div class="task-body"><p>Validate configs, start three stable members, verify meta quorum/file limits, and rehearse one-server loss and return-to-current before application resources.</p></div></details>
+      <details class="task"><summary><span class="task-id">N-300</span><h3>Reconcile celld queue resources</h3><span class="status gate">celld tooling dependency</span></summary><div class="task-body"><p>Generate plan and permissions, reconcile using temporary authority, run celld in runtime-only mode, verify R3 primary/DLQ/consumer groups, and prove management denial.</p></div></details>
+      <details class="task"><summary><span class="task-id">N-400</span><h3>Qualify capacity, failure, and recovery</h3><span class="status current">ready after N-300</span></summary><div class="task-body"><p>Benchmark, inject node/leader/route/disk/full-restart failures, validate explicit backpressure, snapshot every stream, and restore into isolation within RPO/RTO.</p></div></details>
+      <details class="task"><summary><span class="task-id">N-500</span><h3>Scale servers, placement, and logical queues</h3><span class="status current">ready after N-400</span></summary><div class="task-body"><p>Add two servers for a five-node pool, move one replica at a time, distribute leaders, retain R3 unless R5 is deliberate, and shard hot queues at the application boundary.</p></div></details>
+      <details class="task"><summary><span class="task-id">N-600</span><h3>Automate safe operations in celldctl</h3><span class="status gate">role inventory dependency</span></summary><div class="task-body"><p>Implement read-only status first, then guarded apply, peer movement, rollout, backup, and isolated restore drills. Refuse wildcard/destructive mutations in normal scaling paths.</p></div></details>
+    </section>
+
+    <section id="gates">
+      <p class="kicker">11 · acceptance gates</p>
+      <h2>No production label without quorum and recovery evidence.</h2>
+      <div class="table-shell" role="region" aria-label="JetStream gate table" tabindex="0"><table>
+        <thead><tr><th>ID</th><th>Condition</th><th>Status</th></tr></thead><tbody>
+          <tr><td>NG-01</td><td>Pinned server/CLI versions and checksums exist; every configuration validates.</td><td><span class="status gate">required</span></td></tr>
+          <tr><td>NG-02</td><td>Meta, every primary, every DLQ, and every durable consumer have leaders and intended current replicas.</td><td><span class="status gate">required</span></td></tr>
+          <tr><td>NG-03</td><td>TLS and least-privilege tests pass; runtime management is denied.</td><td><span class="status gate">required</span></td></tr>
+          <tr><td>NG-04</td><td>Disk, account, stream, ACK-pending, redelivery, and latency alerts precede hard limits.</td><td><span class="status gate">required</span></td></tr>
+          <tr><td>NG-05</td><td>One-server loss and catch-up meet the queue SLO without under-replication.</td><td><span class="status gate">required</span></td></tr>
+          <tr><td>NG-06</td><td>Off-cluster snapshot and isolated restore verify primary, DLQ, and consumer state within RPO/RTO.</td><td><span class="status gate">required</span></td></tr>
+          <tr><td>NG-07</td><td>Failure-domain report does not claim unproven exe.dev AZ or host independence.</td><td><span class="status gate">required</span></td></tr>
+        </tbody></table></div>
+    </section>
+
+    <section id="agent-handoff">
+      <p class="kicker">12 · agent handoff</p>
+      <h2>Stateful mutations require exact evidence and exact targets.</h2>
+      <p class="intro">Parse <code>script#agent-plan</code>. Treat <code>safe_commands</code> as read-only preflight and <code>mutating_commands_requiring_operator_review</code> as authorization boundaries. A proposed phase is not a deployed cluster.</p>
+      <div class="contract"><dl>
+        <dt>Authoritative block</dt><dd><code>script#agent-plan[type="application/json"]</code></dd>
+        <dt>Start rule</dt><dd>Resolve every <code>depends_on</code> and capture preflight evidence before starting a phase.</dd>
+        <dt>Membership rule</dt><dd>At most one stream or meta membership change can be in flight; wait for leader and current zero-lag replicas.</dd>
+        <dt>Destructive stop</dt><dd>Never infer approval to delete, purge, lower replicas, revoke credentials, remove a server, expose a port publicly, or restore into the live account.</dd>
+        <dt>Topology honesty</dt><dd>Record exe.dev machines as same-account-region VMs unless independent failure domains are proven outside these documents.</dd>
+        <dt>Sibling plans</dt><dd><a href="CELLD-NATS-POOL-ARCHITECTURE.html">architecture overview</a> · <a href="CELLD-POOL-PLAN.html">celld pool</a></dd>
+      </dl></div>
+    </section>
+
+    <section id="references">
+      <p class="kicker">13 · references</p><h2>Implementation and operator sources.</h2>
+      <div class="grid two"><article class="card"><span class="label">repository</span><ul><li><a href="../nats-queues-production.md">production NATS queue runbook</a></li><li><a href="../queues/02-provisioning-credentials.md">provisioning credentials</a></li><li><a href="../queues/05-failure-domain-testing.md">failure-domain testing</a></li><li><a href="../queues/01-runtime-supervision.md">runtime supervision</a></li></ul></article><article class="card"><span class="label">NATS + exe.dev</span><ul><li><a href="https://docs.nats.io/learn/topologies/jetstream-in-a-cluster.md">JetStream in a cluster</a></li><li><a href="https://docs.nats.io/learn/clustering/scaling-and-peers.md">scaling and peer management</a></li><li><a href="https://docs.nats.io/learn/jetstream/worker-pool.md">durable worker pool</a></li><li><a href="https://docs.nats.io/learn/backup-recovery/stream-backup-restore.md">stream backup and restore</a></li><li><a href="https://exe.dev/docs/faq/cross-vm-networking.md">exe.dev cross-VM networking</a></li></ul></article></div>
+    </section>
+  </main>
+
+  <footer><div class="wrap">Proposed NATS JetStream pool plan, not a deployment record · updated 2026-08-20</div></footer>
+  <div class="toast" role="status" aria-live="polite">Copied</div>
+  <script>
+    const toast = document.querySelector('.toast');
+    const showToast = (message) => { toast.textContent = message; toast.classList.add('show'); window.setTimeout(() => toast.classList.remove('show'), 1400); };
+    document.querySelector('[data-copy-plan]').addEventListener('click', async () => { try { await navigator.clipboard.writeText(document.querySelector('#agent-plan').textContent.trim()); showToast('Agent JSON copied'); } catch (_) { showToast('Clipboard unavailable'); } });
+    document.querySelector('[data-print]').addEventListener('click', () => window.print());
+  </script>
+</body>
+</html>

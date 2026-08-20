@@ -1,0 +1,22 @@
+[Unit]
+Description=Run the exe.dev first-boot setup script
+ConditionPathExists=/exe.dev/setup
+After=network.target
+Before=celld.service nats-server.service
+
+[Service]
+Type=oneshot
+User=exedev
+Group=exedev
+WorkingDirectory=/home/exedev
+ExecStart=/bin/bash /exe.dev/setup
+ExecStartPost=+/bin/rm -f /exe.dev/setup
+Environment=HOME=/home/exedev
+Environment=USER=exedev
+Environment=PATH=/home/exedev/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=exe-setup
+
+[Install]
+WantedBy=multi-user.target

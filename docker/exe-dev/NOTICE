@@ -1,0 +1,10 @@
+The exe.dev systemd, login-user, first-boot setup, persistent-root, and init
+wrapper conventions in this directory are adapted from:
+
+  exeuntu
+  https://github.com/aaronS7/exeuntu
+  commit 8862fa67ac129c59b4bd721964a525a1f827ed93
+  Copyright 2026 Bold Software, Inc.
+  Apache License 2.0
+
+The full Apache License 2.0 text is available in the repository root LICENSE.

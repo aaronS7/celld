@@ -1,0 +1,44 @@
+[Unit]
+Description=NATS JetStream fleet server
+Documentation=https://docs.nats.io/running-a-nats-service/introduction/installation
+ConditionPathExists=/etc/nats/nats-server.conf
+After=network-online.target exe-setup.service tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nats
+Group=nats
+UMask=0027
+ExecStartPre=/usr/local/bin/nats-server -t -c /etc/nats/nats-server.conf
+ExecStart=/usr/local/bin/nats-server -c /etc/nats/nats-server.conf
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=120s
+KillSignal=SIGTERM
+StateDirectory=nats
+StateDirectoryMode=0750
+RuntimeDirectory=nats
+RuntimeDirectoryMode=0750
+LimitNOFILE=1048576
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/nats
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

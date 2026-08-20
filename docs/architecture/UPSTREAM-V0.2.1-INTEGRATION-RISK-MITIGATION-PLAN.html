@@ -1,0 +1,1677 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A human- and agent-consumable plan for mitigating integration risks between celld v0.2.1 and the local queue, version-metadata, and Turso Stream changes.">
+  <meta name="theme-color" content="#10251d">
+  <title>celld · upstream v0.2.1 integration risk plan</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --paper: #f5f6ef;
+      --paper-deep: #e8ede3;
+      --panel: #fffef9;
+      --ink: #17231f;
+      --muted: #5b6962;
+      --dark: #10251d;
+      --dark-2: #193a2d;
+      --green: #2e8055;
+      --green-bright: #7de6a2;
+      --green-soft: #dff2e5;
+      --acid: #cbf36d;
+      --blue: #2f718e;
+      --blue-soft: #e0eef4;
+      --amber: #9b5c17;
+      --amber-soft: #f7e7ce;
+      --red: #a33f38;
+      --red-soft: #f6dedb;
+      --violet: #6556a8;
+      --violet-soft: #e9e5f5;
+      --line: rgb(23 35 31 / 15%);
+      --line-strong: rgb(23 35 31 / 29%);
+      --shadow: 0 18px 52px rgb(16 37 29 / 9%);
+      --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --serif: Georgia, "Times New Roman", serif;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 7% 3%, rgb(125 230 162 / 17%), transparent 29rem),
+        radial-gradient(circle at 94% 12%, rgb(47 113 142 / 11%), transparent 31rem),
+        var(--paper);
+      font: 16px/1.62 var(--sans);
+    }
+
+    a { color: var(--blue); text-underline-offset: .18em; }
+    a:hover { color: var(--green); }
+    code { font-family: var(--mono); }
+    :not(pre) > code {
+      padding: .1rem .31rem;
+      border-radius: .3rem;
+      background: rgb(23 35 31 / 7%);
+      font-size: .91em;
+    }
+    pre {
+      margin: .8rem 0 0;
+      padding: 1rem 1.1rem;
+      overflow: auto;
+      border: 1px solid rgb(255 255 255 / 11%);
+      border-radius: .75rem;
+      color: #edfff3;
+      background: var(--dark);
+      font: .81rem/1.58 var(--mono);
+      white-space: pre-wrap;
+    }
+    button, .button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 2.65rem;
+      padding: .62rem .9rem;
+      border: 1px solid currentColor;
+      border-radius: .56rem;
+      color: inherit;
+      background: transparent;
+      font: inherit;
+      font-weight: 780;
+      text-decoration: none;
+      cursor: pointer;
+      transition: transform .16s ease, background .16s ease;
+    }
+    button:hover, .button:hover { transform: translateY(-1px); }
+    button:focus-visible, a:focus-visible, summary:focus-visible {
+      outline: 3px solid var(--acid);
+      outline-offset: 3px;
+    }
+    .button.primary, button.primary {
+      color: var(--dark);
+      border-color: var(--acid);
+      background: var(--acid);
+    }
+    .skip-link {
+      position: fixed;
+      left: .7rem;
+      top: .7rem;
+      z-index: 50;
+      transform: translateY(-180%);
+      padding: .55rem .8rem;
+      color: var(--dark);
+      background: var(--acid);
+    }
+    .skip-link:focus { transform: none; }
+    .wrap { width: min(1180px, calc(100% - 2rem)); margin-inline: auto; }
+
+    header {
+      position: relative;
+      overflow: hidden;
+      padding: 5.1rem 0 3.8rem;
+      color: white;
+      background:
+        linear-gradient(rgb(255 255 255 / 4%) 1px, transparent 1px),
+        linear-gradient(90deg, rgb(255 255 255 / 4%) 1px, transparent 1px),
+        linear-gradient(126deg, #0d2019, #173a2c 60%, #24594f);
+      background-size: 3.2rem 3.2rem, 3.2rem 3.2rem, auto;
+    }
+    header::after {
+      position: absolute;
+      right: -8rem;
+      bottom: -14rem;
+      width: 36rem;
+      height: 36rem;
+      border: 5rem solid rgb(203 243 109 / 9%);
+      border-radius: 50%;
+      content: "";
+      pointer-events: none;
+    }
+    .eyebrow, .section-kicker, .task-id {
+      display: block;
+      margin: 0 0 .75rem;
+      color: var(--green-bright);
+      font: 820 .74rem/1.2 var(--mono);
+      letter-spacing: .14em;
+      text-transform: uppercase;
+    }
+    h1, h2 { font-family: var(--serif); font-weight: 500; }
+    h1 {
+      max-width: 1050px;
+      margin: 0;
+      font-size: clamp(3rem, 7vw, 6.5rem);
+      line-height: .93;
+      letter-spacing: -.056em;
+    }
+    h1 span { color: var(--acid); }
+    .hero-copy {
+      max-width: 900px;
+      margin: 1.5rem 0 0;
+      color: #dceee3;
+      font-size: clamp(1.04rem, 2vw, 1.21rem);
+    }
+    .meta, .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .65rem;
+    }
+    .meta { margin: 1.55rem 0 0; padding: 0; list-style: none; }
+    .meta li {
+      padding: .42rem .72rem;
+      border: 1px solid rgb(255 255 255 / 22%);
+      border-radius: 999px;
+      background: rgb(255 255 255 / 8%);
+      font-size: .9rem;
+    }
+    .meta b { color: var(--acid); }
+    .actions { position: relative; z-index: 2; margin-top: 1.5rem; }
+    header .button, header button { color: white; border-color: rgb(255 255 255 / 48%); }
+    header .button.primary { color: var(--dark); border-color: var(--acid); }
+
+    nav {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      border-bottom: 1px solid var(--line);
+      background: rgb(245 246 239 / 94%);
+      backdrop-filter: blur(15px);
+    }
+    nav .wrap { display: flex; gap: 1.15rem; overflow-x: auto; }
+    nav a {
+      padding: .84rem 0;
+      color: var(--muted);
+      font-size: .82rem;
+      font-weight: 780;
+      text-decoration: none;
+      white-space: nowrap;
+    }
+    nav a:hover { color: var(--ink); }
+
+    main { padding-bottom: 5.5rem; }
+    section { padding-top: 4.5rem; scroll-margin-top: 3.8rem; }
+    h2 {
+      max-width: 970px;
+      margin: 0;
+      font-size: clamp(2.15rem, 4.2vw, 3.75rem);
+      line-height: 1.02;
+      letter-spacing: -.042em;
+    }
+    h3 { margin: 0 0 .45rem; font-size: 1.08rem; }
+    h4 { margin: 0 0 .4rem; }
+    p { margin: .58rem 0; }
+    ul, ol { margin-top: .55rem; }
+    .section-kicker { color: var(--green); }
+    .section-intro {
+      max-width: 920px;
+      margin: 1rem 0 1.65rem;
+      color: var(--muted);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1rem;
+    }
+    .card, .callout, .decision, .task, .gate, .provenance {
+      border: 1px solid var(--line);
+      border-radius: .86rem;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+    .card { padding: 1.25rem 1.3rem; }
+    .card p { color: var(--muted); }
+    .card .label {
+      display: block;
+      margin-bottom: .55rem;
+      color: var(--green);
+      font: 800 .73rem/1.2 var(--mono);
+      letter-spacing: .1em;
+      text-transform: uppercase;
+    }
+    .callout { padding: 1.35rem 1.45rem; }
+    .callout.blocker {
+      border-left: .38rem solid var(--red);
+      background: linear-gradient(90deg, var(--red-soft), var(--panel) 45%);
+    }
+    .callout.info {
+      border-left: .38rem solid var(--blue);
+      background: linear-gradient(90deg, var(--blue-soft), var(--panel) 45%);
+    }
+    .callout.good {
+      border-left: .38rem solid var(--green);
+      background: linear-gradient(90deg, var(--green-soft), var(--panel) 45%);
+    }
+    .provenance { padding: 1.35rem 1.45rem; }
+    .provenance dl {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: .5rem 1rem;
+      margin: 0;
+    }
+    .provenance dt { color: var(--muted); font-weight: 700; }
+    .provenance dd {
+      min-width: 0;
+      margin: 0;
+      overflow-wrap: anywhere;
+      font-family: var(--mono);
+      font-size: .86rem;
+    }
+
+    .release-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+    }
+    .release-card {
+      padding: 1.35rem 1.45rem;
+      border: 1px solid var(--line);
+      border-top: .35rem solid var(--green);
+      border-radius: .86rem;
+      background: var(--panel);
+    }
+    .release-card h3 { font-family: var(--serif); font-size: 1.55rem; font-weight: 500; }
+    .release-card ul { padding-left: 1.2rem; }
+    .release-card li + li { margin-top: .42rem; }
+
+    .table-shell {
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: .86rem;
+      background: var(--panel);
+      box-shadow: var(--shadow);
+    }
+    table { width: 100%; border-collapse: collapse; }
+    caption {
+      padding: 1rem 1.2rem;
+      color: var(--muted);
+      font-size: .9rem;
+      text-align: left;
+    }
+    th, td {
+      padding: .88rem 1rem;
+      border-top: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      color: var(--muted);
+      background: var(--paper-deep);
+      font-size: .76rem;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+    tbody tr:hover { background: rgb(223 242 229 / 32%); }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: .25rem .52rem;
+      border-radius: 999px;
+      font: 800 .72rem/1.2 var(--mono);
+      white-space: nowrap;
+    }
+    .badge.high { color: #772821; background: var(--red-soft); }
+    .badge.medium { color: #75430f; background: var(--amber-soft); }
+    .badge.low { color: #315f4a; background: var(--green-soft); }
+    .badge.confirmed { color: #772821; border: 1px solid rgb(163 63 56 / 30%); background: white; }
+    .badge.ready { color: #245c40; background: var(--green-soft); }
+    .badge.decision { color: #51428d; background: var(--violet-soft); }
+
+    .flow {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr auto 1fr;
+      align-items: stretch;
+      gap: .7rem;
+    }
+    .flow-column { display: grid; gap: .7rem; }
+    .flow-node {
+      padding: 1rem;
+      border: 1px solid var(--line);
+      border-radius: .78rem;
+      background: var(--panel);
+    }
+    .flow-node.blocking { border-color: rgb(163 63 56 / 45%); background: var(--red-soft); }
+    .flow-node.final { border-color: rgb(46 128 85 / 45%); background: var(--green-soft); }
+    .flow-node b { display: block; }
+    .flow-node span { color: var(--muted); font-size: .88rem; }
+    .arrow {
+      align-self: center;
+      color: var(--green);
+      font: 900 1.55rem/1 var(--mono);
+    }
+
+    .decision-list { display: grid; gap: .9rem; }
+    .decision {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: 1rem;
+      padding: 1.25rem 1.35rem;
+    }
+    .decision .choice {
+      color: var(--green);
+      font: 820 .75rem/1.35 var(--mono);
+      letter-spacing: .1em;
+      text-transform: uppercase;
+    }
+    .decision p { margin: 0; }
+
+    .tasks { display: grid; gap: 1rem; }
+    details.task { overflow: hidden; }
+    details.task[open] { border-color: var(--line-strong); }
+    .task summary {
+      position: relative;
+      display: grid;
+      grid-template-columns: 6.2rem minmax(0, 1fr) auto auto;
+      align-items: center;
+      gap: .75rem;
+      padding: 1.08rem 1.2rem;
+      cursor: pointer;
+      list-style: none;
+      background: var(--panel);
+    }
+    .task summary::-webkit-details-marker { display: none; }
+    .task summary::before {
+      content: "+";
+      position: absolute;
+      transform: translateX(-.15rem);
+      color: var(--green);
+      font-weight: 900;
+    }
+    .task[open] summary::before { content: "−"; }
+    .task summary .task-id { margin: 0 0 0 1rem; color: var(--green); }
+    .task-title { font-weight: 800; }
+    .task-owner { color: var(--muted); font-size: .82rem; white-space: nowrap; }
+    .task-body {
+      padding: 1.2rem 1.35rem 1.4rem;
+      border-top: 1px solid var(--line);
+      background: linear-gradient(180deg, var(--paper-deep), var(--panel) 9rem);
+    }
+    .task-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+    }
+    .task-grid > div {
+      padding: 1rem 1.05rem;
+      border: 1px solid var(--line);
+      border-radius: .7rem;
+      background: rgb(255 254 249 / 83%);
+    }
+    .task-grid ul { margin-bottom: 0; padding-left: 1.2rem; }
+    .task-grid li + li { margin-top: .35rem; }
+    .task-files { margin-top: 1rem; color: var(--muted); font-size: .91rem; }
+    .task-files a { font-family: var(--mono); font-size: .92em; }
+    .checkpoint {
+      margin-top: 1rem;
+      padding: .85rem 1rem;
+      border-left: .3rem solid var(--violet);
+      background: var(--violet-soft);
+    }
+
+    .gate-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1rem;
+    }
+    .gate { padding: 1.25rem 1.3rem; }
+    .gate strong {
+      display: block;
+      margin-bottom: .35rem;
+      font-family: var(--serif);
+      font-size: 1.35rem;
+      font-weight: 500;
+    }
+    .gate.hold { border-top: .35rem solid var(--red); }
+    .gate.conditional { border-top: .35rem solid var(--amber); }
+    .gate.go { border-top: .35rem solid var(--green); }
+
+    .checklist {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .7rem 1rem;
+      padding: 0;
+      list-style: none;
+    }
+    .checklist li {
+      position: relative;
+      padding: .8rem .9rem .8rem 2.25rem;
+      border: 1px solid var(--line);
+      border-radius: .68rem;
+      background: var(--panel);
+    }
+    .checklist li::before {
+      position: absolute;
+      left: .85rem;
+      color: var(--green);
+      content: "□";
+      font-weight: 900;
+    }
+
+    footer {
+      padding: 2rem 0;
+      color: #d7e8dc;
+      background: var(--dark);
+      font-size: .86rem;
+    }
+    .toast {
+      position: fixed;
+      right: 1rem;
+      bottom: 1rem;
+      z-index: 60;
+      padding: .7rem .9rem;
+      border-radius: .5rem;
+      color: white;
+      background: var(--dark);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .18s ease;
+    }
+    .toast.show { opacity: 1; }
+
+    @media (max-width: 900px) {
+      .grid, .gate-grid { grid-template-columns: 1fr 1fr; }
+      .flow { grid-template-columns: 1fr; }
+      .arrow { transform: rotate(90deg); justify-self: center; }
+    }
+    @media (max-width: 720px) {
+      header { padding-top: 3rem; }
+      .grid, .release-grid, .gate-grid, .task-grid, .checklist { grid-template-columns: 1fr; }
+      .provenance dl, .decision { grid-template-columns: 1fr; }
+      .task summary { grid-template-columns: 5.5rem minmax(0, 1fr); }
+      .task summary .badge, .task-owner { justify-self: start; }
+      .table-shell { overflow-x: auto; }
+      table { min-width: 820px; }
+    }
+    @media print {
+      nav, .actions, .toast { display: none !important; }
+      body { background: white; }
+      details.task:not([open]) > *:not(summary) { display: block; }
+      .card, .callout, .decision, .task, .gate, .provenance { break-inside: avoid; box-shadow: none; }
+    }
+  </style>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "Project",
+    "name": "celld upstream v0.2.1 integration risk mitigation",
+    "description": "Execution plan for safely qualifying the merged upstream runtime with local queue, diagnostics, version metadata, and Turso Stream changes.",
+    "dateModified": "2026-08-19",
+    "version": "1.0"
+  }
+  </script>
+
+  <script id="agent-plan" type="application/json">
+  {
+    "schema": "celld.upstream-integration-risk-plan/v1",
+    "title": "celld upstream v0.2.1 integration risk mitigation",
+    "updated_at": "2026-08-19",
+    "status": "ready-for-execution",
+    "status_vocabulary": [
+      "ready",
+      "in_progress",
+      "blocked_by_dependencies",
+      "complete",
+      "decision_required"
+    ],
+    "objective": "Retain the clean upstream v0.2.1 merge while eliminating or qualifying interactions introduced by the local queue, diagnostic, version-metadata, panic-policy, and Turso Stream changes.",
+    "repository": {
+      "branch": "codex/merge-upstream-v0.2.1",
+      "merge_commit": "733a53cf4e89637c273934162c6fa44b47ed03ef",
+      "local_parent": "9dc920f2a61976b5c14f136f6b2c1d6d8eac0d05",
+      "upstream_parent": "ae8fac053d79f971bfcb996054bb43eb2f9b05da",
+      "upstream_tag": "v0.2.1",
+      "history_policy": "Preserve the merge commit and add focused checkpoint commits; do not squash, rebase, or push without explicit authorization."
+    },
+    "scope": {
+      "in": [
+        "Interactions between the merged v0.2.1 runtime and local NATS queue execution and supervision",
+        "Public and internal listener contracts",
+        "Shared stateless-isolate capacity across HTTP, RPC, and queue work",
+        "Queue-to-node health and fatal-shutdown policy",
+        "Workspace panic strategy",
+        "Worker version-metadata compatibility",
+        "Turso Stream release-build coupling",
+        "Integrated verification and rollout evidence"
+      ],
+      "out": [
+        "Reimplementing upstream v0.2.1 features",
+        "Changing Worker global-state semantics without performance evidence",
+        "Production failure-domain qualification already tracked by Q-011 except where this merge changes its assumptions",
+        "Pushing the branch or opening a pull request"
+      ]
+    },
+    "current_evidence": [
+      {
+        "id": "BASE-001",
+        "status": "passed",
+        "evidence": "The full workspace test run completed after the merge."
+      },
+      {
+        "id": "BASE-002",
+        "status": "passed",
+        "evidence": "The locked workspace all-target check completed after the merge."
+      },
+      {
+        "id": "BASE-003",
+        "status": "not_covered",
+        "evidence": "The baseline did not run the shell-based production NATS, failure-domain, slow-handler shutdown, listener-boundary, mixed-load, or release-artifact scenarios."
+      }
+    ],
+    "release_delta": [
+      {
+        "release": "v0.2.0",
+        "areas": [
+          "Shared isolate pools and bounded stateless admission",
+          "Separate public and internal listeners",
+          "LTX block compaction, concurrent restore, and takeover history pinning",
+          "Graceful handoff and same-node preserve restart",
+          "Google Cloud Storage and bucket prefixes",
+          "Wasm, RPC, crypto, WebSocket auto-response, and OpenTelemetry",
+          "Strict environment validation and breaking configuration changes"
+        ]
+      },
+      {
+        "release": "v0.2.1",
+        "areas": [
+          "Cell-memory-based shedding with an absolute RSS cap",
+          "Alarm reschedule and in-flight firing race fixes",
+          "Cancellation-safe WebSocket reads",
+          "Forwarded headers disabled by default",
+          "Startup conditional-write storage probe",
+          "Strict cell-scope validation",
+          "Richer state and memory diagnostics",
+          "sqlite_vec compatibility and replication-prune efficiency"
+        ]
+      }
+    ],
+    "non_negotiable_decisions": [
+      {
+        "id": "DEC-001",
+        "decision": "A delivery must not be NAKed until celld has observed that its original Worker queue driver can no longer run."
+      },
+      {
+        "id": "DEC-002",
+        "decision": "The public listener reserves only /__celld/health; detailed liveness, readiness, queue status, and metrics belong on the internal listener."
+      },
+      {
+        "id": "DEC-003",
+        "decision": "Keep the shared stateless isolate pool unless mixed-load evidence proves that isolation is required."
+      },
+      {
+        "id": "DEC-004",
+        "decision": "Transient NATS unavailability degrades queue readiness without triggering a restart storm or removing otherwise healthy HTTP capacity."
+      }
+    ],
+    "release_gates": {
+      "queue_enabled_deployment": {
+        "status": "hold",
+        "must_complete": ["UIR-001", "UIR-002", "UIR-004", "UIR-008"]
+      },
+      "http_only_canary": {
+        "status": "conditional",
+        "must_complete": ["UIR-002", "UIR-006", "UIR-008"]
+      },
+      "general_release": {
+        "status": "hold",
+        "must_complete": ["UIR-001", "UIR-002", "UIR-003", "UIR-004", "UIR-005", "UIR-006", "UIR-007", "UIR-008"]
+      }
+    },
+    "execution_batches": [
+      {
+        "batch": 1,
+        "parallel": ["UIR-001", "UIR-002", "UIR-005", "UIR-006", "UIR-007"]
+      },
+      {
+        "batch": 2,
+        "parallel": ["UIR-003", "UIR-004"]
+      },
+      {
+        "batch": 3,
+        "parallel": ["UIR-008"]
+      }
+    ],
+    "tasks": [
+      {
+        "id": "UIR-001",
+        "title": "Make queue shutdown and redelivery mutually exclusive",
+        "owner_role": "queue-runtime",
+        "severity": "high",
+        "confidence": "confirmed",
+        "status": "ready",
+        "depends_on": [],
+        "risk": "StatelessRuntime::queue spawns drive_affiliated, but dropping its JoinHandle detaches the driver. consume_batch drops the dispatch future on shutdown and immediately NAKs the delivery, so the original handler can continue while NATS redelivers the same message.",
+        "source_evidence": [
+          "crates/celld/runtime.rs::StatelessRuntime::queue",
+          "crates/celld/runtime.rs::drive_affiliated",
+          "crates/celld/queue.rs::consume_batch"
+        ],
+        "work": [
+          "Give the queue-dispatch future explicit ownership of its spawned driver and make cancellation observable.",
+          "On graceful or fatal shutdown, stop and await the driver before NAKing its delivery; use a bounded escalation path that cannot silently detach Worker work.",
+          "Keep progress ACK and settlement behavior correct while cancellation is in progress.",
+          "Add deterministic regression coverage for direct future drop, SIGTERM during a slow handler, and fatal-supervisor shutdown."
+        ],
+        "acceptance": [
+          "Dropping queue_service cannot leave drive_affiliated running detached.",
+          "A shutdown NAK occurs only after driver completion or confirmed cancellation.",
+          "A redelivered handler never overlaps the original handler in the test oracle.",
+          "Graceful shutdown remains bounded and fatal shutdown still exits non-zero.",
+          "At-least-once delivery remains explicit; the change does not claim exactly-once effects."
+        ],
+        "verification": [
+          "cargo test -p celld --lib",
+          "./examples/nats-queue/run-supervision-tests.sh",
+          "./examples/nats-queue/run-cluster-demo.sh",
+          "New deterministic slow-handler SIGTERM and fatal-shutdown overlap test"
+        ],
+        "checkpoint": "fix(queue): own handler cancellation through shutdown"
+      },
+      {
+        "id": "UIR-002",
+        "title": "Restore the v0.2 public-listener security boundary",
+        "owner_role": "runtime-security",
+        "severity": "high",
+        "confidence": "confirmed",
+        "status": "ready",
+        "depends_on": [],
+        "risk": "The local public handler reserves /__celld/live, /__celld/ready, /__celld/queues/status, and /__celld/metrics even though upstream v0.2 reserves only /__celld/health publicly and assigns every other public path to the deployed Worker.",
+        "source_evidence": [
+          "crates/celld/main.rs::handle_public",
+          "crates/celld/main.rs::handle_internal",
+          "docs/security.md",
+          "docs/queues/01-runtime-supervision.md"
+        ],
+        "work": [
+          "Keep only /__celld/health reserved on the public listener.",
+          "Serve detailed live, ready, queue-status, and OpenMetrics endpoints on the internal listener, including their intended behavior during drain.",
+          "Ensure diagnostic-looking public paths are available to the deployed Worker instead of becoming celld 404s.",
+          "Update security, queue supervision, examples, and route-contract tests together."
+        ],
+        "acceptance": [
+          "Public /__celld/health retains the upstream-compatible minimal JSON contract.",
+          "A Worker can own /__celld/live, /__celld/ready, /__celld/queues/status, and /__celld/metrics on the public listener.",
+          "The same detailed celld diagnostics are reachable only on the private internal listener.",
+          "Tests prove public responses contain no component names, NATS state, metrics, or operator detail.",
+          "Documentation and examples identify listener, method, status, content type, and drain behavior."
+        ],
+        "verification": [
+          "cargo test -p celld public_listener",
+          "cargo test -p celld internal_listener",
+          "New two-listener route-ownership integration test",
+          "Documentation link and endpoint audit"
+        ],
+        "checkpoint": "fix(security): keep detailed diagnostics on the internal listener"
+      },
+      {
+        "id": "UIR-003",
+        "title": "Qualify shared isolate-pool contention",
+        "owner_role": "runtime-performance",
+        "severity": "medium",
+        "confidence": "credible",
+        "status": "ready",
+        "depends_on": ["UIR-001"],
+        "risk": "HTTP, RPC, and queue handlers share StatelessRuntime admission and isolate capacity. Queue handlers may consume their native event budget for 900 seconds, so queue load can increase public request waits even when HTTP itself is healthy.",
+        "source_evidence": [
+          "crates/celld/runtime.rs::StatelessRuntime",
+          "crates/celld/runtime.rs::StatelessRuntime::queue",
+          "crates/celld/runtime.rs::StatelessRuntime::fetch",
+          "crates/celld/js.rs::queue_handler_budget"
+        ],
+        "work": [
+          "Create a repeatable mixed HTTP, RPC, and queue workload with slow and I/O-waiting queue handlers.",
+          "Record admission wait, latency percentiles, throughput, isolate occupancy, queue age, and starvation evidence against predeclared budgets.",
+          "Keep the shared pool if it meets the budget.",
+          "If it fails, write a design decision before splitting pools because a separate pool changes module-global Worker state and capacity semantics."
+        ],
+        "acceptance": [
+          "The test has a fixed workload, machine profile, configuration, warm-up, duration, and raw result artifact.",
+          "HTTP and RPC continue making progress during sustained queue saturation.",
+          "Measured latency and admission failure stay within a predeclared release budget.",
+          "The keep-shared or isolate-pools decision and its Worker-global-state consequences are recorded."
+        ],
+        "verification": [
+          "New mixed-runtime load runner",
+          "cargo test -p celld --lib",
+          "Repeat the workload three times and retain raw results"
+        ],
+        "checkpoint": "test(runtime): qualify mixed queue and request isolation"
+      },
+      {
+        "id": "UIR-004",
+        "title": "Pin queue health and whole-node failure policy",
+        "owner_role": "runtime-reliability",
+        "severity": "medium-high",
+        "confidence": "confirmed-policy-coupling",
+        "status": "ready",
+        "depends_on": ["UIR-001", "UIR-002"],
+        "risk": "AppHandle::healthy currently combines core and queue health, and a terminal queue failure starts whole-node handoff. Without a condition matrix, a transient NATS incident can remove healthy HTTP capacity or create synchronized restarts.",
+        "source_evidence": [
+          "crates/celld/main.rs::AppHandle::healthy",
+          "crates/celld/main.rs::AppHandle::live",
+          "crates/celld/main.rs::async_main (queue_fatal_rx branch)",
+          "docs/queues/01-runtime-supervision.md"
+        ],
+        "work": [
+          "Implement and test a truth table for core failure, graceful drain, transient NATS outage, queue overload, queue task panic, and stale queue heartbeat.",
+          "Keep public /__celld/health tied to core health and drain state; expose combined queue readiness internally.",
+          "Preserve fail-closed whole-process termination for internal queue corruption, task panic, or stale supervision heartbeat.",
+          "Prove NATS disconnect and failed account probes remain live, reconnecting, and free of process restart loops."
+        ],
+        "acceptance": [
+          "A transient NATS outage makes queue readiness false without making core HTTP health false.",
+          "Healthy Worker HTTP traffic continues during the transient outage.",
+          "No node restarts solely because the shared NATS dependency is unavailable.",
+          "An internal queue task panic or stale heartbeat still produces bounded cleanup, handoff, and a non-zero exit.",
+          "The condition matrix is documented as an operator contract."
+        ],
+        "verification": [
+          "./examples/nats-queue/run-supervision-tests.sh",
+          "New all-nodes NATS-outage and concurrent-HTTP scenario",
+          "New route status truth-table tests"
+        ],
+        "checkpoint": "fix(health): separate queue dependency readiness from core health"
+      },
+      {
+        "id": "UIR-005",
+        "title": "Decide the workspace panic strategy with evidence",
+        "owner_role": "release-engineering",
+        "severity": "medium",
+        "confidence": "confirmed-global-change",
+        "status": "decision_required",
+        "depends_on": [],
+        "risk": "The release profile now uses panic=unwind for the whole workspace so queue task panics can be classified. Upstream v0.2 deliberately exits without unwinding, so the local choice affects binary size, performance, destructor behavior, and every crate.",
+        "source_evidence": [
+          "Cargo.toml::profile.release",
+          "docs/queues/01-runtime-supervision.md"
+        ],
+        "work": [
+          "Build comparable release artifacts with unwind and abort using the same toolchain, features, metadata, and stripping policy.",
+          "Measure binary size, startup, representative throughput, and shutdown behavior.",
+          "Inject a queue-task panic and a non-queue panic under both strategies.",
+          "Record an explicit keep-unwind or restore-abort decision, including what supervision guarantee changes."
+        ],
+        "acceptance": [
+          "Both artifact variants are reproducible and their hashes, sizes, and benchmark inputs are retained.",
+          "Panic injection demonstrates the exact process and queue-supervision behavior.",
+          "The selected strategy is documented in Cargo configuration and queue supervision docs.",
+          "Release CI asserts the chosen strategy or its required behavior."
+        ],
+        "verification": [
+          "cargo build --release --locked -p celld",
+          "Release artifact size and smoke comparison",
+          "Queue and non-queue panic-injection scenarios"
+        ],
+        "checkpoint": "docs(release): record the measured panic-strategy decision"
+      },
+      {
+        "id": "UIR-006",
+        "title": "Audit version-metadata compatibility",
+        "owner_role": "deployment-compatibility",
+        "severity": "medium",
+        "confidence": "confirmed-compatibility-surface",
+        "status": "ready",
+        "depends_on": [],
+        "risk": "Every Worker now receives CELLD_VERSION_METADATA, manifests cannot reuse that name for another binding, and exact celld --version output has changed. Existing deployments or automation can collide with the reserved name or parse a former version format.",
+        "source_evidence": [
+          "crates/celld/js/bootstrap.rs::build_env",
+          "crates/celld/fleet.rs::version_metadata_binding",
+          "crates/celld/main.rs::async_main (Action::Version)",
+          "docs/bindings/VERSION-METADATA-IMPLEMENTATION-PLAN.html"
+        ],
+        "work": [
+          "Inventory deployed and stored manifests for every CELLD_VERSION_METADATA binding-family collision.",
+          "Inventory scripts, image checks, and release tooling that parse exact --version output.",
+          "Exercise deploy, fleet loading, Loader env, aliases, mixed-version rejection, and rollback behavior.",
+          "Write migration and rollback instructions for collision renames and version-metadata feature removal."
+        ],
+        "acceptance": [
+          "The deployment inventory contains no unresolved reserved-name collision.",
+          "Exact-output consumers are updated or shown to accept the new format.",
+          "Older binaries fail closed on the feature marker, and rollback steps remove configured aliases before downgrade.",
+          "Runtime identity, immutability, alias identity, and shadow resistance tests pass."
+        ],
+        "verification": [
+          "cargo test -p celld version_metadata",
+          "cargo run -q -p celld -- --version",
+          "Version-metadata example smoke test",
+          "Operator-provided deployment manifest audit"
+        ],
+        "checkpoint": "docs(bindings): add version-metadata migration evidence"
+      },
+      {
+        "id": "UIR-007",
+        "title": "Decouple Turso Stream qualification from celld artifacts",
+        "owner_role": "build-release",
+        "severity": "low-runtime-medium-release",
+        "confidence": "confirmed-release-coupling",
+        "status": "ready",
+        "depends_on": [],
+        "risk": "celld has no runtime reference to the Turso Stream crate, but the workspace dependency graph and Docker build run its pack-codec benchmark. An experimental crate can therefore block or change production release mechanics without being linked into celld.",
+        "source_evidence": [
+          "Cargo.toml::workspace.dependencies",
+          "crates/turso-stream",
+          "Dockerfile::Turso Stream benchmark step",
+          "docs/architecture/TURSO-STREAM-IMPLEMENTATION-PLAN.html"
+        ],
+        "work": [
+          "Prove the celld normal/build dependency tree excludes celld-turso-stream and turso_core.",
+          "Measure celld artifact hashes and size with Turso qualification separated from the production image stage.",
+          "Decide whether the benchmark is a workspace qualification job, a release prerequisite, or part of the image build.",
+          "Keep Turso format and property tests in CI regardless of image-stage placement."
+        ],
+        "acceptance": [
+          "cargo tree evidence shows no Turso runtime or build dependency under package celld.",
+          "The production image stage does not compile or benchmark unrelated experimental code unless a documented release policy requires it.",
+          "Turso tests still gate changes to the Turso crate.",
+          "The decision and artifact comparison are recorded."
+        ],
+        "verification": [
+          "cargo tree -p celld --edges normal,build --locked",
+          "cargo test -p celld-turso-stream --locked",
+          "Container stage timing, size, and celld binary hash comparison"
+        ],
+        "checkpoint": "build(release): isolate Turso qualification from celld packaging"
+      },
+      {
+        "id": "UIR-008",
+        "title": "Run integrated qualification and close the merge",
+        "owner_role": "integration-lead",
+        "severity": "release-gate",
+        "confidence": "required",
+        "status": "blocked_by_dependencies",
+        "depends_on": ["UIR-001", "UIR-002", "UIR-003", "UIR-004", "UIR-005", "UIR-006", "UIR-007"],
+        "risk": "Focused fixes can each pass while their combined shutdown, listener, capacity, compatibility, or packaging behavior still regresses.",
+        "source_evidence": [
+          "docs/testing.md",
+          "docs/queues/05-failure-domain-testing.md",
+          "examples/nats-queue",
+          "examples/nats-queue-failure-domain"
+        ],
+        "work": [
+          "Rerun locked workspace tests and all-target checks from the final checkpoint.",
+          "Run slow-handler SIGTERM and fatal-shutdown tests, listener-boundary tests, mixed-load qualification, NATS outage tests, compatibility audits, and artifact comparisons.",
+          "Reconcile docs with observed endpoint and failure behavior.",
+          "Record commands, commit, toolchain, configuration, environment, timestamps, raw artifacts, and verdicts in a closeout record."
+        ],
+        "acceptance": [
+          "Every predecessor task is complete with linked evidence and no waived high-severity finding.",
+          "No original queue handler survives NAK, redelivery, or process cutover.",
+          "Only /__celld/health is publicly reserved and detailed diagnostics remain private.",
+          "Transient NATS failure does not starve healthy HTTP or create restart storms.",
+          "Compatibility and release-artifact decisions are complete and reversible.",
+          "The queue-enabled deployment hold is removed only after the integrated run passes."
+        ],
+        "verification": [
+          "cargo test --workspace --locked",
+          "cargo check --workspace --all-targets --locked",
+          "./examples/nats-queue/run-supervision-tests.sh",
+          "./examples/nats-queue/run-cluster-demo.sh",
+          "./examples/nats-queue/run-distributed-control-tests.sh",
+          "Targeted two-listener, mixed-load, NATS-outage, version-compatibility, and artifact checks"
+        ],
+        "checkpoint": "docs(integration): close upstream v0.2.1 qualification"
+      }
+    ],
+    "checkpoint_policy": {
+      "anchor": "Start from merge commit 733a53cf4e89637c273934162c6fa44b47ed03ef.",
+      "unit": "Create one focused checkpoint commit for each completed UIR task; split only when a task has independently verifiable implementation and evidence slices.",
+      "before_commit": [
+        "Run the task's focused verification.",
+        "Review git diff --check and the task-scoped diff.",
+        "Update the task evidence and status in this document."
+      ],
+      "history": "Do not rewrite or flatten the merge. Keep unrelated user changes untouched.",
+      "publication": "Do not push, tag, publish an image, or open a pull request without explicit authorization."
+    },
+    "completion_definition": "The plan is complete when UIR-001 through UIR-008 have accepted evidence, all high-severity findings are resolved without waiver, the final locked workspace and scenario suites pass, and the rollout gates reflect the recorded results.",
+    "next_action": "Implement UIR-001 and UIR-002 as the first two blocking checkpoint workstreams."
+  }
+  </script>
+</head>
+
+<body>
+  <a class="skip-link" href="#main">Skip to integration plan</a>
+
+  <header>
+    <div class="wrap">
+      <p class="eyebrow">celld · upstream integration · v0.2.1</p>
+      <h1>Keep the clean merge.<br><span>Close the interaction risks.</span></h1>
+      <p class="hero-copy">
+        The upstream merge is structurally sound and the broad Rust baseline
+        passes. Two confirmed behavioral interactions still block a
+        queue-enabled rollout: detached queue work can overlap redelivery, and
+        detailed diagnostics currently cross the upstream public-listener
+        boundary.
+      </p>
+      <ul class="meta">
+        <li><b>ready-for-execution</b></li>
+        <li><b>8</b> tracked tasks</li>
+        <li><b>2</b> confirmed blockers</li>
+        <li><b>merge commit</b> 733a53c</li>
+      </ul>
+      <div class="actions">
+        <a class="button primary" href="#tasks">Start with UIR-001</a>
+        <button type="button" data-copy-plan>Copy agent plan JSON</button>
+        <a class="button" href="#rollout">Open rollout gates</a>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Plan sections">
+    <div class="wrap">
+      <a href="#summary">Summary</a>
+      <a href="#release-delta">Upstream delta</a>
+      <a href="#provenance">Provenance</a>
+      <a href="#risks">Risk matrix</a>
+      <a href="#dependencies">Dependencies</a>
+      <a href="#decisions">Decisions</a>
+      <a href="#tasks">Tasks</a>
+      <a href="#verification">Verification</a>
+      <a href="#rollout">Rollout</a>
+      <a href="#handoff">Agent handoff</a>
+    </div>
+  </nav>
+
+  <main id="main" class="wrap">
+    <section id="summary">
+      <p class="section-kicker">01 · executive summary</p>
+      <h2>The merge can stay. Qualification is not finished.</h2>
+      <p class="section-intro">
+        This is a mitigation plan, not a recommendation to revert the upstream
+        release. The merge commit preserves both histories, the worktree began
+        clean, and the full workspace tests plus locked all-target check passed.
+        Those checks do not exercise the shutdown, listener, mixed-load, or
+        release-artifact boundaries where the local features meet v0.2.1.
+      </p>
+      <div class="callout blocker">
+        <strong>Deployment hold:</strong> do not roll out queue-enabled nodes
+        until <a href="#uir-001">UIR-001</a> proves that no handler survives a
+        shutdown NAK and <a href="#uir-002">UIR-002</a> restores the two-listener
+        security contract. Final release still requires UIR-008.
+      </div>
+      <div class="grid" style="margin-top:1rem">
+        <article class="card">
+          <span class="label">What is safe now</span>
+          <h3>History and compilation baseline</h3>
+          <p>The merge has two explicit parents, no conflict residue, and broad Rust test/check coverage.</p>
+        </article>
+        <article class="card">
+          <span class="label">What is confirmed</span>
+          <h3>Two code-path conflicts</h3>
+          <p>Queue driver ownership and public diagnostic routing contradict the intended shutdown and security contracts.</p>
+        </article>
+        <article class="card">
+          <span class="label">What needs evidence</span>
+          <h3>Capacity and release policy</h3>
+          <p>Shared-pool behavior, fatal coupling, panic strategy, metadata compatibility, and Turso packaging need measured decisions.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="release-delta">
+      <p class="section-kicker">02 · upstream release delta</p>
+      <h2>v0.2 changed foundations; v0.2.1 hardened them.</h2>
+      <p class="section-intro">
+        The local branch crossed both upstream releases. These are upstream
+        release-note changes, distinct from the local queue, version-metadata,
+        and Turso Stream work retained by the merge.
+      </p>
+      <div class="release-grid">
+        <article class="release-card">
+          <h3>v0.2.0 · foundational</h3>
+          <ul>
+            <li>Resident cells moved to shared, turn-based isolate pools with bounded stateless admission.</li>
+            <li>Public Worker traffic and the internal peer/operator plane moved to separate listeners.</li>
+            <li>LTX block compaction, concurrent restore, and pinned takeover history changed replication.</li>
+            <li>SIGTERM gained graceful peer handoff; an internal preserve mode supports same-node restarts.</li>
+            <li>Google Cloud Storage, bucket prefixes, Wasm, RPC, expanded crypto/WebSockets, and OpenTelemetry landed.</li>
+            <li>Configuration validation became strict, with removed, renamed, and changed environment variables.</li>
+          </ul>
+        </article>
+        <article class="release-card">
+          <h3>v0.2.1 · corrective</h3>
+          <ul>
+            <li>Shedding now measures cell-owned memory, retains an absolute RSS cap, and continues while cuts make progress.</li>
+            <li>Alarm rescheduling and already-firing state races were repaired.</li>
+            <li>WebSocket reads are no longer cancelled mid-frame.</li>
+            <li>Forwarded headers default off; bucket conditional writes are probed at startup.</li>
+            <li>Cell scopes are strictly validated and operator state reports richer occupancy and memory detail.</li>
+            <li><code>sqlite_vec</code> compatibility and replication working-directory pruning improved.</li>
+          </ul>
+        </article>
+      </div>
+      <div class="callout info" style="margin-top:1rem">
+        <strong>Upgrade constraint inherited from upstream:</strong> v0.1 and
+        v0.2 nodes must not form a mixed fleet. The listener advertisement and
+        compacted replication formats make this a stop-the-old-fleet,
+        start-the-new-fleet transition.
+      </div>
+    </section>
+
+    <section id="provenance">
+      <p class="section-kicker">03 · merge provenance</p>
+      <h2>Use one immutable anchor for every checkpoint.</h2>
+      <p class="section-intro">
+        Agents must compare against these exact objects. Short hashes are for
+        display only; commands and evidence should retain the full IDs.
+      </p>
+      <div class="provenance">
+        <dl>
+          <dt>Branch</dt>
+          <dd>codex/merge-upstream-v0.2.1</dd>
+          <dt>Merge commit</dt>
+          <dd>733a53cf4e89637c273934162c6fa44b47ed03ef</dd>
+          <dt>Local parent</dt>
+          <dd>9dc920f2a61976b5c14f136f6b2c1d6d8eac0d05</dd>
+          <dt>Upstream parent</dt>
+          <dd>ae8fac053d79f971bfcb996054bb43eb2f9b05da</dd>
+          <dt>Upstream ref</dt>
+          <dd>v0.2.1 / origin/main at merge time</dd>
+          <dt>History rule</dt>
+          <dd>Preserve merge; add task-scoped checkpoint commits; no push without authorization.</dd>
+        </dl>
+      </div>
+      <pre><code>git show --no-patch --format='%H%n%P%n%s' 733a53cf4e89637c273934162c6fa44b47ed03ef
+git diff --check 733a53cf4e89637c273934162c6fa44b47ed03ef..HEAD
+git log --first-parent --oneline 733a53cf4e89637c273934162c6fa44b47ed03ef..HEAD</code></pre>
+    </section>
+
+    <section id="risks">
+      <p class="section-kicker">04 · risk register</p>
+      <h2>Resolve confirmed conflicts before qualifying policy choices.</h2>
+      <p class="section-intro">
+        Confidence distinguishes an observed code-path conflict from a
+        credible interaction that still needs a controlled test.
+      </p>
+      <div class="table-shell">
+        <table>
+          <caption>Eight integration tasks, ordered by safety impact and dependency.</caption>
+          <thead>
+            <tr>
+              <th scope="col">ID</th>
+              <th scope="col">Severity</th>
+              <th scope="col">Confidence</th>
+              <th scope="col">Risk</th>
+              <th scope="col">Release effect</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><a href="#uir-001">UIR-001</a></td>
+              <td><span class="badge high">high</span></td>
+              <td><span class="badge confirmed">confirmed</span></td>
+              <td>Shutdown can detach a queue driver and NAK while the original handler still runs.</td>
+              <td>Blocks queues</td>
+            </tr>
+            <tr>
+              <td><a href="#uir-002">UIR-002</a></td>
+              <td><span class="badge high">high</span></td>
+              <td><span class="badge confirmed">confirmed</span></td>
+              <td>Detailed local diagnostics are reserved on the public Worker listener.</td>
+              <td>Blocks all exposed nodes</td>
+            </tr>
+            <tr>
+              <td><a href="#uir-003">UIR-003</a></td>
+              <td><span class="badge medium">medium</span></td>
+              <td><span class="badge decision">qualify</span></td>
+              <td>Long queue handlers share stateless isolate admission with HTTP and RPC.</td>
+              <td>Capacity gate</td>
+            </tr>
+            <tr>
+              <td><a href="#uir-004">UIR-004</a></td>
+              <td><span class="badge medium">medium–high</span></td>
+              <td><span class="badge confirmed">policy coupling</span></td>
+              <td>Queue dependency health and fatal state can remove whole-node HTTP capacity.</td>
+              <td>Reliability gate</td>
+            </tr>
+            <tr>
+              <td><a href="#uir-005">UIR-005</a></td>
+              <td><span class="badge medium">medium</span></td>
+              <td><span class="badge confirmed">global change</span></td>
+              <td><code>panic = "unwind"</code> applies to the workspace, not only queue tasks.</td>
+              <td>Release decision</td>
+            </tr>
+            <tr>
+              <td><a href="#uir-006">UIR-006</a></td>
+              <td><span class="badge medium">medium</span></td>
+              <td><span class="badge confirmed">compatibility</span></td>
+              <td>Implicit version metadata reserves a Worker binding and changes version output.</td>
+              <td>Migration gate</td>
+            </tr>
+            <tr>
+              <td><a href="#uir-007">UIR-007</a></td>
+              <td><span class="badge low">low runtime</span></td>
+              <td><span class="badge confirmed">release coupling</span></td>
+              <td>Turso Stream is unlinked from celld but compiled and benchmarked in the image build.</td>
+              <td>Packaging decision</td>
+            </tr>
+            <tr>
+              <td><a href="#uir-008">UIR-008</a></td>
+              <td><span class="badge high">release gate</span></td>
+              <td><span class="badge ready">required</span></td>
+              <td>Focused fixes need one final combined behavior and artifact qualification.</td>
+              <td>Blocks general release</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="dependencies">
+      <p class="section-kicker">05 · execution graph</p>
+      <h2>Run independent audits while the blockers are fixed.</h2>
+      <p class="section-intro">
+        UIR-001 and UIR-002 are the critical path. Panic, metadata, and Turso
+        audits can proceed independently. Mixed-load and health-policy tests
+        consume the resolved shutdown and listener contracts.
+      </p>
+      <div class="flow" role="img" aria-label="UIR-001 and UIR-002 plus independent UIR-005 through UIR-007 feed UIR-003 and UIR-004, then all tasks feed UIR-008.">
+        <div class="flow-column">
+          <div class="flow-node blocking"><b>UIR-001 · queue cancellation</b><span>Confirmed queue blocker</span></div>
+          <div class="flow-node blocking"><b>UIR-002 · listener boundary</b><span>Confirmed security blocker</span></div>
+          <div class="flow-node"><b>UIR-005 / 006 / 007</b><span>Parallel release and compatibility audits</span></div>
+        </div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="flow-column">
+          <div class="flow-node"><b>UIR-003 · mixed load</b><span>Uses cancellation-safe queue execution</span></div>
+          <div class="flow-node"><b>UIR-004 · health matrix</b><span>Uses final listener and shutdown contracts</span></div>
+        </div>
+        <div class="arrow" aria-hidden="true">→</div>
+        <div class="flow-column">
+          <div class="flow-node final"><b>UIR-008 · integrated qualification</b><span>Closes rollout gates with retained evidence</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="decisions">
+      <p class="section-kicker">06 · operating decisions</p>
+      <h2>These defaults prevent the plan from drifting.</h2>
+      <p class="section-intro">
+        An implementation may refine mechanics, but changing one of these
+        outcomes requires an explicit decision record and corresponding test
+        changes.
+      </p>
+      <div class="decision-list">
+        <article class="decision">
+          <div class="choice">Delivery safety</div>
+          <p>Never NAK a claimed delivery until the original Worker driver is complete or its cancellation has been observed. This preserves at-least-once semantics without manufacturing concurrent effects inside celld.</p>
+        </article>
+        <article class="decision">
+          <div class="choice">Listener boundary</div>
+          <p>Reserve only <code>/__celld/health</code> publicly. Put detailed live, ready, queue status, and metrics on the internal listener and let the Worker own every other public path.</p>
+        </article>
+        <article class="decision">
+          <div class="choice">Pool topology</div>
+          <p>Keep one shared stateless pool until a repeatable mixed-load test fails its predeclared budget. Splitting pools changes module-global state and should not be an incidental performance patch.</p>
+        </article>
+        <article class="decision">
+          <div class="choice">Failure policy</div>
+          <p>External NATS unavailability degrades queue readiness and reconnects. Internal queue corruption, panic, or stale supervision still fails closed through bounded whole-process shutdown.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="tasks">
+      <p class="section-kicker">07 · task ledger</p>
+      <h2>Each task ends in evidence and one checkpoint.</h2>
+      <p class="section-intro">
+        Stable symbol names identify the review surface; agents should resolve
+        current line numbers from the anchored commit rather than copying
+        fragile offsets from this document.
+      </p>
+      <div class="tasks">
+        <details class="task" id="uir-001" open>
+          <summary>
+            <span class="task-id">UIR-001</span>
+            <span class="task-title">Make queue shutdown and redelivery mutually exclusive</span>
+            <span class="badge high">high · confirmed</span>
+            <span class="task-owner">queue-runtime</span>
+          </summary>
+          <div class="task-body">
+            <div class="callout blocker">
+              <strong>Observed interaction:</strong>
+              <code>StatelessRuntime::queue</code> spawns
+              <code>drive_affiliated</code>. When <code>consume_batch</code>
+              drops its pinned dispatch future on shutdown, dropping that
+              <code>JoinHandle</code> detaches rather than aborts the driver.
+              The batch is then NAKed while the original handler can still run.
+            </div>
+            <div class="task-grid" style="margin-top:1rem">
+              <div>
+                <h4>Work</h4>
+                <ul>
+                  <li>Make the dispatch future explicitly own and cancel its driver.</li>
+                  <li>Await observed stop before NAK; define a bounded, visible escalation path.</li>
+                  <li>Keep progress ACKs and settlement correct during cancellation.</li>
+                  <li>Add direct-drop, slow SIGTERM, and fatal-shutdown regressions.</li>
+                </ul>
+              </div>
+              <div>
+                <h4>Acceptance</h4>
+                <ul>
+                  <li>No detached <code>drive_affiliated</code> task after future drop.</li>
+                  <li>No NAK before completion or confirmed cancellation.</li>
+                  <li>No overlap between original and redelivered handler effects.</li>
+                  <li>Graceful shutdown stays bounded; fatal shutdown remains non-zero.</li>
+                </ul>
+              </div>
+            </div>
+            <p class="task-files">
+              Review
+              <a href="../../crates/celld/runtime.rs">runtime.rs · StatelessRuntime::queue / drive_affiliated</a>
+              and
+              <a href="../../crates/celld/queue.rs">queue.rs · consume_batch</a>.
+              Verify with focused Rust tests, <code>run-supervision-tests.sh</code>,
+              <code>run-cluster-demo.sh</code>, and the new overlap oracle.
+            </p>
+            <div class="checkpoint"><strong>Checkpoint:</strong> <code>fix(queue): own handler cancellation through shutdown</code></div>
+          </div>
+        </details>
+
+        <details class="task" id="uir-002" open>
+          <summary>
+            <span class="task-id">UIR-002</span>
+            <span class="task-title">Restore the v0.2 public-listener security boundary</span>
+            <span class="badge high">high · confirmed</span>
+            <span class="task-owner">runtime-security</span>
+          </summary>
+          <div class="task-body">
+            <div class="callout blocker">
+              <strong>Observed interaction:</strong> the public router reserves
+              four detailed local endpoints in addition to
+              <code>/__celld/health</code>. Upstream v0.2 assigns all other
+              public paths to the Worker, while the queue design itself calls
+              detailed state and metrics operator-only.
+            </div>
+            <div class="task-grid" style="margin-top:1rem">
+              <div>
+                <h4>Work</h4>
+                <ul>
+                  <li>Leave only minimal <code>/__celld/health</code> on public ingress.</li>
+                  <li>Move live, ready, queue status, and OpenMetrics to the internal router.</li>
+                  <li>Define diagnostic availability and status during drain.</li>
+                  <li>Update endpoint docs, examples, and two-listener tests together.</li>
+                </ul>
+              </div>
+              <div>
+                <h4>Acceptance</h4>
+                <ul>
+                  <li>A Worker can own all four former public diagnostic paths.</li>
+                  <li>Detailed celld state exists only on the internal listener.</li>
+                  <li>Public responses leak no queue or component detail.</li>
+                  <li>Methods, content types, status codes, and drain behavior are pinned.</li>
+                </ul>
+              </div>
+            </div>
+            <p class="task-files">
+              Review
+              <a href="../../crates/celld/main.rs">main.rs · handle_public / handle_internal</a>,
+              <a href="../security.md">security.md</a>, and
+              <a href="../queues/01-runtime-supervision.md">queue runtime supervision</a>.
+            </p>
+            <div class="checkpoint"><strong>Checkpoint:</strong> <code>fix(security): keep detailed diagnostics on the internal listener</code></div>
+          </div>
+        </details>
+
+        <details class="task" id="uir-003">
+          <summary>
+            <span class="task-id">UIR-003</span>
+            <span class="task-title">Qualify shared isolate-pool contention</span>
+            <span class="badge medium">medium · qualify</span>
+            <span class="task-owner">runtime-performance</span>
+          </summary>
+          <div class="task-body">
+            <div class="task-grid">
+              <div>
+                <h4>Work</h4>
+                <ul>
+                  <li>Drive HTTP, RPC, and queue work concurrently, including slow and I/O-waiting handlers.</li>
+                  <li>Record admission waits, percentiles, throughput, occupancy, queue age, and starvation.</li>
+                  <li>Declare the performance budget before inspecting results.</li>
+                  <li>Write a design decision before any pool split.</li>
+                </ul>
+              </div>
+              <div>
+                <h4>Acceptance</h4>
+                <ul>
+                  <li>Fixed workload, machine profile, config, warm-up, duration, and raw results.</li>
+                  <li>HTTP and RPC make progress during queue saturation.</li>
+                  <li>Latency and admission failures stay within the declared budget.</li>
+                  <li>Shared/split decision covers module-global Worker semantics.</li>
+                </ul>
+              </div>
+            </div>
+            <p class="task-files">
+              Review <a href="../../crates/celld/runtime.rs">runtime.rs · StatelessRuntime</a>
+              and <a href="../../crates/celld/js.rs">js.rs · queue handler budget</a>.
+              Default native queue event budget: 900 seconds.
+            </p>
+            <div class="checkpoint"><strong>Checkpoint:</strong> <code>test(runtime): qualify mixed queue and request isolation</code></div>
+          </div>
+        </details>
+
+        <details class="task" id="uir-004">
+          <summary>
+            <span class="task-id">UIR-004</span>
+            <span class="task-title">Pin queue health and whole-node failure policy</span>
+            <span class="badge medium">medium–high</span>
+            <span class="task-owner">runtime-reliability</span>
+          </summary>
+          <div class="task-body">
+            <div class="task-grid">
+              <div>
+                <h4>Required condition matrix</h4>
+                <ul>
+                  <li>Core actor unhealthy or graceful drain.</li>
+                  <li>Transient NATS outage or failed account probe.</li>
+                  <li>Queue overload and bounded caller rejection.</li>
+                  <li>Queue task panic, return, or stale heartbeat.</li>
+                </ul>
+              </div>
+              <div>
+                <h4>Acceptance</h4>
+                <ul>
+                  <li>NATS outage lowers queue readiness but not healthy HTTP capacity.</li>
+                  <li>No dependency-only restart loop across the fleet.</li>
+                  <li>Internal queue failure still exits non-zero after bounded handoff.</li>
+                  <li>The operator contract matches tests and endpoints.</li>
+                </ul>
+              </div>
+            </div>
+            <p class="task-files">
+              Review <a href="../../crates/celld/main.rs">main.rs · AppHandle::healthy / live and queue fatal selection</a>.
+              Depends on UIR-001 and UIR-002.
+            </p>
+            <div class="checkpoint"><strong>Checkpoint:</strong> <code>fix(health): separate queue dependency readiness from core health</code></div>
+          </div>
+        </details>
+
+        <details class="task" id="uir-005">
+          <summary>
+            <span class="task-id">UIR-005</span>
+            <span class="task-title">Decide the workspace panic strategy with evidence</span>
+            <span class="badge medium">medium · decision</span>
+            <span class="task-owner">release-engineering</span>
+          </summary>
+          <div class="task-body">
+            <div class="callout info">
+              <strong>Decision point:</strong> local queue panic classification
+              uses unwind semantics, while upstream v0.2 explicitly adopted
+              process exit without unwinding. The release profile applies to
+              every workspace crate.
+            </div>
+            <div class="task-grid" style="margin-top:1rem">
+              <div>
+                <h4>Measure</h4>
+                <ul>
+                  <li>Comparable release size and hashes under abort and unwind.</li>
+                  <li>Startup and representative throughput.</li>
+                  <li>Queue-task and non-queue panic injection.</li>
+                  <li>Shutdown and destructor behavior.</li>
+                </ul>
+              </div>
+              <div>
+                <h4>Accept</h4>
+                <ul>
+                  <li>Same toolchain, features, metadata, and stripping policy.</li>
+                  <li>Raw artifacts and commands retained.</li>
+                  <li>Explicit keep/revert decision with supervision tradeoff.</li>
+                  <li>CI pins the selected property.</li>
+                </ul>
+              </div>
+            </div>
+            <p class="task-files">Review <a href="../../Cargo.toml">Cargo.toml · profile.release</a>.</p>
+            <div class="checkpoint"><strong>Checkpoint:</strong> <code>docs(release): record the measured panic-strategy decision</code></div>
+          </div>
+        </details>
+
+        <details class="task" id="uir-006">
+          <summary>
+            <span class="task-id">UIR-006</span>
+            <span class="task-title">Audit version-metadata compatibility</span>
+            <span class="badge medium">medium · compatibility</span>
+            <span class="task-owner">deployment-compatibility</span>
+          </summary>
+          <div class="task-body">
+            <div class="task-grid">
+              <div>
+                <h4>Audit</h4>
+                <ul>
+                  <li>Stored and deployed manifests for reserved-name collisions.</li>
+                  <li>Scripts and image checks that parse exact <code>--version</code> output.</li>
+                  <li>Deploy, fleet, Loader env, aliases, and mixed-version rejection.</li>
+                  <li>Rename and rollback procedure.</li>
+                </ul>
+              </div>
+              <div>
+                <h4>Acceptance</h4>
+                <ul>
+                  <li>No unresolved <code>CELLD_VERSION_METADATA</code> collision.</li>
+                  <li>Exact-output consumers accept the new form.</li>
+                  <li>Older nodes fail closed on the feature marker.</li>
+                  <li>Identity, freeze, alias, and shadow-resistance tests pass.</li>
+                </ul>
+              </div>
+            </div>
+            <p class="task-files">
+              Review <a href="../../crates/celld/js/bootstrap.rs">bootstrap.rs · env injection</a>,
+              <a href="../../crates/celld/fleet.rs">fleet.rs · version_metadata_binding</a>, and the
+              <a href="../bindings/VERSION-METADATA-IMPLEMENTATION-PLAN.html">version-metadata implementation record</a>.
+            </p>
+            <div class="checkpoint"><strong>Checkpoint:</strong> <code>docs(bindings): add version-metadata migration evidence</code></div>
+          </div>
+        </details>
+
+        <details class="task" id="uir-007">
+          <summary>
+            <span class="task-id">UIR-007</span>
+            <span class="task-title">Decouple Turso Stream qualification from celld artifacts</span>
+            <span class="badge low">low runtime · medium release</span>
+            <span class="task-owner">build-release</span>
+          </summary>
+          <div class="task-body">
+            <div class="task-grid">
+              <div>
+                <h4>Work</h4>
+                <ul>
+                  <li>Prove the <code>celld</code> dependency tree excludes Turso.</li>
+                  <li>Compare image timing, size, and binary hash with qualification separated.</li>
+                  <li>Classify the benchmark as crate CI, release gate, or image-stage work.</li>
+                  <li>Retain format, property, and upstream contract tests.</li>
+                </ul>
+              </div>
+              <div>
+                <h4>Acceptance</h4>
+                <ul>
+                  <li>No normal/build Turso dependency under package <code>celld</code>.</li>
+                  <li>Experimental code does not silently control production packaging.</li>
+                  <li>Turso changes remain gated by Turso tests.</li>
+                  <li>Artifact comparison and policy are recorded.</li>
+                </ul>
+              </div>
+            </div>
+            <p class="task-files">
+              Review <a href="../../Dockerfile">Dockerfile · pack-codec benchmark</a> and the
+              <a href="TURSO-STREAM-IMPLEMENTATION-PLAN.html">Turso Stream plan</a>.
+            </p>
+            <div class="checkpoint"><strong>Checkpoint:</strong> <code>build(release): isolate Turso qualification from celld packaging</code></div>
+          </div>
+        </details>
+
+        <details class="task" id="uir-008">
+          <summary>
+            <span class="task-id">UIR-008</span>
+            <span class="task-title">Run integrated qualification and close the merge</span>
+            <span class="badge high">release gate</span>
+            <span class="task-owner">integration-lead</span>
+          </summary>
+          <div class="task-body">
+            <div class="task-grid">
+              <div>
+                <h4>Run</h4>
+                <ul>
+                  <li>Locked workspace tests and all-target check.</li>
+                  <li>Slow-handler shutdown, fatal path, and redelivery oracle.</li>
+                  <li>Two-listener route matrix, mixed load, and NATS outage.</li>
+                  <li>Metadata audit and release artifact comparison.</li>
+                </ul>
+              </div>
+              <div>
+                <h4>Close only when</h4>
+                <ul>
+                  <li>Every predecessor has linked, reproducible evidence.</li>
+                  <li>No high-severity finding is waived.</li>
+                  <li>Docs match observed behavior.</li>
+                  <li>The queue-enabled hold is explicitly removed after success.</li>
+                </ul>
+              </div>
+            </div>
+            <p class="task-files">
+              Use <a href="../testing.md">testing.md</a>,
+              <a href="../queues/05-failure-domain-testing.md">the queue failure-domain plan</a>,
+              <a href="../../examples/nats-queue/README.md">the local NATS suite</a>, and
+              <a href="../../examples/nats-queue-failure-domain/README.md">the production runner</a>.
+            </p>
+            <div class="checkpoint"><strong>Checkpoint:</strong> <code>docs(integration): close upstream v0.2.1 qualification</code></div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="verification">
+      <p class="section-kicker">08 · verification contract</p>
+      <h2>Passing Rust tests is the floor, not the closeout.</h2>
+      <p class="section-intro">
+        Every result must name the exact commit, toolchain, configuration,
+        environment, command, timestamps, and artifact location. A summary
+        without raw evidence does not close a task.
+      </p>
+      <div class="grid">
+        <article class="card">
+          <span class="label">Fast gate</span>
+          <h3>Every checkpoint</h3>
+          <p><code>git diff --check</code>, task-focused tests, changed-doc link checks, and review of the staged diff.</p>
+        </article>
+        <article class="card">
+          <span class="label">Repository gate</span>
+          <h3>Before UIR-008 closes</h3>
+          <p>Locked workspace tests, locked all-target checks, and every changed package/example test.</p>
+        </article>
+        <article class="card">
+          <span class="label">Behavior gate</span>
+          <h3>External processes</h3>
+          <p>Real signals, NATS redelivery, listener separation, dependency outage, concurrent traffic, and release builds.</p>
+        </article>
+      </div>
+      <pre><code>cargo test --workspace --locked
+cargo check --workspace --all-targets --locked
+./examples/nats-queue/run-supervision-tests.sh
+./examples/nats-queue/run-cluster-demo.sh
+./examples/nats-queue/run-distributed-control-tests.sh</code></pre>
+      <div class="callout info" style="margin-top:1rem">
+        <strong>Environment note:</strong> the shell suites require their
+        documented NATS, object-store, binary, and process-control
+        prerequisites. Record a missing prerequisite as an open gate, not as a
+        passing or skipped test.
+      </div>
+    </section>
+
+    <section id="rollout">
+      <p class="section-kicker">09 · rollout gates</p>
+      <h2>Promote by capability, never by optimism.</h2>
+      <div class="gate-grid">
+        <article class="gate hold">
+          <strong>Queue-enabled · hold</strong>
+          <p>Requires UIR-001, UIR-002, UIR-004, and final integrated UIR-008 evidence.</p>
+        </article>
+        <article class="gate conditional">
+          <strong>HTTP-only · conditional</strong>
+          <p>Requires the listener fix, metadata compatibility audit, and an integrated HTTP-only qualification.</p>
+        </article>
+        <article class="gate go">
+          <strong>General release · closed gate</strong>
+          <p>Opens only when all eight tasks are complete and no high-severity item is waived.</p>
+        </article>
+      </div>
+      <h3 style="margin-top:2rem">Rollout and rollback record</h3>
+      <ul class="checklist">
+        <li>Back up configuration and deployment manifests before the first canary.</li>
+        <li>Do not mix v0.1 and v0.2 nodes; perform the upstream-required fleet transition.</li>
+        <li>Canary one failure domain with queue delivery disabled first.</li>
+        <li>Observe core health, internal queue readiness, HTTP latency, redelivery, and restarts.</li>
+        <li>Enable queue consumption only after the cancellation and route oracles pass in canary.</li>
+        <li>Define rollback for metadata aliases, listener routing, and LTX format compatibility.</li>
+      </ul>
+    </section>
+
+    <section id="handoff">
+      <p class="section-kicker">10 · agent handoff</p>
+      <h2>Start from the merge, take one bounded task, leave proof.</h2>
+      <p class="section-intro">
+        The embedded <code>#agent-plan</code> JSON is authoritative for task
+        IDs, dependencies, acceptance, verification, and checkpoint messages.
+        The visible page explains why those requirements exist.
+      </p>
+      <div class="callout good">
+        <strong>Next action:</strong> implement UIR-001 and UIR-002 as the first
+        blocking workstreams. Before editing, verify <code>HEAD</code> descends
+        from the recorded merge and inspect the worktree for user changes.
+        Update this plan's task status and evidence before each checkpoint.
+      </div>
+      <pre><code>1. Parse script#agent-plan and select a task whose depends_on entries are complete.
+2. Confirm the exact merge ancestry and preserve unrelated worktree changes.
+3. Resolve current source locations from stable symbols; do not trust old line numbers.
+4. Implement only the selected task and its tests/docs.
+5. Run focused verification, then git diff --check and a scoped diff review.
+6. Add evidence and status to this document.
+7. Create the named checkpoint commit. Do not push without authorization.</code></pre>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      celld upstream v0.2.1 integration risk mitigation · ready-for-execution ·
+      merge 733a53cf4e89637c273934162c6fa44b47ed03ef · 2026-08-19
+    </div>
+  </footer>
+  <div class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      "use strict";
+      const toast = document.querySelector(".toast");
+      const showToast = (message) => {
+        toast.textContent = message;
+        toast.classList.add("show");
+        window.setTimeout(() => toast.classList.remove("show"), 1700);
+      };
+      const copyText = async (value) => {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(value);
+          return;
+        }
+        const field = document.createElement("textarea");
+        field.value = value;
+        field.setAttribute("readonly", "");
+        field.style.position = "fixed";
+        field.style.opacity = "0";
+        document.body.appendChild(field);
+        field.select();
+        const copied = document.execCommand("copy");
+        field.remove();
+        if (!copied) throw new Error("copy unavailable");
+      };
+      document.querySelector("[data-copy-plan]").addEventListener("click", async () => {
+        try {
+          const source = document.querySelector("#agent-plan").textContent.trim();
+          await copyText(JSON.stringify(JSON.parse(source), null, 2));
+          showToast("Agent plan JSON copied");
+        } catch {
+          showToast("Clipboard unavailable");
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

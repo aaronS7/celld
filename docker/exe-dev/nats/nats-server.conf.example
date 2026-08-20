@@ -1,0 +1,48 @@
+# Copy to /etc/nats/nats-server.conf as root:nats mode 0640 after replacing
+# every REPLACE value. Stable names and store paths are persistent identity.
+
+server_name: "REPLACE_WITH_STABLE_SERVER_NAME"
+listen: "REPLACE_WITH_OVERLAY_IP:4222"
+http: "127.0.0.1:8222"
+
+jetstream {
+  store_dir: "/var/lib/nats/jetstream"
+  # Example for a 200 GB VM disk. Recalculate from primary + DLQ replicas,
+  # catch-up/snapshot needs, filesystem use, and 30-50% maintenance headroom.
+  max_file_store: 120GB
+}
+
+# TLS remains mandatory even on the encrypted overlay: it authenticates the
+# NATS service and provides protocol-level encryption.
+tls {
+  cert_file: "/etc/nats/tls/server.pem"
+  key_file: "/etc/nats/tls/server-key.pem"
+  ca_file: "/etc/nats/tls/ca.pem"
+  verify: true
+  timeout: 2
+}
+
+cluster {
+  name: "production-celld-js"
+  listen: "REPLACE_WITH_OVERLAY_IP:6222"
+  routes: [
+    "nats-route://nats-01.internal:6222"
+    "nats-route://nats-02.internal:6222"
+    "nats-route://nats-03.internal:6222"
+  ]
+  tls {
+    cert_file: "/etc/nats/tls/server.pem"
+    key_file: "/etc/nats/tls/server-key.pem"
+    ca_file: "/etc/nats/tls/ca.pem"
+    verify: true
+    timeout: 2
+  }
+}
+
+# Keep the operator signing key offline. Only the public operator JWT and the
+# account resolver belong on a server.
+operator: "/etc/nats/auth/operator.jwt"
+resolver: {
+  type: full
+  dir: "/var/lib/nats/jwt"
+}

@@ -1,0 +1,11 @@
+*
+!.dockerignore
+!Dockerfile
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!crates/
+!crates/**
+!docker/
+!docker/exe-dev/
+!docker/exe-dev/**
