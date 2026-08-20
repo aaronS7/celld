@@ -81,6 +81,23 @@ docker buildx build \
   .
 ```
 
+## Automated GHCR publishing
+
+`.github/workflows/exe-dev-images.yml` builds both roles on native x86-64 and
+ARM64 GitHub-hosted runners. Pull requests build both architectures without
+publishing. Pushes to `main` or `codex/**` branches, `v*` tags, and manual
+workflow runs publish multi-architecture images to the triggering repository
+owner's namespace:
+
+- `ghcr.io/OWNER/celld-exe`
+- `ghcr.io/OWNER/nats-exe`
+
+The workflow lowercases `OWNER` for the OCI image name, authenticates with the
+repository-scoped `GITHUB_TOKEN`, publishes immutable full-commit `sha-*` tags,
+and adds branch, semantic-version, and `latest` tags when applicable. Each
+architecture includes BuildKit provenance and an SBOM. GHCR package visibility
+is controlled separately in the package settings.
+
 Use immutable registry tags or digests when creating fleet VMs. For a private
 registry, follow the documented exe.dev registry-auth flow.
 

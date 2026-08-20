@@ -1,0 +1,265 @@
+name: exe.dev fleet images
+
+on:
+  push:
+    branches:
+      - main
+      - "codex/**"
+    tags:
+      - "v*"
+    paths:
+      - .dockerignore
+      - .github/workflows/exe-dev-images.yml
+      - Cargo.lock
+      - Cargo.toml
+      - LICENSE
+      - crates/**
+      - docker/exe-dev/**
+  pull_request:
+    paths:
+      - .dockerignore
+      - .github/workflows/exe-dev-images.yml
+      - Cargo.lock
+      - Cargo.toml
+      - LICENSE
+      - crates/**
+      - docker/exe-dev/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exe-dev-images-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  validate:
+    name: Validate ${{ matrix.image.role }} (${{ matrix.target.suffix }})
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - role: celld
+            package: celld-exe
+            dockerfile: docker/exe-dev/Dockerfile.celld
+          - role: nats
+            package: nats-exe
+            dockerfile: docker/exe-dev/Dockerfile.nats
+        target:
+          - runner: ubuntu-22.04
+            platform: linux/amd64
+            suffix: amd64
+          - runner: ubuntu-22.04-arm
+            platform: linux/arm64
+            suffix: arm64
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Resolve build inputs
+        id: prepare
+        env:
+          PACKAGE: ${{ matrix.image.package }}
+          ROLE: ${{ matrix.image.role }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          commit="$(git rev-parse HEAD)"
+          {
+            echo "image=ghcr.io/${owner}/${PACKAGE}"
+            echo 'build_args<<EOF'
+            if [ "$ROLE" = celld ]; then
+              version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' crates/celld/Cargo.toml | head -1)"
+              test -n "$version"
+              echo "CELLD_COMMIT=$commit"
+              echo "CELLD_VERSION=$version"
+              echo "CELLD_BUILD_EPOCH=$(git show -s --format=%ct HEAD)"
+            fi
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build without publishing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.image.dockerfile }}
+          platforms: ${{ matrix.target.platform }}
+          push: false
+          build-args: ${{ steps.prepare.outputs.build_args }}
+          cache-from: type=gha,scope=exe-dev-${{ matrix.image.role }}-${{ matrix.target.suffix }}
+          cache-to: type=gha,mode=max,scope=exe-dev-${{ matrix.image.role }}-${{ matrix.target.suffix }}
+
+  build:
+    name: Build ${{ matrix.image.role }} (${{ matrix.target.suffix }})
+    if: github.event_name != 'pull_request'
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - role: celld
+            package: celld-exe
+            dockerfile: docker/exe-dev/Dockerfile.celld
+          - role: nats
+            package: nats-exe
+            dockerfile: docker/exe-dev/Dockerfile.nats
+        target:
+          - runner: ubuntu-22.04
+            platform: linux/amd64
+            suffix: amd64
+          - runner: ubuntu-22.04-arm
+            platform: linux/arm64
+            suffix: arm64
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Resolve build inputs
+        id: prepare
+        env:
+          PACKAGE: ${{ matrix.image.package }}
+          ROLE: ${{ matrix.image.role }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          commit="$(git rev-parse HEAD)"
+          {
+            echo "image=ghcr.io/${owner}/${PACKAGE}"
+            echo 'build_args<<EOF'
+            if [ "$ROLE" = celld ]; then
+              version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' crates/celld/Cargo.toml | head -1)"
+              test -n "$version"
+              echo "CELLD_COMMIT=$commit"
+              echo "CELLD_VERSION=$version"
+              echo "CELLD_BUILD_EPOCH=$(git show -s --format=%ct HEAD)"
+            fi
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push architecture digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.image.dockerfile }}
+          platforms: ${{ matrix.target.platform }}
+          build-args: ${{ steps.prepare.outputs.build_args }}
+          outputs: type=image,name=${{ steps.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=exe-dev-${{ matrix.image.role }}-${{ matrix.target.suffix }}
+          cache-to: type=gha,mode=max,scope=exe-dev-${{ matrix.image.role }}-${{ matrix.target.suffix }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test -n "$DIGEST"
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.image.role }}-${{ matrix.target.suffix }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish ${{ matrix.image.role }} manifest
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - role: celld
+            package: celld-exe
+          - role: nats
+            package: nats-exe
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: digests-${{ matrix.image.role }}-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Resolve image name
+        id: prepare
+        env:
+          PACKAGE: ${{ matrix.image.package }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "image=ghcr.io/${owner}/${PACKAGE}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.prepare.outputs.image }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and verify multi-architecture manifest
+        env:
+          IMAGE: ${{ steps.prepare.outputs.image }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          manifest_args=()
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then
+              manifest_args+=(--tag "$tag")
+            fi
+          done <<< "$TAGS"
+          test "${#manifest_args[@]}" -gt 0
+
+          shopt -s nullglob
+          digest_files=(/tmp/digests/*)
+          test "${#digest_files[@]}" -eq 2
+          sources=()
+          for digest_file in "${digest_files[@]}"; do
+            sources+=("${IMAGE}@sha256:$(basename "$digest_file")")
+          done
+
+          docker buildx imagetools create "${manifest_args[@]}" "${sources[@]}"
+          first_tag="$(head -1 <<< "$TAGS")"
+          docker buildx imagetools inspect "$first_tag"
