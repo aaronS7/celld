@@ -1200,11 +1200,19 @@ fn decode_path(path: &str) -> Option<String> {
         return None;
     }
     let decoded = percent_decode_str(path).decode_utf8().ok()?.into_owned();
-    if decoded.contains('\\')
-        || decoded.contains('\0')
-        || decoded.split('/').skip(1).any(|segment| {
-            segment.is_empty() && decoded != "/" || segment == "." || segment == ".."
-        })
+    if decoded.contains('\\') || decoded.contains('\0') {
+        return None;
+    }
+
+    // A single final empty segment is the canonical representation of a
+    // trailing slash. Remove it before rejecting every other empty segment,
+    // so directory-style HTML URLs remain valid without permitting duplicate
+    // slashes anywhere in the path.
+    let validated = decoded.strip_suffix('/').unwrap_or(&decoded);
+    if validated
+        .split('/')
+        .skip(1)
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
     {
         return None;
     }
@@ -1222,4 +1230,83 @@ fn route_pattern_matches(pattern: &str, path: &str) -> bool {
         expression.push('$');
     }
     regex::Regex::new(&expression).is_ok_and(|pattern| pattern.is_match(path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::AssetConfig;
+    use std::collections::BTreeMap;
+
+    fn info_index() -> AssetIndex {
+        AssetIndex {
+            schema_version: 1,
+            entries: BTreeMap::from([(
+                "/info/index.html".to_string(),
+                AssetEntry {
+                    sha256: "0".repeat(64),
+                    bytes: 15,
+                    content_type: Some("text/html; charset=utf-8".to_string()),
+                },
+            )]),
+            config: AssetConfig {
+                html_handling: Some("auto-trailing-slash".to_string()),
+                ..AssetConfig::default()
+            },
+        }
+    }
+
+    #[test]
+    fn decode_path_allows_root_and_one_trailing_slash() {
+        for path in ["/", "/info/", "/info", "/info/index.html"] {
+            assert_eq!(decode_path(path).as_deref(), Some(path), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn decode_path_rejects_unsafe_segments_after_percent_decoding() {
+        for path in [
+            "//",
+            "/info//",
+            "/./",
+            "/../",
+            "/%2e/",
+            "/%2E%2E/",
+            "/info/%2f",
+            "/info/%2F/",
+            "/info%2f%2f",
+            "/info/%5csecret",
+            "/info/%00secret",
+        ] {
+            assert_eq!(decode_path(path), None, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn auto_trailing_slash_serves_directory_index_at_canonical_path() {
+        let index = info_index();
+
+        for path in ["/info", "/info/index.html"] {
+            match route(&index, path, false) {
+                Route::Redirect { location, status } => {
+                    assert_eq!(location, "/info/");
+                    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+                }
+                _ => panic!("expected {path:?} to redirect to /info/"),
+            }
+        }
+
+        match route(&index, "/info/", false) {
+            Route::Asset {
+                path,
+                entry,
+                status,
+            } => {
+                assert_eq!(path, "/info/index.html");
+                assert_eq!(entry.bytes, 15);
+                assert_eq!(status, StatusCode::OK);
+            }
+            _ => panic!("expected /info/ to serve /info/index.html"),
+        }
+    }
 }
