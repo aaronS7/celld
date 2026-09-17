@@ -790,6 +790,7 @@ pub struct State {
     /// `Event::GenerationChanged`. Zero before any announcement, when no cell
     /// is stale.
     current_generation: u64,
+    class_generations: Option<BTreeMap<String, (u64, u64)>>,
     /// When the current generation was announced, on the monotonic clock.
     /// The maximum age counts from here.
     generation_changed_mono_ms: u64,
@@ -838,6 +839,7 @@ impl State {
             releasing_cells: BTreeSet::new(),
             adopting_cells: BTreeSet::new(),
             current_generation: 0,
+            class_generations: None,
             generation_changed_mono_ms: 0,
             swap_max_age_ms: 0,
             swap_eager_classes: BTreeSet::new(),
@@ -5106,10 +5108,53 @@ impl State {
         if generation <= self.current_generation {
             return;
         }
+        self.class_generations = None;
         self.current_generation = generation;
         self.generation_changed_mono_ms = self.now_mono_ms;
         self.swap_max_age_ms = max_age_ms;
         self.swap_eager_classes = eager_classes.iter().cloned().collect();
+    }
+
+    fn worker_generations_changed(
+        &mut self,
+        generation: u64,
+        max_age_ms: u64,
+        eager_classes: &[String],
+        classes: BTreeMap<String, u64>,
+    ) {
+        if generation <= self.current_generation {
+            return;
+        }
+        let previous = self.class_generations.take();
+        let old_global = (self.current_generation, self.generation_changed_mono_ms);
+        self.generation_changed(generation, max_age_ms, eager_classes);
+        self.class_generations = Some(
+            classes
+                .into_iter()
+                .map(|(class, revision)| {
+                    let old = previous
+                        .as_ref()
+                        .and_then(|map| map.get(&class))
+                        .copied()
+                        .unwrap_or(old_global);
+                    let since = if old.0 == revision {
+                        old.1
+                    } else {
+                        self.now_mono_ms
+                    };
+                    (class, (revision, since))
+                })
+                .collect(),
+        );
+    }
+
+    fn target_generation(&self, id: &str) -> (u64, u64) {
+        let class = id.split_once(':').map_or(id, |(class, _)| class);
+        self.class_generations
+            .as_ref()
+            .and_then(|map| map.get(class))
+            .copied()
+            .unwrap_or((self.current_generation, self.generation_changed_mono_ms))
     }
 
     /// Whether this cell's class was named eager by the last announcement, so
@@ -5166,22 +5211,17 @@ impl State {
         {
             return;
         }
-        let current = self.current_generation;
-        let forced_by_age = self
-            .now_mono_ms
-            .saturating_sub(self.generation_changed_mono_ms)
-            >= self.swap_max_age_ms;
         let in_flight = self.cells.values().filter(|cell| cell.swapping).count();
         let room = self.config.max_releases.saturating_sub(in_flight);
         let stale: Vec<CellId> = self
             .cells
             .iter()
-            .filter(|(_, cell)| {
+            .filter(|(id, cell)| {
                 matches!(cell.phase, Phase::Resident { .. })
                     && !cell.swapping
                     && !cell.quiescing
                     && cell.releasing.is_none()
-                    && cell.generation != current
+                    && cell.generation != self.target_generation(id).0
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -5200,6 +5240,10 @@ impl State {
             .map(|(id, _)| id.clone())
             .collect();
         for id in nominated {
+            let forced_by_age = self
+                .now_mono_ms
+                .saturating_sub(self.target_generation(&id).1)
+                >= self.swap_max_age_ms;
             if !self.swap_safe_point(&id) {
                 let eager = self.swap_is_eager(&id);
                 let cell = self.cells.get(&id).expect("nominated cell listed above");
@@ -6465,7 +6509,8 @@ fn event_mono_ms(event: &Event) -> Option<u64> {
         | Event::AlarmObserved { now_mono_ms, .. }
         | Event::AlarmFinished { now_mono_ms, .. }
         | Event::LoadSampled { now_mono_ms, .. }
-        | Event::GenerationChanged { now_mono_ms, .. } => Some(*now_mono_ms),
+        | Event::GenerationChanged { now_mono_ms, .. }
+        | Event::WorkerGenerationsChanged { now_mono_ms, .. } => Some(*now_mono_ms),
         _ => None,
     }
 }
@@ -6640,6 +6685,13 @@ pub fn on_event(state: &mut State, event: Event) -> Vec<Effect> {
             eager_classes,
             ..
         } => state.generation_changed(generation, max_age_ms, &eager_classes),
+        Event::WorkerGenerationsChanged {
+            generation,
+            max_age_ms,
+            eager_classes,
+            classes,
+            ..
+        } => state.worker_generations_changed(generation, max_age_ms, &eager_classes, classes),
         Event::Published { op, result } => state.published(op, result, &mut effects),
         Event::DurabilityChecked { op, result } => {
             state.durability_checked(op, result, &mut effects)
@@ -6830,5 +6882,116 @@ fn runtime_epoch(phase: &Phase) -> Option<Epoch> {
         | Phase::Cleaning { epoch, .. }
         | Phase::Resident { epoch } => Some(*epoch),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod worker_revision_tests {
+    use super::*;
+
+    fn state() -> State {
+        State::new(
+            "test",
+            Config {
+                max_resident: 100,
+                max_activations: 10,
+                max_evictions: 10,
+                max_releases: 10,
+                max_outbound_websockets: 10,
+                ownership_on_evict: OwnershipOnEvict::Release,
+                require_node_lease: false,
+                peer_protocol: 1,
+                operation_deadline_ms: None,
+                owner_log_recovery_backoff_ms: 1,
+                owner_log_recovery_attempts: 1,
+                alarm_resident_ms: 0,
+                idle_evict_ms: None,
+                pressure: pressure::PressureConfig::default(),
+            },
+        )
+    }
+
+    fn resident(state: &mut State, name: &str, revision: u64, socket: bool) {
+        let mut cell = Cell {
+            phase: Phase::Resident { epoch: 1 },
+            generation: revision,
+            ..Cell::default()
+        };
+        if socket {
+            cell.websockets.insert(7, WebSocketKind::Regular);
+        }
+        state.cells.insert(name.into(), cell);
+        state.occupied += 1;
+    }
+
+    #[test]
+    fn independent_update_does_not_swap_an_unchanged_or_late_cell() {
+        let mut state = state();
+        state.now_mono_ms = 100;
+        state.worker_generations_changed(
+            2,
+            1000,
+            &[],
+            BTreeMap::from([("Chat".into(), 2), ("Links".into(), 1)]),
+        );
+        // Activations that started before the publication finish afterwards.
+        resident(&mut state, "Chat:one", 1, false);
+        resident(&mut state, "Links:one", 1, true);
+        let mut effects = Vec::new();
+        state.pump_swap(&mut effects);
+        assert!(effects.iter().any(
+            |effect| matches!(effect, Effect::StopRuntime { cell, .. } if cell == "Chat:one")
+        ));
+        assert!(matches!(
+            state.cells["Links:one"].phase,
+            Phase::Resident { .. }
+        ));
+        assert!(!state.cells["Links:one"].swapping);
+        assert_eq!(state.cells["Links:one"].websockets.len(), 1);
+    }
+
+    #[test]
+    fn unrelated_deploy_does_not_extend_a_pending_swap_deadline() {
+        let mut state = state();
+        resident(&mut state, "Chat:one", 1, true);
+        state.now_mono_ms = 100;
+        state.worker_generations_changed(
+            2,
+            1000,
+            &[],
+            BTreeMap::from([("Chat".into(), 2), ("Links".into(), 1)]),
+        );
+        let mut effects = Vec::new();
+        state.pump_swap(&mut effects);
+        assert!(effects.is_empty());
+        state.now_mono_ms = 900;
+        state.worker_generations_changed(
+            3,
+            1000,
+            &[],
+            BTreeMap::from([("Chat".into(), 2), ("Links".into(), 3)]),
+        );
+        state.now_mono_ms = 1100;
+        state.pump_swap(&mut effects);
+        assert!(effects.iter().any(
+            |effect| matches!(effect, Effect::CancelCellActivity { cell, .. } if cell == "Chat:one")
+        ));
+    }
+
+    #[test]
+    fn legacy_reload_still_swaps_the_entire_application() {
+        let mut state = state();
+        resident(&mut state, "Chat:one", 1, false);
+        resident(&mut state, "Links:one", 1, false);
+        state.generation_changed(2, 1000, &[]);
+        let mut effects = Vec::new();
+        state.pump_swap(&mut effects);
+        assert_eq!(
+            effects
+                .iter()
+                .filter(|effect| matches!(effect, Effect::StopRuntime { .. }))
+                .count(),
+            2
+        );
     }
 }

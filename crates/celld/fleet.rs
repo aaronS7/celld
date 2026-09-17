@@ -605,7 +605,7 @@ pub async fn run_deploy(arguments: Vec<String>) -> anyhow::Result<()> {
     validate_bucket(&store).await?;
     crate::wake_format::ensure_ready(&store).await?;
     let started = std::time::Instant::now();
-    deploy::write(&store, &built).await?;
+    deploy::write_routed(&store, &built, options.component, &options.hostnames).await?;
     let location = format!(
         "{}://{}/{}{}",
         store.scheme(),
@@ -667,7 +667,9 @@ pub async fn load_current_worker(
 pub async fn wait_for_deployment_pointer(bucket: &Bucket) -> anyhow::Result<()> {
     let mut waited = false;
     loop {
-        if bucket.get(CURRENT_POINTER_KEY).await?.is_some() {
+        if crate::ingress::read(bucket).await?.is_some()
+            || bucket.get(CURRENT_POINTER_KEY).await?.is_some()
+        {
             if waited {
                 tracing::info!(event = "initial_deployment_found");
             }
@@ -688,6 +690,9 @@ pub async fn wait_for_deployment_pointer(bucket: &Bucket) -> anyhow::Result<()> 
 /// Read the fleet-wide pointer without loading what it names. The watcher
 /// compares it with the serving generation before it loads anything.
 pub async fn read_current_pointer(bucket: &Bucket) -> anyhow::Result<DeployPointer> {
+    if let Some(catalog) = crate::ingress::read(bucket).await? {
+        return Ok(catalog.pointer());
+    }
     serde_json::from_str(&get_string(bucket, CURRENT_POINTER_KEY).await?)
         .with_context(|| format!("decode {CURRENT_POINTER_KEY}"))
 }
@@ -752,7 +757,7 @@ async fn load_worker_from_pointer(
     load_worker_at_pointer(bucket, pointer, pointer_key, node).await
 }
 
-async fn load_worker_at_pointer(
+pub(crate) async fn load_worker_at_pointer(
     bucket: &Bucket,
     pointer: DeployPointer,
     pointer_key: &str,

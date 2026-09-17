@@ -6,8 +6,9 @@ APIs, and Wrangler configuration.
 
 ## Fleets
 
-- A fleet runs one application. celld has no account service, multi-tenant
-  scheduler, or managed ingress.
+- A fleet defaults to one application. This branch also supports experimental
+  [hostname routing with independent Worker updates](hostname-routing.md).
+  celld has no account service, multi-tenant scheduler, or managed TLS ingress.
 - A fleet stores its durable state in an S3-compatible bucket, a Google Cloud
   Storage bucket, or an Azure Blob Storage container. The `celld dev` command
   instead uses a local SQLite object store. A regular node or an operator

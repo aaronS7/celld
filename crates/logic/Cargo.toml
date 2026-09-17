@@ -8,7 +8,7 @@ license = "Apache-2.0"
 # Pure decision core: no async, I/O, clocks, randomness, locks, or dependencies.
 [lib]
 path = "lib.rs"
-test = false
+test = true
 
 [lints.rust.unexpected_cfgs]
 level = "warn"

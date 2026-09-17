@@ -1116,8 +1116,35 @@ impl Generation {
         graph: DeploymentGraph,
         options: GenerationOptions,
     ) -> anyhow::Result<Self> {
+        Self::build_reusing(id, graph, options, None)
+    }
+
+    pub fn build_reusing(
+        id: GenerationId,
+        graph: DeploymentGraph,
+        options: GenerationOptions,
+        previous: Option<&Generation>,
+    ) -> anyhow::Result<Self> {
         let GenerationOptions { node, region } = options;
-        let DeploymentGraph { primary, cohosted } = graph;
+        let DeploymentGraph {
+            primary,
+            cohosted,
+            ingress,
+        } = graph;
+        let previous = previous.filter(|old| old.ingress.is_some() && ingress.is_some());
+        if ingress.is_some() {
+            for deployment in std::iter::once(&primary).chain(cohosted.iter()) {
+                anyhow::ensure!(
+                    deployment.crons.is_empty()
+                        && deployment.options.queue_bindings.is_empty()
+                        && deployment.options.queue_consumers.is_empty()
+                        && deployment.containers.is_empty(),
+                    "hostname fleets do not yet support cron, Queues or Containers ({})",
+                    deployment.script_name
+                );
+            }
+        }
+        let catalog_pointer = ingress.as_ref().map(crate::ingress::Catalog::pointer);
         init_v8();
 
         // A Queue class is shared by every co-hosted script, but its broker
@@ -1153,8 +1180,15 @@ impl Generation {
         let node: Arc<str> = Arc::from(node);
         let region: Arc<str> = Arc::from(region);
         let primary_script = primary.script_name.clone();
-        let version = primary.version.clone();
-        let prefix = primary.prefix.clone();
+        let version = catalog_pointer
+            .as_ref()
+            .map_or_else(|| primary.version.clone(), |p| p.version.clone());
+        let prefix = catalog_pointer
+            .as_ref()
+            .map_or_else(|| primary.prefix.clone(), |p| p.prefix.clone());
+        let mut script_revisions = HashMap::new();
+        let mut script_prefixes = HashMap::new();
+        let mut worker_errors = BTreeMap::new();
         let mut all_containers = Vec::new();
         let mut fence_image = None;
         // Only classes the user declared can be a bare-id default. Every
@@ -1195,11 +1229,78 @@ impl Generation {
         let mut cell_configs: HashMap<String, Arc<WorkerConfig>> = HashMap::new();
         let mut service_pools = HashMap::new();
         let mut assets = HashMap::new();
-        // Primary first: shared reserved classes retain the first script's
-        // config. Only this script owns ingress and the node's cron schedule;
-        // bindings and runtime construction follow the same path for all scripts.
+        // Shared storage services must not inherit an application's code
+        // revision: updating that app would otherwise restart every D1/KV cell
+        // in the fleet. Native hostname fleets give these built-ins a stable,
+        // code-free runtime of their own. Their existing fleet-wide namespace
+        // keys and durable identities are unchanged.
+        if ingress.is_some() {
+            const STORAGE_SCRIPT: &str = "__celld_storage";
+            let revision = previous
+                .and_then(|old| old.script_revisions.get(STORAGE_SCRIPT))
+                .copied()
+                .unwrap_or(id);
+            let config = previous
+                .and_then(|old| old.cell_configs.get(crate::deploy::D1_CLASS))
+                .cloned()
+                .unwrap_or_else(|| {
+                    Arc::new(
+                        WorkerConfig::new(js::WorkerConfigOptions {
+                            src: "export default { fetch() { return new Response(null, {status: 404}); } };".into(),
+                            script_name: STORAGE_SCRIPT.into(),
+                            do_classes: vec![
+                                crate::deploy::D1_CLASS.into(),
+                                crate::deploy::KV_CLASS.into(),
+                            ],
+                            bindings: Vec::new(),
+                            r2_bindings: Vec::new(),
+                            d1_bindings: Vec::new(),
+                            kv_bindings: Vec::new(),
+                            queue_bindings: Vec::new(),
+                            queue_consumers: Vec::new(),
+                            workflow_bindings: Vec::new(),
+                            vars: Vec::new(),
+                            node: node.to_string(),
+                            modules: Vec::new(),
+                            compat: js::Compat::default(),
+                        })
+                        .with_generation(revision),
+                    )
+                });
+            script_revisions.insert(STORAGE_SCRIPT.into(), revision);
+            script_prefixes.insert(STORAGE_SCRIPT.into(), "builtin/storage-v1".into());
+            cell_configs.insert(crate::deploy::D1_CLASS.into(), config.clone());
+            cell_configs.insert(crate::deploy::KV_CLASS.into(), config);
+        }
+        // Primary first for legacy ingress and cron. In hostname mode ingress
+        // is selected per request and the storage config above owns D1/KV.
         for (index, deployment) in std::iter::once(primary).chain(cohosted).enumerate() {
             let is_primary = index == 0;
+            let script = &deployment.script_name;
+            script_prefixes.insert(script.clone(), deployment.prefix.clone());
+            if let Some(old) =
+                previous.filter(|old| old.script_prefixes.get(script) == Some(&deployment.prefix))
+            {
+                script_revisions.insert(script.clone(), old.script_revisions[script]);
+                service_pools.insert(script.clone(), old.services[script].clone());
+                if let Some(resolver) = old.assets.get(script) {
+                    assets.insert(script.clone(), resolver.clone());
+                }
+                for (class, config) in &old.cell_configs {
+                    if &config.script_name == script {
+                        register_cell_class(
+                            &mut cell_configs,
+                            class.clone(),
+                            config.clone(),
+                            &|class| {
+                                anyhow!("Durable Object class {class} is exported by more than one co-hosted script")
+                            },
+                        )?;
+                    }
+                }
+                continue;
+            }
+            script_revisions.insert(script.clone(), id);
             let crate::fleet::LoadedDeployment {
                 options,
                 script_name: script,
@@ -1228,7 +1329,57 @@ impl Generation {
                     .with_containers(containers)
                     .with_generation(id),
             );
-            let pool = StatelessRuntime::start(config.clone(), node.clone(), region.clone())?;
+            // Validate class ownership before installing any of this script.
+            // A broken update keeps its own prior runtime; it must not prevent
+            // an unrelated Worker in the same catalog from being updated.
+            let conflict = classes.iter().find(|class| {
+                !crate::deploy::is_shared_reserved_class(class)
+                    && (cell_configs
+                        .get(*class)
+                        .is_some_and(|c| c.script_name != script)
+                        || previous
+                            .and_then(|g| g.cell_configs.get(*class))
+                            .is_some_and(|c| c.script_name != script))
+            });
+            let built = match conflict {
+                Some(class) => Err(anyhow!(
+                    "Durable Object class {class} is exported by more than one co-hosted script"
+                )),
+                None => StatelessRuntime::start(config.clone(), node.clone(), region.clone()),
+            };
+            let pool = match built {
+                Ok(pool) => pool,
+                Err(error) if ingress.is_some() => {
+                    worker_errors.insert(script.clone(), format!("{error:#}"));
+                    tracing::error!(script, %error, "Worker deployment failed; keeping its previous runtime");
+                    assets.remove(&script);
+                    script_prefixes.remove(&script);
+                    script_revisions.remove(&script);
+                    if let Some(old) = previous.filter(|g| g.services.contains_key(&script)) {
+                        script_prefixes
+                            .insert(script.clone(), old.script_prefixes[&script].clone());
+                        script_revisions.insert(script.clone(), old.script_revisions[&script]);
+                        service_pools.insert(script.clone(), old.services[&script].clone());
+                        if let Some(resolver) = old.assets.get(&script) {
+                            assets.insert(script.clone(), resolver.clone());
+                        }
+                        for (class, config) in &old.cell_configs {
+                            if config.script_name == script {
+                                register_cell_class(
+                                    &mut cell_configs,
+                                    class.clone(),
+                                    config.clone(),
+                                    &|class| {
+                                        anyhow!("conflicting retained Durable Object class {class}")
+                                    },
+                                )?;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             if service_pools.insert(script.clone(), pool).is_some() {
                 return Err(anyhow!("duplicate co-hosted Worker script {script}"));
             }
@@ -1249,27 +1400,35 @@ impl Generation {
                 cell_configs.insert(celld_logic::cron::RESERVED_CLASS.to_string(), config);
             }
         }
-        let stateless = service_pools[&primary_script].clone();
-        let cell_isolates: HashMap<String, Arc<crate::pool::Pool>> = cell_configs
-            .values()
-            .map(|config| {
+        let mut cell_isolates = HashMap::new();
+        for config in cell_configs.values() {
+            let script = &config.script_name;
+            if cell_isolates.contains_key(script) {
+                continue;
+            }
+            let reused = previous
+                .filter(|old| old.script_revisions.get(script) == script_revisions.get(script))
+                .and_then(|old| old.cell_isolates.get(script))
+                .cloned();
+            let pool = reused.unwrap_or_else(|| {
                 let build = config.clone();
-                (
-                    config.script_name.clone(),
-                    Arc::new(crate::pool::Pool::new(
-                        pool_limits(),
-                        admission_wait(),
-                        Box::new(move || load_cell_isolate(build.clone())),
-                    )),
-                )
-            })
-            .collect();
+                Arc::new(crate::pool::Pool::new(
+                    pool_limits(),
+                    admission_wait(),
+                    Box::new(move || load_cell_isolate(build.clone())),
+                ))
+            });
+            cell_isolates.insert(script.clone(), pool);
+        }
         Ok(Generation {
             id,
+            ingress,
+            script_revisions,
+            script_prefixes,
+            worker_errors,
             version,
             prefix,
             script_name: primary_script,
-            stateless,
             services: service_pools,
             cell_configs,
             cell_isolates,
@@ -1516,6 +1675,27 @@ impl RuntimeManager {
             .unwrap_or_else(|| generations.current.clone())
     }
 
+    pub fn generation_for_script(&self, id: GenerationId, script: &str) -> Option<Arc<Generation>> {
+        let generations = self.generations.read().expect("generation lock poisoned");
+        if id == 0 || generations.current.script_revisions.get(script) == Some(&id) {
+            return Some(generations.current.clone());
+        }
+        generations
+            .draining
+            .iter()
+            .find(|g| g.script_revisions.get(script) == Some(&id))
+            .cloned()
+    }
+
+    fn service_generation(&self, id: GenerationId) -> Arc<Generation> {
+        let current = self.generation();
+        if current.independently_routed() {
+            current
+        } else {
+            self.generation_by_id(id)
+        }
+    }
+
     /// The id the next generation takes: one past the newest this node has
     /// built, draining generations included, so an id is never reused while
     /// an isolate still carries it.
@@ -1541,15 +1721,21 @@ impl RuntimeManager {
         let next = Arc::new(generation);
         self.watch_generation(&next);
         install_container_specs(&next);
-        let previous = {
+        let (previous, needs_watcher) = {
             let mut generations = self.generations.write().expect("generation lock poisoned");
             let previous = std::mem::replace(&mut generations.current, next.clone());
             // Installed in the same instant the new one becomes current. A
             // call from an isolate of the previous generation must never
             // find neither, because `generation_by_id` answers "neither"
             // with the current generation and the call would cross.
-            generations.draining.push(previous.clone());
-            previous
+            let selective = next.independently_routed() && previous.independently_routed();
+            let retired = if selective {
+                Arc::new(previous.superseded_by(&next))
+            } else {
+                previous
+            };
+            generations.draining.push(retired.clone());
+            (retired, selective)
         };
         tracing::info!(
             event = "deployment_generation_adopted",
@@ -1564,6 +1750,9 @@ impl RuntimeManager {
         // previous generation and this must not hold the generation lock,
         // which every request reads.
         previous.retire();
+        if needs_watcher {
+            self.watch_generation(&previous);
+        }
         next
     }
 
@@ -1663,8 +1852,12 @@ impl RuntimeManager {
         // The snapshot is held for the whole request, so the generation it
         // started on outlives it even after the node adopts another.
         let generation = self.generation();
+        let script = generation
+            .ingress_script(&url)
+            .context("unknown ingress hostname")?;
         generation
-            .stateless
+            .service(script)
+            .context("ingress Worker is not loaded")?
             .fetch(url, method, body.into(), headers, None)
             .await
     }
@@ -1679,12 +1872,37 @@ impl RuntimeManager {
         cancellation: Arc<RequestCancellationLifetime>,
     ) -> impl std::future::Future<Output = anyhow::Result<HttpResponse>> + Send + 'static {
         let generation = self.generation();
-        let fetching = generation
-            .stateless
-            .fetch(url, method, body, headers, Some(cancellation));
+        let script = generation.ingress_script(&url).map(str::to_owned);
+        async move {
+            let script = script.context("unknown ingress hostname")?;
+            self::RuntimeManager::fetch_worker_selected(
+                generation,
+                script,
+                url,
+                method,
+                body,
+                headers,
+                cancellation,
+            )
+            .await
+        }
+    }
+
+    pub fn fetch_worker_selected(
+        generation: Arc<Generation>,
+        script: String,
+        url: String,
+        method: String,
+        body: js::RequestBody,
+        headers: Vec<(String, String)>,
+        cancellation: Arc<RequestCancellationLifetime>,
+    ) -> impl std::future::Future<Output = anyhow::Result<HttpResponse>> + Send + 'static {
+        let pool = generation.service(&script);
         async move {
             let _generation = generation;
-            fetching.await
+            pool.context("ingress Worker is not loaded")?
+                .fetch(url, method, body, headers, Some(cancellation))
+                .await
         }
     }
 
@@ -1764,7 +1982,7 @@ impl RuntimeManager {
             headers,
             cancel,
         } = call;
-        let generation = self.generation_by_id(generation);
+        let generation = self.service_generation(generation);
         let pool = generation
             .service(&script)
             .ok_or_else(|| anyhow!("no service Worker for script {script}"))?;
@@ -1788,7 +2006,7 @@ impl RuntimeManager {
         props: Vec<u8>,
         operation: crate::WorkerRpcOperation,
     ) -> anyhow::Result<Vec<u8>> {
-        let generation = self.generation_by_id(generation);
+        let generation = self.service_generation(generation);
         generation
             .service(script)
             .ok_or_else(|| anyhow!("no service Worker for script {script}"))?
@@ -1803,7 +2021,7 @@ impl RuntimeManager {
         script: &str,
         batch: js::QueueBatch,
     ) -> anyhow::Result<js::QueueDispatchResult> {
-        let generation = self.generation_by_id(generation);
+        let generation = self.service_generation(generation);
         generation
             .service(script)
             .ok_or_else(|| anyhow!("no Queue consumer Worker for script {script}"))?
@@ -2043,6 +2261,7 @@ impl RuntimeManager {
         let config = generation
             .cell_config(class)
             .ok_or_else(|| anyhow!("no Worker exports Durable Object class {class}"))?;
+        let worker_revision = generation.script_revisions[&config.script_name];
         // The object's `running` is read synchronously, so the engine
         // answers it here, before the object exists. A container a previous
         // activation on this node left running is adopted by name.
@@ -2131,7 +2350,7 @@ impl RuntimeManager {
                 cell.clone(),
                 CellHandle {
                     epoch,
-                    generation: generation.id,
+                    generation: worker_revision,
                     startup_us,
                     residency,
                     alarm,
@@ -2142,7 +2361,7 @@ impl RuntimeManager {
                     }),
                 },
             );
-            Ok((placed_in, generation.id))
+            Ok((placed_in, worker_revision))
         }
     }
 

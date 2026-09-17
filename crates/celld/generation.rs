@@ -1,13 +1,14 @@
 // Copyright 2026 Deno Land Inc. Apache-2.0 license.
 
-//! One application deployment as the running process holds it.
+//! A serving deployment snapshot and its independently versioned Worker pools.
 //!
 //! A [`Generation`] is everything a node derives from a deployment: the
 //! compiled Worker configurations, the isolate pools they run in, the
 //! Durable Object class registry, the service-binding graph, the asset
 //! resolvers, and the cron schedule. A node serves exactly one current
-//! generation and reaches it through a snapshot, so a request that started
-//! on one generation finishes on it even after the node adopts another.
+//! generation and reaches it through a snapshot. Hostname fleets reuse the
+//! pools of unchanged scripts across snapshots; requests retain the runtime
+//! revision they started on even after the catalog advances.
 //!
 //! Boot and reload construct a generation through the same two functions,
 //! [`DeploymentGraph::load`] and `Generation::build`. Nothing else reads a
@@ -112,6 +113,7 @@ pub fn max_age() -> std::time::Duration {
 pub struct DeploymentGraph {
     pub primary: LoadedDeployment,
     pub cohosted: Vec<LoadedDeployment>,
+    pub ingress: Option<crate::ingress::Catalog>,
 }
 
 impl DeploymentGraph {
@@ -122,6 +124,7 @@ impl DeploymentGraph {
         Self {
             primary,
             cohosted: Vec::new(),
+            ingress: None,
         }
     }
 
@@ -134,13 +137,35 @@ impl DeploymentGraph {
     /// than the one already loaded, because either would give one script two
     /// bodies in one process.
     pub async fn load(bucket: &Bucket, node: String) -> anyhow::Result<Self> {
-        let primary = fleet::load_current_worker(bucket, node.clone()).await?;
+        let ingress = crate::ingress::read(bucket).await?;
+        let primary = if let Some(catalog) = &ingress {
+            let script = catalog
+                .hosts
+                .values()
+                .next()
+                .context("ingress has no hosts")?;
+            fleet::load_worker_at_pointer(
+                bucket,
+                catalog.workers[script].clone(),
+                &format!("deploy/{script}/current.json"),
+                node.clone(),
+            )
+            .await?
+        } else {
+            fleet::load_current_worker(bucket, node.clone()).await?
+        };
         let primary_script = primary.script_name.clone();
         let mut loaded_scripts = BTreeMap::from([(primary_script.clone(), primary.prefix.clone())]);
         let mut loaded_consumers =
             BTreeMap::from([(primary_script.clone(), consumed_queues(&primary.options))]);
         let mut visited_queues = BTreeSet::new();
         let mut dependencies = dependencies_of(&primary);
+        if let Some(catalog) = &ingress {
+            // Published components remain available even when the desired
+            // caller removes a binding: an in-flight or retained last-good
+            // caller can still need that service.
+            dependencies.extend(catalog.workers.keys().cloned().map(Dependency::Service));
+        }
         let mut cohosted = Vec::new();
         while let Some(dependency) = dependencies.pop_front() {
             let loaded = match dependency {
@@ -148,9 +173,19 @@ impl DeploymentGraph {
                     if target == primary_script || loaded_scripts.contains_key(&target) {
                         continue;
                     }
-                    let loaded = fleet::load_named_worker(bucket, &target, node.clone())
-                        .await
-                        .with_context(|| format!("load service binding target {target}"))?;
+                    let loaded = if let Some(catalog) = &ingress {
+                        let pointer = catalog.workers.get(&target)
+                            .with_context(|| format!("Worker {target} is absent from ingress catalog; deploy it with --component"))?;
+                        fleet::load_worker_at_pointer(
+                            bucket,
+                            pointer.clone(),
+                            &format!("deploy/{target}/current.json"),
+                            node.clone(),
+                        )
+                        .await?
+                    } else {
+                        fleet::load_named_worker(bucket, &target, node.clone()).await?
+                    };
                     if loaded.script_name != target {
                         anyhow::bail!(
                             "service pointer {target} resolved script {}",
@@ -230,7 +265,11 @@ impl DeploymentGraph {
             }
             cohosted.push(loaded);
         }
-        Ok(Self { primary, cohosted })
+        Ok(Self {
+            primary,
+            cohosted,
+            ingress,
+        })
     }
 }
 
@@ -277,12 +316,18 @@ pub struct GenerationOptions {
 /// the process, plus the asset resolvers and the cron schedule that lived on
 /// the application handle. They are private and reached through
 /// `RuntimeManager`, which hands out this struct only as a snapshot.
+#[derive(Clone)]
 pub struct Generation {
     pub(crate) id: GenerationId,
+    pub(crate) ingress: Option<crate::ingress::Catalog>,
+    /// Actual runtime revision and immutable deployment per script. Reused
+    /// pools retain their revision even when the fleet catalog advances.
+    pub(crate) script_revisions: HashMap<String, GenerationId>,
+    pub(crate) script_prefixes: HashMap<String, String>,
+    pub(crate) worker_errors: BTreeMap<String, String>,
     pub(crate) version: String,
     pub(crate) prefix: String,
     pub(crate) script_name: String,
-    pub(crate) stateless: crate::runtime::StatelessRuntime,
     pub(crate) services: HashMap<String, crate::runtime::StatelessRuntime>,
     pub(crate) cell_configs: HashMap<String, Arc<WorkerConfig>>,
     /// The isolates a Worker script's cells live in — the same `Pool` the
@@ -300,6 +345,62 @@ pub struct Generation {
 }
 
 impl Generation {
+    pub fn ingress_script(&self, url: &str) -> Option<&str> {
+        match &self.ingress {
+            Some(catalog) => catalog.select(url),
+            None => Some(&self.script_name),
+        }
+    }
+
+    pub fn has_worker(&self, script: &str) -> bool {
+        self.services.contains_key(script)
+    }
+
+    pub fn worker_errors(&self) -> &BTreeMap<String, String> {
+        &self.worker_errors
+    }
+
+    pub fn independently_routed(&self) -> bool {
+        self.ingress.is_some()
+    }
+
+    pub fn class_revisions(&self) -> BTreeMap<String, GenerationId> {
+        self.cell_configs
+            .iter()
+            .map(|(class, config)| (class.clone(), self.script_revisions[&config.script_name]))
+            .collect()
+    }
+
+    pub fn worker_versions(&self) -> BTreeMap<String, (GenerationId, String)> {
+        self.script_prefixes
+            .iter()
+            .map(|(script, prefix)| {
+                (
+                    script.clone(),
+                    (self.script_revisions[script], prefix.clone()),
+                )
+            })
+            .collect()
+    }
+
+    /// Retain only superseded scripts in the drain set. Shared pools must
+    /// never be retired just because an unrelated catalog revision changed.
+    pub(crate) fn superseded_by(&self, next: &Self) -> Self {
+        let mut retired = self.clone();
+        let changed = |script: &String| {
+            next.script_revisions.get(script) != self.script_revisions.get(script)
+        };
+        retired.services.retain(|script, _| changed(script));
+        retired.cell_isolates.retain(|script, _| changed(script));
+        retired.assets.retain(|script, _| changed(script));
+        retired
+            .cell_configs
+            .retain(|_, config| changed(&config.script_name));
+        retired.script_revisions.retain(|script, _| changed(script));
+        retired.script_prefixes.retain(|script, _| changed(script));
+        retired
+    }
+
     pub fn id(&self) -> GenerationId {
         self.id
     }
@@ -312,8 +413,7 @@ impl Generation {
         &self.prefix
     }
 
-    /// The primary script: the one ingress serves and whose assets ingress
-    /// consults before running the Worker.
+    /// The legacy primary script. Hostname fleets select a script per request.
     pub fn script_name(&self) -> &str {
         &self.script_name
     }
@@ -324,7 +424,7 @@ impl Generation {
         self.assets.get(script)
     }
 
-    /// The primary script's asset resolver, which ingress consults.
+    /// The legacy primary script's asset resolver.
     pub fn ingress_assets(&self) -> Option<&AssetResolver> {
         self.assets.get(&self.script_name)
     }
@@ -414,7 +514,7 @@ impl Generation {
 /// The generation an isolate was built for, installed as an isolate slot by
 /// `Worker::load_config` so a call the isolate makes into the host — a
 /// service binding, an assets binding, a queue dispatch — resolves against
-/// the graph the caller was built with rather than whichever generation is
-/// current when the call lands.
+/// the caller's original assets. Legacy service calls also pin that graph;
+/// hostname fleets resolve services to their active version at dispatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GenerationTag(pub GenerationId);

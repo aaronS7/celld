@@ -901,9 +901,26 @@ pub(crate) async fn handle_websocket(mut request: Request<Incoming>, app: AppHan
     };
     let body_read_us = body_started.elapsed().as_micros() as u64;
     let worker_started = Instant::now();
-    let mut worker_response = match runtime
-        .fetch_worker_pool(url, method, body.into(), headers, cancellation)
-        .await
+    let generation = runtime.generation();
+    let Some(script) = generation.ingress_script(&url).map(str::to_string) else {
+        return response(StatusCode::MISDIRECTED_REQUEST, "Unknown hostname");
+    };
+    if !generation.has_worker(&script) {
+        return response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Worker deployment is unavailable",
+        );
+    }
+    let mut worker_response = match RuntimeManager::fetch_worker_selected(
+        generation,
+        script,
+        url,
+        method,
+        body.into(),
+        headers,
+        cancellation,
+    )
+    .await
     {
         Ok(response) => response,
         Err(error) => {

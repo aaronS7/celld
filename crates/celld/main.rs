@@ -856,8 +856,11 @@ async fn adopt_deployment(
         node: node.to_string(),
         region: region.to_string(),
     };
-    // Building compiles every script, so it runs on a blocking thread.
-    let built = tokio::task::spawn_blocking(move || Generation::build(id, graph, options)).await;
+    // Building compiles changed scripts, so it runs on a blocking thread.
+    let built = tokio::task::spawn_blocking(move || {
+        Generation::build_reusing(id, graph, options, Some(&current))
+    })
+    .await;
     let generation = match built {
         Ok(Ok(generation)) => generation,
         Ok(Err(error)) => return failed(format!("{error:#}")),
@@ -867,11 +870,21 @@ async fn adopt_deployment(
     // Tell the core, so resident cells move to the new generation at their
     // safe points. The reserved cells move at once, ahead of the cron arm
     // below, which must reach a cron cell already running the new schedule.
-    let _ = app.tx.send(Message::GenerationChanged {
-        generation: adopted.id(),
-        max_age_ms: celld::generation::max_age().as_millis() as u64,
-        eager_classes: adopted.reserved_classes(),
-    });
+    let change = if adopted.independently_routed() {
+        Message::WorkerGenerationsChanged {
+            generation: adopted.id(),
+            max_age_ms: celld::generation::max_age().as_millis() as u64,
+            eager_classes: adopted.reserved_classes(),
+            classes: adopted.class_revisions(),
+        }
+    } else {
+        Message::GenerationChanged {
+            generation: adopted.id(),
+            max_age_ms: celld::generation::max_age().as_millis() as u64,
+            eager_classes: adopted.reserved_classes(),
+        }
+    };
+    let _ = app.tx.send(change);
     spawn_cron_arm(app.clone());
     ReloadOutcome::Adopted {
         generation: adopted.id(),
@@ -2355,17 +2368,34 @@ async fn handle_ingress(
     app: AppHandle,
     connection: ConnectionWorkerRequests,
 ) -> HttpReply {
-    if matches!(*request.method(), hyper::Method::GET | hyper::Method::HEAD) {
+    let Some(runtime) = app.runtime.as_ref() else {
+        return response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Worker runtime unavailable",
+        );
+    };
+    let generation = runtime.generation();
+    let (parts, body) = request.into_parts();
+    let url = request_url(&parts, app.trust_forwarded_headers);
+    let Some(script) = generation.ingress_script(&url).map(str::to_string) else {
+        return response(StatusCode::MISDIRECTED_REQUEST, "Unknown hostname");
+    };
+    if !generation.has_worker(&script) {
+        return response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Worker deployment is unavailable",
+        );
+    }
+    if matches!(parts.method, hyper::Method::GET | hyper::Method::HEAD) {
         // One snapshot for the asset decision and the Worker it may fall
         // into, so a deployment adopted mid-request cannot serve the new
         // generation's index with the old generation's Worker.
-        let generation = app.runtime.as_ref().map(RuntimeManager::generation);
-        if let Some(resolver) = generation.as_deref().and_then(Generation::ingress_assets) {
-            let path = request.uri().path();
+        if let Some(resolver) = generation.assets(&script) {
+            let path = parts.uri.path();
             if !resolver.should_run_worker_first(path) {
-                let head = request.method() == hyper::Method::HEAD;
+                let head = parts.method == hyper::Method::HEAD;
                 match resolver
-                    .ingress_response(path, request.uri().query(), head, request.headers())
+                    .ingress_response(path, parts.uri.query(), head, &parts.headers)
                     .await
                 {
                     Ok(Some(response)) => return asset_response(response),
@@ -2386,7 +2416,7 @@ async fn handle_ingress(
     }
 
     let (url, method, body, headers) = match ingress_payload(
-        request,
+        Request::from_parts(parts, body),
         app.trust_forwarded_headers,
         app.max_request_body_bytes,
     )
@@ -2397,7 +2427,7 @@ async fn handle_ingress(
     };
     let preserve_representation_length = method.eq_ignore_ascii_case("HEAD");
     match app
-        .fetch_worker(url, method, body, headers, connection)
+        .fetch_worker_selected(generation, script, url, method, body, headers, connection)
         .await
     {
         Ok(worker_response) => runtime_response(worker_response, preserve_representation_length),
@@ -2426,7 +2456,7 @@ async fn dispatch_asset_call(app: AppHandle, call: AssetCallReq) {
     let generation = app
         .runtime
         .as_ref()
-        .map(|runtime| runtime.generation_by_id(call.generation));
+        .and_then(|runtime| runtime.generation_for_script(call.generation, &call.script));
     let response = match generation.as_deref().and_then(|g| g.assets(&call.script)) {
         Some(resolver) => {
             resolver

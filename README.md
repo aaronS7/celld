@@ -210,8 +210,10 @@ celld --bucket az://my-cells-container --listen 0.0.0.0:8080 \
   --internal-listen 10.0.0.12:8081 --advertise 10.0.0.12:8081
 ```
 
-A fleet runs one application, and every node loads its latest successfully
-committed deployment from `deploy/current.json`. `celld deploy` invokes
+A fleet defaults to one application, with its current deployment selected by
+`deploy/current.json`. This branch also supports [hostname routing and
+independent Worker deployments](docs/hostname-routing.md) using
+`celld deploy --hostname`. `celld deploy` invokes
 `esbuild` from `PATH` for Worker code, accepts the supported Wrangler config
 subset — including co-deployed or asset-only static assets — and writes the
 deployment objects directly, using the documented types in

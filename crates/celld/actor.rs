@@ -378,6 +378,12 @@ pub enum Message {
         max_age_ms: u64,
         eager_classes: Vec<String>,
     },
+    WorkerGenerationsChanged {
+        generation: crate::generation::GenerationId,
+        max_age_ms: u64,
+        eager_classes: Vec<String>,
+        classes: std::collections::BTreeMap<String, u64>,
+    },
     /// Graceful shutdown: release every owned cell's record so peers take
     /// over immediately. The release writes run as effects inside the
     /// shutdown drain window, and the drain waits for them to complete —
@@ -1463,6 +1469,25 @@ impl AppHandle {
             .runtime
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Worker runtime unavailable"))?;
+        let generation = runtime.generation();
+        let script = generation
+            .ingress_script(&url)
+            .context("unknown ingress hostname")?
+            .to_string();
+        self.fetch_worker_selected(generation, script, url, method, body, headers, connection)
+            .await
+    }
+
+    pub async fn fetch_worker_selected(
+        &self,
+        generation: Arc<crate::generation::Generation>,
+        script: String,
+        url: String,
+        method: String,
+        body: crate::js::RequestBody,
+        headers: Vec<(String, String)>,
+        connection: ConnectionWorkerRequests,
+    ) -> anyhow::Result<HttpResponse> {
         // Admission happens in the runtime, against the pool that actually
         // holds the requests. It used to be duplicated here against an empty
         // `PoolLoad` — a snapshot with no isolates and no affiliations, which
@@ -1476,7 +1501,15 @@ impl AppHandle {
         // round-trip is paid for nothing — on top of the DO call's own routing.
         // A DO call reaches its owning cell (with fencing and the output gate) on
         // the host path, so one routing round-trip per request, never two.
-        let fetching = runtime.fetch_worker_pool(url, method, body, headers, cancellation.clone());
+        let fetching = RuntimeManager::fetch_worker_selected(
+            generation,
+            script,
+            url,
+            method,
+            body,
+            headers,
+            cancellation.clone(),
+        );
         let mut abort = IngressAbortGuard::new(cancellation, connection);
         let result = fetching.await;
         abort.disarm();
@@ -1686,6 +1719,8 @@ impl AppHandle {
         if let Some(runtime) = &self.runtime {
             let generation = runtime.generation();
             state["deployment"] = serde_json::json!({
+                "workers": generation.worker_versions(),
+                "worker_errors": generation.worker_errors(),
                 "version": generation.version(),
                 "prefix": generation.prefix(),
                 "generation": generation.id(),
@@ -2590,6 +2625,21 @@ impl Actor {
                     now_mono_ms: crate::asyncrt::mono_ms(),
                     max_age_ms,
                     eager_classes,
+                },
+                out,
+            ),
+            Message::WorkerGenerationsChanged {
+                generation,
+                max_age_ms,
+                eager_classes,
+                classes,
+            } => self.drive(
+                Event::WorkerGenerationsChanged {
+                    generation,
+                    now_mono_ms: crate::asyncrt::mono_ms(),
+                    max_age_ms,
+                    eager_classes,
+                    classes,
                 },
                 out,
             ),

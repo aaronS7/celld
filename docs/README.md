@@ -238,6 +238,10 @@ exact requirements.
 
 ## Deploy an application
 
+For several apps serving `/` on different hostnames within one fleet, see
+[hostname routing and independent Worker deployments](hostname-routing.md).
+The commands below describe the default single-application mode.
+
 If the project contains Worker code, install `esbuild` on `PATH`; an
 asset-only project does not need it. Then run `celld deploy` from an
 applicable Wrangler project:

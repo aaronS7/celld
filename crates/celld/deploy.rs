@@ -205,6 +205,10 @@ pub struct Options {
     /// the bucket. `celld dev` runs its node on the same engine that built
     /// them; a fleet needs the tar.
     pub local_images: bool,
+    /// Publish without replacing the legacy ingress Worker.
+    pub component: bool,
+    /// Exact hostnames to register for this Worker.
+    pub hostnames: Vec<String>,
 }
 
 pub fn print_help() {
@@ -212,13 +216,13 @@ pub fn print_help() {
 USAGE:\n  celld deploy [PROJECT] --bucket [s3://|gs://|az://]NAME[/PREFIX] [OPTIONS]\n\n\
 PROJECT is a directory or a Wrangler config; it defaults to the working\n\
 directory, where celld looks for wrangler.jsonc or wrangler.json.\n\n\
-OPTIONS:\n  --config PATH          Same as passing PROJECT positionally\n  --bucket [s3://|gs://|az://]NAME[/PREFIX]\n                         Fleet bucket and prefix; defaults to CELLD_BUCKET.\n                         gs:// selects a Google Cloud Storage bucket, az://\n                         an Azure Blob Storage container with its account in\n                         AZURE_STORAGE_ACCOUNT_NAME; celld then rejects\n                         --endpoint and ignores --region\n  --endpoint URL         S3-compatible endpoint; defaults to S3_ENDPOINT\n  --region REGION        Storage region; defaults to AWS_REGION\n  --dry-run              Bundle and print the version without writing\n  --json                 Print the deployment as one JSON object\n  -h, --help             Show this help\n\n\
+OPTIONS:\n  --config PATH          Same as passing PROJECT positionally\n  --bucket [s3://|gs://|az://]NAME[/PREFIX]\n                         Fleet bucket and prefix; defaults to CELLD_BUCKET.\n                         gs:// selects a Google Cloud Storage bucket, az://\n                         an Azure Blob Storage container with its account in\n                         AZURE_STORAGE_ACCOUNT_NAME; celld then rejects\n                         --endpoint and ignores --region\n  --endpoint URL         S3-compatible endpoint; defaults to S3_ENDPOINT\n  --region REGION        Storage region; defaults to AWS_REGION\n  --hostname HOST        Route this exact hostname to the Worker (repeatable)\n  --component            Publish a named Worker without replacing default ingress\n  --dry-run              Bundle and print the version without writing\n  --json                 Print the deployment as one JSON object\n  -h, --help             Show this help\n\n\
 Credentials come from the standard AWS credential chain, from Google\n\
 Application Default Credentials for a gs:// bucket, or from an Azure storage\n\
 account key, managed identity, or workload identity for an az:// bucket.\n\n\
 Worker projects require `esbuild` on PATH; asset-only projects do not. Static\n\
-assets, service bindings, and string vars are supported. Routes are not; use\n\
-Wrangler for route configuration.\n\
+assets, service bindings, and string vars are supported. Use --hostname for\n\
+native hostname routing. In a hostname fleet, deploy updates only this Worker.\n\
 A running node polls the deployment pointer and adopts the new version in\n\
 place; nothing restarts."
     ;
@@ -239,6 +243,8 @@ pub fn options_from_arguments(
         region: None,
         dry_run: false,
         local_images: false,
+        component: false,
+        hostnames: Vec::new(),
         json: false,
         vars: BTreeMap::new(),
     };
@@ -247,6 +253,13 @@ pub fn options_from_arguments(
         match argument.as_str() {
             "--help" | "-h" => return Ok(None),
             "--dry-run" => options.dry_run = true,
+            "--component" => options.component = true,
+            "--hostname" => {
+                let host = arguments.next().context("--hostname requires a value")?;
+                options
+                    .hostnames
+                    .push(crate::ingress::normalize_host(&host)?);
+            }
             "--json" => options.json = true,
             "--config" => {
                 options.config = Some(PathBuf::from(
@@ -781,6 +794,33 @@ async fn ensure_image_tar(bucket: &Bucket, image: &str) -> anyhow::Result<()> {
 }
 
 pub async fn write(bucket: &Bucket, built: &Built) -> anyhow::Result<()> {
+    write_routed(bucket, built, false, &[]).await
+}
+
+pub async fn write_routed(
+    bucket: &Bucket,
+    built: &Built,
+    component: bool,
+    hosts: &[String],
+) -> anyhow::Result<()> {
+    let catalog = crate::ingress::read(bucket).await?;
+    let routed = catalog.is_some() || !hosts.is_empty();
+    if routed {
+        // Fail before publishing a version whose scheduling semantics are not
+        // yet independently scoped. Ordinary HTTP/DO/storage apps are supported.
+        anyhow::ensure!(built.manifest.crons.is_empty() && built.manifest.queue_consumers.is_empty()
+            && !built.manifest.required_features.iter().any(|f| f == FEATURE_QUEUES_V1 || f == FEATURE_CONTAINERS_V1),
+            "hostname fleets currently support HTTP, assets and Durable Objects/storage; cron, Queues and Containers require legacy deployment mode");
+        for host in hosts {
+            let host = crate::ingress::normalize_host(host)?;
+            if let Some(owner) = catalog.as_ref().and_then(|c| c.hosts.get(&host)) {
+                anyhow::ensure!(
+                    owner == &built.script_name,
+                    "hostname {host} already belongs to {owner}"
+                );
+            }
+        }
+    }
     // Read every attachment before uploading immutable deployment objects.
     // A competing consumer is a deploy refusal, so it must not leave a new
     // version in the bucket that an operator can mistake for a published one.
@@ -845,7 +885,11 @@ pub async fn write(bucket: &Bucket, built: &Built) -> anyhow::Result<()> {
         encoded.clone(),
     )
     .await?;
-    put_pointer(bucket, "deploy/current.json", encoded).await?;
+    if routed {
+        crate::ingress::publish(bucket, pointer, hosts).await?;
+    } else if !component {
+        put_pointer(bucket, "deploy/current.json", encoded).await?;
+    }
     Ok(())
 }
 
@@ -2052,7 +2096,7 @@ fn valid_resource_name(name: &str) -> bool {
 /// The Wrangler-compatible Worker name that is safe in every place where
 /// celld reuses it. Checking only the generated Workflow class would leave
 /// deployment keys and operator output with a different accepted language.
-fn valid_script_name(name: &str) -> bool {
+pub(crate) fn valid_script_name(name: &str) -> bool {
     name.len() <= MAX_SCRIPT_NAME_BYTES
         && name
             .bytes()

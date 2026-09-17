@@ -41,7 +41,8 @@ use. An unsupported feature that does not cause an error is a defect.
 ### [Workers](https://developers.cloudflare.com/workers/runtime-apis/)
 
 - celld does not manage a custom domain or terminate TLS. Terminate TLS in the
-  ingress proxy.
+  ingress proxy. This branch's `celld deploy --hostname` can map an incoming
+  hostname to a Worker; see [hostname routing](hostname-routing.md).
 - celld does not supply a Workers AI binding. Call an AI provider from the
   application. The process rejects `CELLD_AI_BINDING` and `CELLD_AI_URL`, and a
   deployment rejects an `ai` declaration.

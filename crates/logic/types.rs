@@ -815,6 +815,15 @@ pub enum Event {
         max_age_ms: u64,
         eager_classes: Vec<String>,
     },
+    /// A hostname fleet changed only the listed class revisions. Unchanged
+    /// revisions keep their resident runtimes and their original deadlines.
+    WorkerGenerationsChanged {
+        generation: u64,
+        now_mono_ms: u64,
+        max_age_ms: u64,
+        eager_classes: Vec<String>,
+        classes: std::collections::BTreeMap<String, u64>,
+    },
     Published {
         op: OpId,
         result: Result<(), Failure>,
