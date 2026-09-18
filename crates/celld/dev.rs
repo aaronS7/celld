@@ -523,6 +523,7 @@ async fn deploy_project(config: &Path, store: &Store, logs: bool) -> anyhow::Res
         vars: read_dev_vars(config)?,
         local_images: true,
         component: false,
+        fleet: false,
         hostnames: Vec::new(),
     })?;
     if logs {

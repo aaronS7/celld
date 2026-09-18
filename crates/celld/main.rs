@@ -745,9 +745,17 @@ async fn send_peer_abort(
 /// Call the reserved cron cell's arm endpoint, through the ordinary Durable
 /// Object routing path so ownership resolution and remote forwarding are the
 /// ones every other call gets.
-async fn arm_cron_schedule(app: AppHandle, cell: String) -> anyhow::Result<()> {
+async fn arm_background_cell(
+    app: AppHandle,
+    cell: String,
+    name: Option<String>,
+) -> anyhow::Result<()> {
     let (reply, receive) = tokio::sync::oneshot::channel();
-    let body = celld::js::RequestBody::Bytes(Bytes::new());
+    let body = celld::js::RequestBody::Bytes(if name.is_some() {
+        Bytes::from_static(b"{\"op\":\"reconcile\"}")
+    } else {
+        Bytes::new()
+    });
     dispatch_do_call(
         app,
         DoCallReq {
@@ -755,8 +763,8 @@ async fn arm_cron_schedule(app: AppHandle, cell: String) -> anyhow::Result<()> {
             cancel: None,
             deliver_abort_to_handler: false,
             scope: cell,
-            name: None,
-            url: "https://cron.celld.internal/arm".to_string(),
+            name,
+            url: "https://background.celld.internal/arm".to_string(),
             method: "POST".to_string(),
             body_guard: celld::js::RequestBodyGuard::of(&body),
             body,
@@ -767,9 +775,9 @@ async fn arm_cron_schedule(app: AppHandle, cell: String) -> anyhow::Result<()> {
         },
     )
     .await;
-    let response = receive.await.context("cron arm dispatch dropped")??;
+    let response = receive.await.context("background arm dispatch dropped")??;
     if !(200..300).contains(&response.status) {
-        anyhow::bail!("cron arm returned status {}", response.status);
+        anyhow::bail!("background arm returned status {}", response.status);
     }
     Ok(())
 }
@@ -782,43 +790,57 @@ async fn arm_cron_schedule(app: AppHandle, cell: String) -> anyhow::Result<()> {
 /// node -- the same arbiter that makes an alarm fire once per fleet makes a
 /// cron trigger fire once too. Boot and adoption both come through here, so
 /// a schedule change arrives with the deployment that carries it.
-fn spawn_cron_arm(app: AppHandle) {
-    let Some(cell) = app.runtime.as_ref().and_then(|runtime| runtime.cron_cell()) else {
+fn spawn_background_arm(app: AppHandle) {
+    let Some(runtime) = &app.runtime else {
         return;
     };
-    tokio::spawn(async move {
-        // Routing needs node authority, exactly as the wake scan does.
-        let deadline = Instant::now() + std::time::Duration::from_secs(30);
-        while !app.healthy().await {
-            if Instant::now() >= deadline {
-                tracing::warn!(cell, "cron schedule not armed: no node authority");
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        // A failed arm leaves the schedule silent until the next adoption,
-        // so retry rather than log once. The backoff is bounded because a
-        // fleet that cannot route for a minute has a larger problem.
-        for attempt in 0..5 {
-            match arm_cron_schedule(app.clone(), cell.clone()).await {
-                Ok(()) => return,
-                Err(error) if attempt == 4 => {
-                    tracing::error!(cell, %error, "cron schedule not armed");
+    let snapshot = runtime.generation();
+    let cells = snapshot
+        .cron_cells()
+        .into_iter()
+        .map(|cell| (cell, None))
+        .chain(
+            snapshot
+                .queue_cells()
+                .into_iter()
+                .map(|(cell, name)| (cell, Some(name))),
+        );
+    for (cell, name) in cells {
+        let app = app.clone();
+        tokio::spawn(async move {
+            // Routing needs node authority, exactly as the wake scan does.
+            let deadline = Instant::now() + std::time::Duration::from_secs(30);
+            while !app.healthy().await {
+                if Instant::now() >= deadline {
+                    tracing::warn!(cell, "background cell not armed: no node authority");
+                    return;
                 }
-                Err(error) => {
-                    tracing::warn!(cell, %error, attempt, "cron arm failed, retrying");
-                    tokio::time::sleep(std::time::Duration::from_millis(500 << attempt.min(5)))
-                        .await;
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            // A failed arm leaves the schedule silent until the next adoption,
+            // so retry rather than log once. The backoff is bounded because a
+            // fleet that cannot route for a minute has a larger problem.
+            for attempt in 0..5 {
+                match arm_background_cell(app.clone(), cell.clone(), name.clone()).await {
+                    Ok(()) => return,
+                    Err(error) if attempt == 4 => {
+                        tracing::error!(cell, %error, "background cell not armed");
+                    }
+                    Err(error) => {
+                        tracing::warn!(cell, %error, attempt, "background arm failed, retrying");
+                        tokio::time::sleep(std::time::Duration::from_millis(500 << attempt.min(5)))
+                            .await;
+                    }
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 /// Adopt the deployment `pointer` names.
 ///
 /// The same two calls boot makes -- `DeploymentGraph::load` and
-/// `Generation::build` -- then the flip and the cron arm. A build that fails
+/// `Generation::build` -- then the flip and the background arm. A build that fails
 /// leaves the current generation serving; nothing has changed until `adopt`.
 async fn adopt_deployment(
     app: &AppHandle,
@@ -868,7 +890,7 @@ async fn adopt_deployment(
     };
     let adopted = runtime.adopt(generation);
     // Tell the core, so resident cells move to the new generation at their
-    // safe points. The reserved cells move at once, ahead of the cron arm
+    // safe points. The reserved cells move at once, ahead of the background arm
     // below, which must reach a cron cell already running the new schedule.
     let change = if adopted.independently_routed() {
         Message::WorkerGenerationsChanged {
@@ -885,7 +907,7 @@ async fn adopt_deployment(
         }
     };
     let _ = app.tx.send(change);
-    spawn_cron_arm(app.clone());
+    spawn_background_arm(app.clone());
     ReloadOutcome::Adopted {
         generation: adopted.id(),
         version: adopted.version().to_string(),
@@ -4645,7 +4667,7 @@ async fn async_main(telemetry_config: Option<celld::telemetry::Config>) -> anyho
 
     // Arm the schedule, then watch the pointer. Adoption arms it again, so
     // a cron change travels with the deployment that carries it.
-    spawn_cron_arm(app.clone());
+    spawn_background_arm(app.clone());
     if let Some(bucket) = deploy_bucket {
         start_pointer_watcher(
             app.clone(),

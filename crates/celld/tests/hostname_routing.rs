@@ -49,6 +49,42 @@ fn start_dev(config: &Path, port: u16, log_path: &Path) -> Result<Server> {
     ))
 }
 
+fn start_peer(root: &Path, port: u16, log_path: &Path) -> Result<Server> {
+    let peer_log = std::fs::File::create(log_path)?;
+    Ok(Server(
+        Command::new(env!("CARGO_BIN_EXE_celld"))
+            .args([
+                "--no-control-plane",
+                "--bucket",
+                "celld-dev",
+                "--listen",
+                &format!("127.0.0.1:{port}"),
+                "--internal-listen",
+                "127.0.0.1:0",
+            ])
+            .env(
+                "CELLD_INTERNAL_DEV_STORE",
+                root.join(".celld/dev/objects.sqlite3"),
+            )
+            .env("CELLD_WATCH", root.join("peer-state"))
+            .env("CELLD_NODE", "hostname-test-peer")
+            .env("CELLD_DEPLOY_POLL_S", "1")
+            .env("CELLD_DEPLOY_MAX_AGE_S", "1")
+            .env("CELLD_READY_FLEET_GATE_MS", "0")
+            .env("CELLD_TOKIO_THREADS", "2")
+            .env("CELLD_MAX_RSS_MB", "256")
+            .env("CELLD_V8_HEAP_LIMIT_MB", "64")
+            .env_remove("CELLD_ADDR")
+            .env_remove("CELLD_ADVERTISE")
+            .env_remove("CELLD_INTERNAL_ADDR")
+            .env_remove("S3_ENDPOINT")
+            .stdout(peer_log.try_clone()?)
+            .stderr(peer_log)
+            .stdin(Stdio::null())
+            .spawn()?,
+    ))
+}
+
 fn internal_addr(log_path: &Path) -> Result<String> {
     std::fs::read_to_string(log_path)?
         .lines()
@@ -72,6 +108,10 @@ async fn node_state(client: &reqwest::Client, internal: &str) -> Result<Value> {
 fn project(root: &Path, name: &str, version: u32) -> Result<PathBuf> {
     let class = format!("{}Counter", name.to_ascii_uppercase());
     let source = r#"
+import { WorkflowEntrypoint } from 'cloudflare:workers';
+export class AppWorkflow extends WorkflowEntrypoint {
+  async run(event, step) { return await step.do('value', async () => ({version: VERSION, input: event.payload})); }
+}
 const boot = crypto.randomUUID();
 const VERSION = __VERSION__;
 export class __CLASS__ {
@@ -92,6 +132,13 @@ export default {
       await env.DB.prepare('INSERT INTO counts VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET n=n+1').run();
       return Response.json(await env.DB.prepare('SELECT n FROM counts WHERE id=1').first());
     }
+    if (url.pathname === '/r2') {
+      if (url.searchParams.has('write')) await env.OBJECTS.put('value', String(VERSION));
+      const object = await env.OBJECTS.get('value');
+      return Response.json({value: object ? await object.text() : null});
+    }
+    if (url.pathname === '/workflow-create') return Response.json({id: (await env.FLOW.create({id:'same', params:'hello'})).id});
+    if (url.pathname === '/workflow-status') return Response.json(await (await env.FLOW.get('same')).status());
     if (url.pathname === '/kv') {
       const n = Number(await env.KV.get('count') ?? '0') + 1;
       await env.KV.put('count', String(n)); return Response.json({n});
@@ -120,6 +167,8 @@ export default {
         "migrations": [{"tag":"v1", "new_sqlite_classes":[class]}],
         "d1_databases": [{"binding":"DB", "database_name":format!("{name}-db"), "database_id":format!("{name}-db")}],
         "kv_namespaces": [{"binding":"KV", "id":format!("{name}-kv")}],
+        "r2_buckets": [{"binding":"OBJECTS", "bucket_name":format!("{name}-objects")}],
+        "workflows": [{"binding":"FLOW", "name":format!("{name}-flow"), "class_name":"AppWorkflow"}],
         "assets": {"directory":format!("{name}-assets"), "binding":"ASSETS", "run_worker_first":true}
     });
     if name == "links" {
@@ -243,36 +292,7 @@ async fn hostname_updates_preserve_other_workers_objects_and_websockets() -> Res
     // A second node shares the test object store with separate local state.
     // This uses the same internal bridge as celld dev, solely in the test.
     let peer_port = free_port()?;
-    let peer_log = std::fs::File::create(root.join("peer.log"))?;
-    let peer = Server(
-        Command::new(env!("CARGO_BIN_EXE_celld"))
-            .args([
-                "--no-control-plane",
-                "--bucket",
-                "celld-dev",
-                "--listen",
-                &format!("127.0.0.1:{peer_port}"),
-                "--internal-listen",
-                "127.0.0.1:0",
-            ])
-            .env("CELLD_INTERNAL_DEV_STORE", state.join("objects.sqlite3"))
-            .env("CELLD_WATCH", root.join("peer-state"))
-            .env("CELLD_NODE", "hostname-test-peer")
-            .env("CELLD_DEPLOY_POLL_S", "1")
-            .env("CELLD_DEPLOY_MAX_AGE_S", "1")
-            .env("CELLD_READY_FLEET_GATE_MS", "0")
-            .env("CELLD_TOKIO_THREADS", "2")
-            .env("CELLD_MAX_RSS_MB", "256")
-            .env("CELLD_V8_HEAP_LIMIT_MB", "64")
-            .env_remove("CELLD_ADDR")
-            .env_remove("CELLD_ADVERTISE")
-            .env_remove("CELLD_INTERNAL_ADDR")
-            .env_remove("S3_ENDPOINT")
-            .stdout(peer_log.try_clone()?)
-            .stderr(peer_log)
-            .stdin(Stdio::null())
-            .spawn()?,
-    );
+    let peer = start_peer(root, peer_port, &root.join("peer.log"))?;
     wait_version(&client, peer_port, "chat.test", 1).await?;
     let peer_links = value(&client, peer_port, "links.test", "/").await?;
 
@@ -284,6 +304,24 @@ async fn hostname_updates_preserve_other_workers_objects_and_websockets() -> Res
     for host in ["chat.test", "links.test"] {
         assert_eq!(value(&client, port, host, "/d1").await?["n"], 1);
         assert_eq!(value(&client, port, host, "/kv").await?["n"], 1);
+        assert_eq!(value(&client, port, host, "/r2?write").await?["value"], "1");
+        assert_eq!(
+            value(&client, port, host, "/workflow-create").await?["id"],
+            "same"
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let workflow = value(&client, port, host, "/workflow-status").await?;
+            if workflow["status"] == "complete" {
+                assert_eq!(workflow["output"]["version"], 1);
+                break;
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "workflow did not complete: {workflow}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
     let initial_state = node_state(&client, &internal).await?;
     let storage_revision = &initial_state["deployment"]["workers"]["__celld_storage"][0];
@@ -463,6 +501,13 @@ async fn hostname_updates_preserve_other_workers_objects_and_websockets() -> Res
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    for host in ["chat.test", "links.test"] {
+        assert_eq!(value(&client, peer_port, host, "/r2").await?["value"], "1");
+        assert_eq!(
+            value(&client, peer_port, host, "/workflow-status").await?["output"]["version"],
+            1
+        );
+    }
     drop(peer);
     drop(server);
     Ok(())
@@ -513,12 +558,8 @@ async fn publication_preserves_default_and_merges_concurrent_workers() -> Result
         ingress::read(&bucket).await?.unwrap().hosts["chat.test"],
         "chat"
     );
-    // Unsupported background lifecycles must fail before moving any pointer.
-    let before = bucket.get(ingress::CATALOG_KEY).await?.unwrap().0;
-    let mut unsupported = build(&chat)?;
-    unsupported.manifest.crons.push("* * * * *".into());
-    assert!(deploy::write(&bucket, &unsupported).await.is_err());
-    assert_eq!(bucket.get(ingress::CATALOG_KEY).await?.unwrap().0, before);
+    // Catalog v2 permits background lifecycles and pins the Worker manifest.
+    assert_eq!(ingress::read(&bucket).await?.unwrap().schema_version, 2);
     Ok(())
 }
 
@@ -614,6 +655,285 @@ async fn legacy_reload_and_retained_service_only_dependency() -> Result<()> {
     Ok(())
 }
 
+fn background_project(
+    root: &Path,
+    name: &str,
+    version: u32,
+    cron: bool,
+    consumer: bool,
+    broken: bool,
+) -> Result<PathBuf> {
+    let source = format!(
+        r#"
+const VERSION = {version};
+{failure}
+async function db(env) {{
+  await env.DB.prepare('CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, kind TEXT, version INTEGER, n INTEGER)').run();
+}}
+async function record(env, id, kind) {{
+  await db(env);
+  await env.DB.prepare('INSERT INTO events VALUES (?, ?, ?, 1) ON CONFLICT(id) DO UPDATE SET version=excluded.version,n=n+1').bind(id, kind, VERSION).run();
+}}
+export default {{
+  async fetch(request, env) {{
+    const url = new URL(request.url);
+    if (url.pathname === '/send') {{ await env.OUT.send(url.searchParams.get('id')); return Response.json({{sent:true}}); }}
+    await db(env);
+    const rows = await env.DB.prepare('SELECT * FROM events ORDER BY id').all();
+    return Response.json({{version:VERSION, events:rows.results}});
+  }},
+  async scheduled(controller, env) {{ await record(env, 'cron-' + controller.scheduledTime, 'cron'); }},
+  async queue(batch, env) {{ for (const message of batch.messages) {{ await record(env, message.body, 'queue'); message.ack(); }} }}
+}};
+"#,
+        failure = if broken {
+            "throw new Error('broken background app');"
+        } else {
+            ""
+        }
+    );
+    std::fs::write(root.join(format!("{name}.js")), source)?;
+    let mut config = json!({
+        "name":name,"main":format!("{name}.js"),"compatibility_date":"2026-01-01",
+        "d1_databases":[{"binding":"DB","database_name":if name == "jobs" { "clock-a" } else { name },"database_id":if name == "jobs" { "clock-a" } else { name }}],
+        "queues":{"producers":[{"binding":"OUT","queue":"work"}]}
+    });
+    if cron {
+        config["triggers"] = json!({"crons":["* * * * *"]});
+    }
+    if consumer {
+        config["queues"]["consumers"] =
+            json!([{"queue":"work","max_batch_size":1,"max_batch_timeout":1}]);
+    }
+    let path = root.join(format!("{name}.json"));
+    std::fs::write(&path, serde_json::to_vec(&config)?)?;
+    Ok(path)
+}
+
+async fn wait_event(
+    client: &reqwest::Client,
+    port: u16,
+    host: &str,
+    event: &str,
+    version: u32,
+) -> Result<Value> {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    loop {
+        let state = value(client, port, host, "/").await?;
+        if let Some(row) = state["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == event && row["version"] == version)
+        {
+            return Ok(row.clone());
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "missing {event} from consumer v{version}: {state}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn background_apps_share_one_fleet() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let result = background_apps_at(temp.path()).await;
+    if result.is_err() {
+        for name in ["server.log", "peer.log"] {
+            let log = std::fs::read_to_string(temp.path().join(name)).unwrap_or_default();
+            eprintln!(
+                "{name}:\n{}",
+                log.lines()
+                    .filter(|line| line.contains("WARN")
+                        || line.contains("ERROR")
+                        || line.contains("Queue")
+                        || line.contains("generation")
+                        || line.contains("__Queue"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
+    }
+    result
+}
+
+async fn background_apps_at(root: &Path) -> Result<()> {
+    let state = root.join(".celld/dev");
+    std::fs::create_dir_all(&state)?;
+    let bucket = dev::open_local_bucket(&state.join("objects.sqlite3"))?;
+    let a = background_project(root, "clock-a", 1, true, false, false)?;
+    let b = background_project(root, "clock-b", 1, true, false, false)?;
+    deploy::write_deployment(&bucket, &build(&a)?, true, &[], true).await?;
+    deploy::write_routed(&bucket, &build(&b)?, true, &[]).await?;
+    let catalog = ingress::read(&bucket).await?.unwrap();
+    assert!(catalog.hosts.is_empty());
+    assert_eq!(catalog.workers.len(), 2);
+    assert!(bucket.get("deploy/current.json").await?.is_none());
+    let port = free_port()?;
+    let peer_port = free_port()?;
+    let log = root.join("server.log");
+    let peer_log = root.join("peer.log");
+    let server = start_dev(&a, port, &log)?;
+    let peer = start_peer(root, peer_port, &peer_log)?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+    // A fleet with no HTTP selectors is still a serving background fleet.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if get(&client, port, "unknown.test", "/")
+            .await
+            .is_ok_and(|r| r.status() == 421)
+        {
+            break;
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "background-only fleet failed to boot: {}",
+            std::fs::read_to_string(&log).unwrap_or_default()
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    deploy::write_routed(&bucket, &build(&a)?, false, &["a.test".into()]).await?;
+    deploy::write_routed(&bucket, &build(&b)?, false, &["b.test".into()]).await?;
+    wait_version(&client, port, "a.test", 1).await?;
+    wait_version(&client, peer_port, "b.test", 1).await?;
+    // Backlog exists before there is a consumer. Attaching must wake it.
+    value(&client, port, "a.test", "/send?id=before-attach").await?;
+    let jobs = background_project(root, "jobs", 1, false, true, false)?;
+    deploy::write_routed(&bucket, &build(&jobs)?, true, &[]).await?;
+    wait_event(&client, peer_port, "a.test", "before-attach", 1).await?;
+    let published = bucket.get(ingress::CATALOG_KEY).await?.unwrap().0;
+    let competing = background_project(root, "competing", 1, false, true, false)?;
+    assert!(
+        deploy::write_routed(&bucket, &build(&competing)?, true, &[])
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        bucket.get(ingress::CATALOG_KEY).await?.unwrap().0,
+        published
+    );
+    let internal = internal_addr(&log)?;
+    let before = node_state(&client, &internal).await?;
+    let broker_revision = before["deployment"]["workers"]["__celld_queues"].clone();
+    // Updating only the producer must not pin it to a stale consumer policy.
+    background_project(root, "clock-b", 2, true, false, false)?;
+    deploy::write(&bucket, &build(&b)?).await?;
+    wait_version(&client, port, "b.test", 2).await?;
+    assert_eq!(
+        node_state(&client, &internal).await?["deployment"]["workers"]["__celld_queues"],
+        broker_revision
+    );
+    background_project(root, "jobs", 2, false, true, false)?;
+    let good_jobs = build(&jobs)?;
+    deploy::write(&bucket, &good_jobs).await?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    value(&client, peer_port, "a.test", "/send?id=consumer-update").await?;
+    wait_event(&client, port, "a.test", "consumer-update", 2).await?;
+    // Failed code tries to remove the attachment. Last-good code AND policy survive.
+    background_project(root, "jobs", 3, false, false, true)?;
+    deploy::write(&bucket, &build(&jobs)?).await?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if node_state(&client, &internal).await?["deployment"]["worker_errors"]["jobs"].is_string()
+        {
+            break;
+        }
+        anyhow::ensure!(Instant::now() < deadline, "background failure not reported");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    value(&client, port, "a.test", "/send?id=fallback").await?;
+    wait_event(&client, peer_port, "a.test", "fallback", 2).await?;
+    // Both schedules run, once per occurrence across the two nodes.
+    let deadline = Instant::now() + Duration::from_secs(70);
+    loop {
+        let av = value(&client, port, "a.test", "/").await?;
+        let bv = value(&client, peer_port, "b.test", "/").await?;
+        let crons = |v: &Value| {
+            v["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["kind"] == "cron")
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let ac = crons(&av);
+        let bc = crons(&bv);
+        if !ac.is_empty() && !bc.is_empty() {
+            assert!(
+                ac.iter().chain(&bc).all(|row| row["n"] == 1),
+                "duplicate cron occurrence: {av} {bv}"
+            );
+            break;
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "per-app crons did not run: {av} {bv}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    // Detach, accumulate another backlog, then reattach without a producer write.
+    background_project(root, "jobs", 4, false, false, false)?;
+    deploy::write(&bucket, &build(&jobs)?).await?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    value(&client, port, "a.test", "/send?id=reattach").await?;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!value(&client, port, "a.test", "/").await?["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "reattach"));
+    deploy::write(&bucket, &good_jobs).await?;
+    wait_event(&client, peer_port, "a.test", "reattach", 2).await?;
+    // Mutable legacy attachment objects cannot override this pinned catalog.
+    bucket
+        .put("deploy/queues/work/consumer.json", b"not JSON".to_vec())
+        .await?;
+    client
+        .post(format!("http://{internal}/reload"))
+        .send()
+        .await?
+        .error_for_status()?;
+    value(&client, port, "a.test", "/send?id=pinned").await?;
+    wait_event(&client, peer_port, "a.test", "pinned", 2).await?;
+    // Removing the final trigger disarms A while B keeps its own schedule.
+    background_project(root, "clock-a", 2, false, false, false)?;
+    deploy::write(&bucket, &build(&a)?).await?;
+    wait_version(&client, port, "a.test", 2).await?;
+    wait_version(&client, peer_port, "a.test", 2).await?;
+    let cron_count = |v: &Value| {
+        v["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["kind"] == "cron")
+            .count()
+    };
+    let a_count = cron_count(&value(&client, port, "a.test", "/").await?);
+    let b_count = cron_count(&value(&client, peer_port, "b.test", "/").await?);
+    let deadline = Instant::now() + Duration::from_secs(70);
+    loop {
+        if cron_count(&value(&client, peer_port, "b.test", "/").await?) > b_count {
+            break;
+        }
+        anyhow::ensure!(
+            Instant::now() < deadline,
+            "unchanged B scheduler stopped after removing A's final trigger"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert_eq!(
+        cron_count(&value(&client, port, "a.test", "/").await?),
+        a_count
+    );
+    drop(peer);
+    drop(server);
+    Ok(())
+}
+
 // celld's host operations share a process-wide async domain. Keep all local
 // store scenarios in one runtime so one test cannot shut down another's I/O.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -627,5 +947,8 @@ async fn hostname_routing_and_independent_deployments() -> Result<()> {
     legacy_reload_and_retained_service_only_dependency()
         .await
         .context("legacy reload and retained dependencies")?;
+    background_apps_share_one_fleet()
+        .await
+        .context("multi-app background services")?;
     Ok(())
 }

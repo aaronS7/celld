@@ -2,7 +2,7 @@
 
 This branch adds opt-in hostname routing to celld's public ingress. Several
 Workers run on the same fleet, each with its own code version, variables,
-bindings, assets, and runtime pools. Every app can use `/`.
+bindings, assets, cron schedules, queue consumers, and runtime pools. Every HTTP app can use `/`; background apps need no hostname.
 
 Hostname selection lives in celld's native ingress. An HTTPS proxy can forward
 several hostnames to the same listener, and celld dispatches each request to
@@ -131,11 +131,62 @@ that component independently as well. Published component Workers remain
 loaded without a hostname, so in-flight requests and retained versions can
 still use their service bindings after a caller changes its configuration.
 
+## Background apps and platform services
+
+Create a fleet with no public HTTP routes, or add a background app to an existing fleet:
+
+```sh
+celld deploy ./jobs --bucket s3://my-fleet --fleet
+```
+
+`--fleet` explicitly creates/joins the catalog without promoting the Worker to
+legacy ingress. Once the catalog exists, ordinary deployments join it. Before
+that, `--component` retains its existing staging behavior. A fleet with no
+hostnames runs background events and returns 421 for unmatched public requests.
+Use ordinary Wrangler `triggers.crons`, `queues`, `containers`, D1, KV, R2,
+Workflows and service bindings in each app's configuration.
+
+Each app has its stable `.cron:<worker-name>` scheduler cell. Every node arms
+it through normal fleet ownership and forwarding; there is one owner of that
+cell, not one independent timer on each machine. Cron handlers receive that
+app's bindings. Empty schedules are reconciled too, allowing a removed final
+trigger to clear an existing alarm after adoption or restart. The catalog remembers which apps have used cron, so reconciliation does
+not create scheduler cells or warm extra isolates for ordinary HTTP-only apps.
+
+Queue ownership is derived from the immutable manifests pinned in catalog v2.
+The node does not reread mutable legacy queue attachment pointers while loading
+that catalog. Initial migration can import a staged legacy consumer referenced
+by a producer. Later consumers must be deployed into the catalog explicitly.
+Only one app may consume a queue at a time. Queue names remain fleet-wide;
+use different names for separate resources.
+
+Queue brokers run in their own built-in runtime. Its policy includes effective
+consumer versions and settings, and reuses its pool for unrelated app updates.
+Changing any consumer currently updates this fleet-wide broker runtime; it is
+not yet a separate runtime revision per queue. Dispatch uses the consumer pool
+pinned to the broker revision. A drained revision fails dispatch and leaves the
+lease for retry rather than silently invoking a different version. Reconciliation
+wakes an existing backlog on attachment without unpausing it or deleting leases.
+Delivery remains at least once; handlers must tolerate retries.
+
+Runtime fallback retains the complete accepted deployment record: cron,
+consumer policy, container specs, fence image, code, bindings, and assets.
+A failed candidate cannot install its container metadata or remove a retained
+consumer. If effective fallback creates conflicting ownership during a queue
+handoff, generation construction refuses the snapshot; retry the handoff after
+the old consumer has successfully detached.
+
+Container specs are collected from these effective records and a new cell
+activation takes its spec from the captured Worker configuration. Existing
+container engine, image distribution, ownership, fencing, and capacity rules
+remain in force. Exported container/DO class names must still be unique.
+
 ## Compatibility and initial scope
 
 This is an experimental branch feature. Upgrade every serving node to this
-build before enabling it; older celld binaries do not read the ingress
-catalog. Without the catalog, single-application deployment and reload keep
+build before enabling it; older hostname-branch binaries only read catalog v1 and reject the v2
+catalog written by this implementation. Upgrade nodes before publishing v2;
+binary downgrade requires an explicitly compatible catalog rollback. Without the catalog, single-application deployment and reload keep
 their existing behavior. `--component` alone does not enable hostname mode.
 
 The first `--hostname` enables explicit host routing for the fleet. The old
@@ -149,10 +200,12 @@ distinct IDs when resources should be separate. Sharing a fleet is suitable
 for cooperating apps under the same administrator; it is not tenant or
 resource-quota isolation.
 
-This first implementation rejects Cron Triggers, Queues, and Containers in
-hostname fleets rather than silently applying their legacy scheduling or
-lifecycle rules. They remain available in single-application mode. Per-app
-scheduling and container lifecycle need a subsequent implementation.
+Hostname routing no longer rejects Cron Triggers, Queues, or Containers.
+This adds lifecycle handling for a shared fleet; it does not expand celld into
+full Cloudflare platform parity. Existing API limitations in
+[Cloudflare compatibility](cloudflare-compat.md) still apply. Legacy graphs
+also run each co-hosted app's cron schedule; earlier versions ignored schedules
+on non-primary service targets.
 
 The native WebSocket path supports Worker-created and Durable Object sockets.
 The existing limitation on forwarding Worker-created sockets through a
@@ -160,12 +213,12 @@ service binding is separate; native host routing avoids that path.
 
 ## Validation
 
-With the repository's Rust toolchain and esbuild available:
+With the repository's Rust toolchain and esbuild available (one compiler job is useful on memory-constrained hosts):
 
 ```sh
 cargo test -p celld-logic
 cargo test -p celld --test hostname_routing
-cargo test -p celld --lib ingress::tests
+cargo test -p celld --lib
 ```
 
 The integration tests use disposable local storage and two real celld nodes.
@@ -175,7 +228,13 @@ asset bindings, service target updates, rollback, failed Worker isolation,
 cross-node object access, D1/KV persistence, concurrent publication, legacy
 reload, migration to hostname routing, and preserving the legacy default pointer. The core
 tests cover selective cell transitions, late activations, per-class swap
-deadlines, and legacy whole-application reload.
+deadlines, per-app cron revisions, and legacy whole-application reload.
+The extended suite covers background-only fleet boot, per-app cron execution,
+queue backlog attachment, consumer updates, failed-consumer fallback, detach
+and reattach, conflicting-consumer rejection, ignoring mutable legacy attachments,
+R2/Workflow persistence, and removal of one app's final cron trigger while another
+continues running. Runtime unit checks
+cover container/cron/queue metadata retention and removal.
 
 These checks exercise development storage on one host. They do not qualify
 this branch for production object-store faults, host loss, or large fleets.

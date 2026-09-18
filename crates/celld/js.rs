@@ -7651,6 +7651,20 @@ impl Worker {
                     .and_then(|prototype| prototype.get(scope, qk.into()))
                     .is_some_and(|handler| handler.is_function());
             let has_queue_handler = own_queue || class_queue;
+            let sk = v8::String::new(scope, "scheduled").unwrap();
+            let has_scheduled_handler = default
+                .get(scope, sk.into())
+                .is_some_and(|handler| handler.is_function())
+                || (default_is_entrypoint
+                    && default
+                        .get(scope, v8::String::new(scope, "prototype").unwrap().into())
+                        .and_then(|prototype| prototype.to_object(scope))
+                        .and_then(|prototype| prototype.get(scope, sk.into()))
+                        .is_some_and(|handler| handler.is_function()));
+            anyhow::ensure!(
+                config.crons.is_empty() || has_scheduled_handler,
+                "cron triggers require a scheduled handler"
+            );
             anyhow::ensure!(
                 !config.declares_queue_consumer || has_queue_handler,
                 "queue consumer has no queue handler"
@@ -7672,8 +7686,8 @@ impl Worker {
                     "the default export is a Durable Object class; export a fetch \
                      handler or a WorkerEntrypoint class as the default"
                 ));
-            } else if config.declares_queue_consumer {
-                // A push-consumer Worker needs no HTTP handler. Keep the
+            } else if has_queue_handler || has_scheduled_handler {
+                // A background Worker needs no HTTP handler. Keep the
                 // stateless pool's fetch slot total, but fail closed if this
                 // deployment becomes the fleet's HTTP entry point. Test the
                 // prototype above before the entrypoint fallback below: a

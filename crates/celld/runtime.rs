@@ -1106,8 +1106,8 @@ impl Generation {
     /// a bundle that does not load, or declares a Durable Object class it
     /// does not export, fails here — before the generation can take traffic
     /// — rather than on the first request. The Durable Object classes of
-    /// every script form one flat registry, because `start_cell` resolves a
-    /// cell by the class its scope names and nothing else.
+    /// every script form one flat registry; scheduler cells additionally
+    /// resolve their complete scope to distinguish each app's schedule.
     ///
     /// Boot and reload both come through here. There is no other function
     /// that turns a deployment into runtime state.
@@ -1132,26 +1132,7 @@ impl Generation {
             ingress,
         } = graph;
         let previous = previous.filter(|old| old.ingress.is_some() && ingress.is_some());
-        if ingress.is_some() {
-            for deployment in std::iter::once(&primary).chain(cohosted.iter()) {
-                anyhow::ensure!(
-                    deployment.crons.is_empty()
-                        && deployment.options.queue_bindings.is_empty()
-                        && deployment.options.queue_consumers.is_empty()
-                        && deployment.containers.is_empty(),
-                    "hostname fleets do not yet support cron, Queues or Containers ({})",
-                    deployment.script_name
-                );
-            }
-        }
         let catalog_pointer = ingress.as_ref().map(crate::ingress::Catalog::pointer);
-        init_v8();
-
-        // A Queue class is shared by every co-hosted script, but its broker
-        // needs the consumer script rather than whichever script happened to
-        // register `__Queue` first. Resolve one deployment-wide catalog before
-        // constructing any WorkerConfig, then install the same catalog into
-        // every isolate that could host a queue cell.
         let mut queue_catalog = BTreeMap::new();
         for (script, consumers) in
             std::iter::once((&primary.script_name, &primary.options.queue_consumers)).chain(
@@ -1189,8 +1170,7 @@ impl Generation {
         let mut script_revisions = HashMap::new();
         let mut script_prefixes = HashMap::new();
         let mut worker_errors = BTreeMap::new();
-        let mut all_containers = Vec::new();
-        let mut fence_image = None;
+        let mut workers = HashMap::new();
         // Only classes the user declared can be a bare-id default. Every
         // runtime-supplied class rides in `do_classes` so that its namespace
         // key is minted, and counting one here made adding any D1 binding flip
@@ -1272,7 +1252,7 @@ impl Generation {
             cell_configs.insert(crate::deploy::D1_CLASS.into(), config.clone());
             cell_configs.insert(crate::deploy::KV_CLASS.into(), config);
         }
-        // Primary first for legacy ingress and cron. In hostname mode ingress
+        // Primary first for legacy ingress. In hostname mode ingress
         // is selected per request and the storage config above owns D1/KV.
         for (index, deployment) in std::iter::once(primary).chain(cohosted).enumerate() {
             let is_primary = index == 0;
@@ -1281,6 +1261,7 @@ impl Generation {
             if let Some(old) =
                 previous.filter(|old| old.script_prefixes.get(script) == Some(&deployment.prefix))
             {
+                workers.insert(script.clone(), old.workers[script].clone());
                 script_revisions.insert(script.clone(), old.script_revisions[script]);
                 service_pools.insert(script.clone(), old.services[script].clone());
                 if let Some(resolver) = old.assets.get(script) {
@@ -1313,8 +1294,7 @@ impl Generation {
                 fence_image: fence,
                 ..
             } = deployment;
-            all_containers.extend(containers.iter().cloned());
-            fence_image = fence_image.or(fence);
+            let consumers = options.queue_consumers.clone();
             if let Some(resolver) = resolver {
                 assets.insert(script.clone(), resolver);
             }
@@ -1324,8 +1304,12 @@ impl Generation {
                     .with_services(services)
                     .with_asset_binding(asset_binding)
                     .with_loaders(loader_bindings)
-                    .with_queue_consumers(queue_catalog.clone())
-                    .with_crons(if is_primary { crons } else { Vec::new() })
+                    .with_queue_consumers(if ingress.is_some() {
+                        Vec::new()
+                    } else {
+                        queue_catalog.clone()
+                    })
+                    .with_crons(crons)
                     .with_containers(containers)
                     .with_generation(id),
             );
@@ -1356,6 +1340,7 @@ impl Generation {
                     script_prefixes.remove(&script);
                     script_revisions.remove(&script);
                     if let Some(old) = previous.filter(|g| g.services.contains_key(&script)) {
+                        workers.insert(script.clone(), old.workers[&script].clone());
                         script_prefixes
                             .insert(script.clone(), old.script_prefixes[&script].clone());
                         script_revisions.insert(script.clone(), old.script_revisions[&script]);
@@ -1384,6 +1369,9 @@ impl Generation {
                 return Err(anyhow!("duplicate co-hosted Worker script {script}"));
             }
             for class in classes {
+                if ingress.is_some() && class == crate::deploy::QUEUE_CLASS {
+                    continue;
+                }
                 register_cell_class(&mut cell_configs, class, config.clone(), &|class| {
                     if is_primary {
                         anyhow!("duplicate Durable Object class {class}")
@@ -1394,11 +1382,74 @@ impl Generation {
                     }
                 })?;
             }
-            // Cron is runtime-supplied, not a manifest class. Its alarm calls
-            // the primary script's scheduled handler with that script's bindings.
-            if !config.crons.is_empty() {
-                cell_configs.insert(celld_logic::cron::RESERVED_CLASS.to_string(), config);
+            cell_configs.insert(celld_logic::cron::reserved_cell(&script), config.clone());
+            workers.insert(
+                script,
+                crate::generation::EffectiveWorker {
+                    config,
+                    consumers,
+                    fence_image: fence,
+                },
+            );
+        }
+        // Aggregate only accepted versions. Reuse and failed updates retain the
+        // entire deployment record, not merely its HTTP pool.
+        let mut ordered_workers = workers.iter().collect::<Vec<_>>();
+        ordered_workers.sort_by_key(|(script, _)| *script);
+        let all_containers = ordered_workers
+            .iter()
+            .flat_map(|(_, w)| w.config.containers.iter().cloned())
+            .collect();
+        let fence_image = ordered_workers
+            .iter()
+            .find_map(|(_, w)| w.fence_image.clone());
+        let mut queue_services = HashMap::new();
+        if ingress.is_some() {
+            let mut consumers = BTreeMap::new();
+            let mut identity = BTreeMap::new();
+            for (script, worker) in &ordered_workers {
+                for consumer in &worker.consumers {
+                    let registration = js::QueueConsumerRegistration {
+                        script: (*script).clone(),
+                        config: consumer.clone(),
+                    };
+                    if consumers
+                        .insert(consumer.queue.clone(), registration)
+                        .is_some()
+                    {
+                        return Err(anyhow!(
+                            "effective deployments have conflicting consumers for queue {}",
+                            consumer.queue
+                        ));
+                    }
+                    identity.insert(
+                        consumer.queue.clone(),
+                        (
+                            (*script).clone(),
+                            script_prefixes[*script].clone(),
+                            consumer.clone(),
+                        ),
+                    );
+                    queue_services.insert((*script).clone(), service_pools[*script].clone());
+                }
             }
+            // A broker policy changes only when an effective consumer or its
+            // deployment changes. Unrelated HTTP deployments reuse its pool.
+            let policy = serde_json::to_string(&identity)?;
+            let script = crate::generation::QUEUE_SCRIPT;
+            let old = previous.filter(|old| old.script_prefixes.get(script) == Some(&policy));
+            let revision = old.map_or(id, |old| old.script_revisions[script]);
+            let config = old.and_then(|old| old.cell_configs.get(crate::deploy::QUEUE_CLASS)).cloned()
+                .unwrap_or_else(|| Arc::new(WorkerConfig::new(js::WorkerConfigOptions {
+                    src: "export default { fetch() { return new Response(null, {status: 404}); } };".into(),
+                    script_name: script.into(), do_classes: vec![crate::deploy::QUEUE_CLASS.into()],
+                    bindings: Vec::new(), r2_bindings: Vec::new(), d1_bindings: Vec::new(), kv_bindings: Vec::new(),
+                    queue_bindings: Vec::new(), queue_consumers: Vec::new(), workflow_bindings: Vec::new(),
+                    vars: Vec::new(), node: node.to_string(), modules: Vec::new(), compat: js::Compat::default(),
+                }).with_queue_consumers(consumers.into_values().collect()).with_generation(revision)));
+            script_revisions.insert(script.into(), revision);
+            script_prefixes.insert(script.into(), policy);
+            cell_configs.insert(crate::deploy::QUEUE_CLASS.into(), config);
         }
         let mut cell_isolates = HashMap::new();
         for config in cell_configs.values() {
@@ -1430,6 +1481,8 @@ impl Generation {
             prefix,
             script_name: primary_script,
             services: service_pools,
+            workers,
+            queue_services,
             cell_configs,
             cell_isolates,
             default_do_class,
@@ -1585,8 +1638,8 @@ impl RuntimeManager {
     /// The reserved cell carrying the current deployment's cron schedule, or
     /// `None` when it declares no `triggers.crons`. Asked after every
     /// adoption so the schedule is armed without a request.
-    pub fn cron_cell(&self) -> Option<String> {
-        self.generation().cron_cell()
+    pub fn cron_cells(&self) -> Vec<String> {
+        self.generation().cron_cells()
     }
 
     /// Start the node's cell runtime around its first generation.
@@ -2021,9 +2074,20 @@ impl RuntimeManager {
         script: &str,
         batch: js::QueueBatch,
     ) -> anyhow::Result<js::QueueDispatchResult> {
-        let generation = self.service_generation(generation);
-        generation
-            .service(script)
+        let snapshot = if self.generation().independently_routed() {
+            self.generation_for_script(generation, crate::generation::QUEUE_SCRIPT)
+                .ok_or_else(|| {
+                    anyhow!("Queue broker revision {generation} has drained; retry batch")
+                })?
+        } else {
+            self.generation_by_id(generation)
+        };
+        let service = if snapshot.independently_routed() {
+            snapshot.queue_services.get(script).cloned()
+        } else {
+            snapshot.service(script)
+        };
+        service
             .ok_or_else(|| anyhow!("no Queue consumer Worker for script {script}"))?
             .queue(batch)
             .await
@@ -2259,7 +2323,7 @@ impl RuntimeManager {
             .ok_or_else(|| anyhow!("cell scope has no class: {cell}"))?;
         let generation = self.generation();
         let config = generation
-            .cell_config(class)
+            .cell_config(&cell)
             .ok_or_else(|| anyhow!("no Worker exports Durable Object class {class}"))?;
         let worker_revision = generation.script_revisions[&config.script_name];
         // The object's `running` is read synchronously, so the engine
@@ -2267,7 +2331,13 @@ impl RuntimeManager {
         // activation on this node left running is adopted by name.
         if config.container_class(class) {
             let engine = crate::container::engine().await?;
-            engine.attach(&cell, class).await?;
+            let spec = config
+                .containers
+                .iter()
+                .find(|spec| spec.class_name == class)
+                .expect("container class")
+                .clone();
+            engine.attach(&cell, Arc::new(spec)).await?;
         }
         let startup_timing = CellIsolateStartupTiming {
             started: Instant::now(),
@@ -4383,5 +4453,167 @@ fn install_container_specs(generation: &Generation) {
     }
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(crate::container::prewarm());
+    }
+}
+
+#[cfg(test)]
+mod fleet_lifecycle_tests {
+    use super::*;
+
+    fn deployment(
+        script: &str,
+        version: u64,
+        background: bool,
+        broken: bool,
+    ) -> crate::fleet::LoadedDeployment {
+        let class = format!("{script}Object");
+        let consumers = if background {
+            vec![crate::protocol::QueueConsumerConfig {
+                queue: "jobs".into(),
+                max_batch_size: 1,
+                max_batch_timeout: 1,
+                max_retries: 3,
+                dead_letter_queue: None,
+                max_concurrency: None,
+                retry_delay: None,
+            }]
+        } else {
+            Vec::new()
+        };
+        crate::fleet::LoadedDeployment {
+            options: js::WorkerConfigOptions {
+                src: format!("{} export class {class} {{ fetch() {{ return new Response('ok'); }} }} export default {{ fetch() {{ return new Response('ok'); }}, scheduled() {{}}, queue() {{}} }};",
+                    if broken { "throw new Error('invalid update');" } else { "" }),
+                script_name: script.into(), do_classes: vec![class.clone()], bindings: Vec::new(),
+                r2_bindings: Vec::new(), d1_bindings: Vec::new(), kv_bindings: Vec::new(), queue_bindings: Vec::new(),
+                queue_consumers: consumers, workflow_bindings: Vec::new(), vars: Vec::new(), node: "test".into(),
+                modules: Vec::new(), compat: js::Compat::default(),
+            },
+            script_name: script.into(), version: version.to_string(), prefix: format!("deploy/{script}/{version}"),
+            asset_binding: None, loader_bindings: Vec::new(), assets: None, services: Vec::new(),
+            crons: if background { vec!["* * * * *".into()] } else { Vec::new() },
+            containers: if background { vec![crate::container::ContainerSpec {
+                class_name: class, image: "celld-image:accepted".into(), instance_type: None, max_instances: Some(2), runtime: None,
+            }] } else { Vec::new() },
+            fence_image: background.then(|| "celld-image:fence".into()),
+        }
+    }
+
+    fn graph(
+        a: crate::fleet::LoadedDeployment,
+        b: crate::fleet::LoadedDeployment,
+    ) -> DeploymentGraph {
+        let workers = [&a, &b]
+            .into_iter()
+            .map(|worker| {
+                (
+                    worker.script_name.clone(),
+                    crate::protocol::DeployPointer {
+                        script_name: Some(worker.script_name.clone()),
+                        version: worker.version.clone(),
+                        prefix: worker.prefix.clone(),
+                        rollout: crate::protocol::Rollout { percent: 100 },
+                    },
+                )
+            })
+            .collect();
+        DeploymentGraph {
+            primary: a,
+            cohosted: vec![b],
+            ingress: Some(crate::ingress::Catalog {
+                schema_version: 2,
+                hosts: BTreeMap::new(),
+                workers,
+                cron_workers: Default::default(),
+            }),
+        }
+    }
+
+    #[test]
+    fn effective_background_metadata_survives_reuse_and_failed_updates() {
+        init_v8();
+        let options = || GenerationOptions {
+            node: "test".into(),
+            region: "test".into(),
+        };
+        let mut timer = deployment("timer", 1, true, false);
+        timer.options.queue_consumers.clear();
+        timer.options.src = "export class timerObject {} export default { scheduled() {} };".into();
+        let timer = Generation::build(1, DeploymentGraph::single(timer), options()).unwrap();
+        assert_eq!(timer.cron_cells(), [".cron:timer"]);
+        let plain = Generation::build(
+            1,
+            DeploymentGraph::single(deployment("plain", 1, false, false)),
+            options(),
+        )
+        .unwrap();
+        assert!(
+            plain.cron_cells().is_empty(),
+            "HTTP-only legacy apps need no scheduler"
+        );
+        let mut invalid = deployment("invalid", 1, true, false);
+        invalid.options.src = "export class invalidObject {} export default { fetch() { return new Response('ok'); }, queue() {} };".into();
+        assert!(Generation::build(1, DeploymentGraph::single(invalid), options()).is_err());
+        let first = Generation::build(
+            1,
+            graph(
+                deployment("a", 1, true, false),
+                deployment("b", 1, false, false),
+            ),
+            options(),
+        )
+        .unwrap();
+        let second = Generation::build_reusing(
+            2,
+            graph(
+                deployment("a", 1, true, false),
+                deployment("b", 2, false, false),
+            ),
+            options(),
+            Some(&first),
+        )
+        .unwrap();
+        assert_eq!(second.containers, first.containers);
+        assert_eq!(second.fence_image, first.fence_image);
+        assert_eq!(second.script_revisions[crate::generation::QUEUE_SCRIPT], 1);
+        assert_eq!(second.class_revisions()[".cron:a"], 1);
+        assert!(Arc::ptr_eq(
+            &first.cell_configs[crate::deploy::QUEUE_CLASS],
+            &second.cell_configs[crate::deploy::QUEUE_CLASS]
+        ));
+        let third = Generation::build_reusing(
+            3,
+            graph(
+                deployment("a", 3, false, true),
+                deployment("b", 3, false, false),
+            ),
+            options(),
+            Some(&second),
+        )
+        .unwrap();
+        assert!(third.worker_errors.contains_key("a"));
+        assert_eq!(third.script_revisions["a"], 1);
+        assert_eq!(third.script_revisions["b"], 3);
+        assert_eq!(third.containers, first.containers);
+        assert_eq!(third.fence_image, first.fence_image);
+        assert_eq!(third.workers["a"].config.crons, ["* * * * *"]);
+        assert_eq!(third.script_revisions[crate::generation::QUEUE_SCRIPT], 1);
+        assert_eq!(third.queue_cells().len(), 1);
+        let fourth = Generation::build_reusing(
+            4,
+            graph(
+                deployment("a", 4, false, false),
+                deployment("b", 3, false, false),
+            ),
+            options(),
+            Some(&third),
+        )
+        .unwrap();
+        assert!(fourth.containers.is_empty());
+        assert!(fourth.fence_image.is_none());
+        assert!(fourth.queue_cells().is_empty());
+        assert_eq!(fourth.script_revisions[crate::generation::QUEUE_SCRIPT], 4);
+        assert!(fourth.cell_config(".cron:a").unwrap().crons.is_empty());
+        assert_eq!(fourth.class_revisions()[".cron:b"], 3);
     }
 }

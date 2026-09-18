@@ -11,7 +11,7 @@ use crate::protocol::{DeployPointer, Rollout};
 use anyhow::{bail, Context};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const CATALOG_KEY: &str = "deploy/ingress.json";
 
@@ -21,6 +21,10 @@ pub struct Catalog {
     pub schema_version: u32,
     pub hosts: BTreeMap<String, String>,
     pub workers: BTreeMap<String, DeployPointer>,
+    /// Apps whose scheduler may have persisted an alarm. Retain on trigger
+    /// removal so a fresh node can disarm it without waking every HTTP app.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub cron_workers: BTreeSet<String>,
 }
 
 /// Exact DNS hosts only. Ports belong to the listener, not the route key.
@@ -43,10 +47,20 @@ pub fn normalize_host(value: &str) -> anyhow::Result<String> {
 impl Catalog {
     pub fn validate(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.schema_version == 1,
+            matches!(self.schema_version, 1 | 2),
             "unsupported ingress catalog version"
         );
-        anyhow::ensure!(!self.hosts.is_empty(), "ingress catalog has no hostnames");
+        anyhow::ensure!(!self.workers.is_empty(), "ingress catalog has no Workers");
+        anyhow::ensure!(
+            self.schema_version >= 2 || !self.hosts.is_empty(),
+            "v1 ingress catalog has no hostnames"
+        );
+        anyhow::ensure!(
+            self.cron_workers
+                .iter()
+                .all(|script| self.workers.contains_key(script)),
+            "cron scheduler names a missing Worker"
+        );
         for (host, script) in &self.hosts {
             anyhow::ensure!(
                 normalize_host(host)? == *host,
@@ -117,22 +131,25 @@ pub async fn publish(
     let mut expected = None;
     for attempt in 0..8 {
         let previous = bucket.get(CATALOG_KEY).await?;
+        let migrating = previous.is_none();
         let (mut catalog, token) = match previous {
             Some((bytes, token)) => {
                 let catalog: Catalog = serde_json::from_slice(&bytes)?;
                 catalog.validate()?;
                 (catalog, Some(token))
             }
-            None if hosts.is_empty() => return Ok(()),
             None => (
                 Catalog {
                     schema_version: 1,
                     hosts: BTreeMap::new(),
                     workers: BTreeMap::new(),
+                    cron_workers: BTreeSet::new(),
                 },
                 None,
             ),
         };
+        // v2 allows background-only fleets and per-Worker event lifecycles.
+        catalog.schema_version = 2;
         let current = catalog.workers.get(&script).map(|p| p.prefix.clone());
         if attempt == 0 {
             expected = current.clone();
@@ -152,7 +169,8 @@ pub async fn publish(
         // A first hostname deployment can bind components that were staged
         // with --component. Pin their exact manifests in the same commit;
         // readers must never resolve mutable named pointers mid-snapshot.
-        let mut pending = vec![script.clone()];
+        let mut pending = catalog.workers.keys().cloned().collect::<Vec<_>>();
+        let mut consumers = BTreeMap::new();
         let mut visited = std::collections::BTreeSet::new();
         while let Some(name) = pending.pop() {
             if !visited.insert(name.clone()) {
@@ -169,22 +187,47 @@ pub async fn publish(
                 manifest.script_name == name && manifest.version == reference.version,
                 "manifest identity mismatch for {name}"
             );
-            anyhow::ensure!(
-                manifest.crons.is_empty()
-                    && manifest.queue_consumers.is_empty()
-                    && !manifest
-                        .required_features
-                        .iter()
-                        .any(|f| f == crate::protocol::FEATURE_QUEUES_V1
-                            || f == crate::protocol::FEATURE_CONTAINERS_V1),
-                "hostname fleets do not yet support cron, Queues or Containers ({name})"
-            );
+            if !manifest.crons.is_empty() {
+                catalog.cron_workers.insert(name.clone());
+            }
+            crate::protocol::validate_queue_manifest(&manifest)?;
+            for consumer in &manifest.queue_consumers {
+                if let Some(owner) = consumers.insert(consumer.queue.clone(), name.clone()) {
+                    bail!(
+                        "queue {:?} is consumed by both {owner} and {name}",
+                        consumer.queue
+                    );
+                }
+            }
             if let Some(bindings) = manifest
                 .raw_metadata
                 .get("bindings")
                 .and_then(serde_json::Value::as_array)
             {
                 for binding in bindings {
+                    if migrating
+                        && binding.get("type").and_then(serde_json::Value::as_str) == Some("queue")
+                    {
+                        if let Some(queue) =
+                            binding.get("queue").and_then(serde_json::Value::as_str)
+                        {
+                            if let Some(consumer) =
+                                crate::fleet::load_queue_consumer_attachment(bucket, queue).await?
+                            {
+                                let target = consumer.script_name.clone();
+                                catalog
+                                    .workers
+                                    .entry(target.clone())
+                                    .or_insert(DeployPointer {
+                                        script_name: Some(target.clone()),
+                                        version: consumer.version,
+                                        prefix: consumer.prefix,
+                                        rollout: Rollout { percent: 100 },
+                                    });
+                                pending.push(target);
+                            }
+                        }
+                    }
                     if binding.get("type").and_then(serde_json::Value::as_str) != Some("service") {
                         continue;
                     }
@@ -251,6 +294,7 @@ mod tests {
             schema_version: 1,
             hosts: BTreeMap::from([("chat.test".into(), "chat".into())]),
             workers: BTreeMap::new(),
+            cron_workers: BTreeSet::new(),
         };
         assert_eq!(catalog.select("https://CHAT.test.:8443/path"), Some("chat"));
         assert_eq!(catalog.select("https://chat.test.evil/"), None);

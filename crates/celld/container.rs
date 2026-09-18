@@ -785,8 +785,11 @@ impl ContainerEngine {
     /// The cell's container handle, adopting a container a previous
     /// activation on this node left running. Called at cell start for a
     /// class with a spec; the object's `running` reads the answer.
-    pub async fn attach(&self, scope: &str, class: &str) -> anyhow::Result<Arc<CellContainer>> {
-        let spec = spec(class).ok_or_else(|| anyhow!("class {class} has no container"))?;
+    pub async fn attach(
+        &self,
+        scope: &str,
+        spec: Arc<ContainerSpec>,
+    ) -> anyhow::Result<Arc<CellContainer>> {
         let cell = {
             let mut cells = self.cells.lock().unwrap();
             let cell = cells.entry(scope.to_string()).or_insert_with(|| {

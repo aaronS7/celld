@@ -207,6 +207,8 @@ pub struct Options {
     pub local_images: bool,
     /// Publish without replacing the legacy ingress Worker.
     pub component: bool,
+    /// Create/join a multi-app fleet without requiring a hostname.
+    pub fleet: bool,
     /// Exact hostnames to register for this Worker.
     pub hostnames: Vec<String>,
 }
@@ -216,7 +218,7 @@ pub fn print_help() {
 USAGE:\n  celld deploy [PROJECT] --bucket [s3://|gs://|az://]NAME[/PREFIX] [OPTIONS]\n\n\
 PROJECT is a directory or a Wrangler config; it defaults to the working\n\
 directory, where celld looks for wrangler.jsonc or wrangler.json.\n\n\
-OPTIONS:\n  --config PATH          Same as passing PROJECT positionally\n  --bucket [s3://|gs://|az://]NAME[/PREFIX]\n                         Fleet bucket and prefix; defaults to CELLD_BUCKET.\n                         gs:// selects a Google Cloud Storage bucket, az://\n                         an Azure Blob Storage container with its account in\n                         AZURE_STORAGE_ACCOUNT_NAME; celld then rejects\n                         --endpoint and ignores --region\n  --endpoint URL         S3-compatible endpoint; defaults to S3_ENDPOINT\n  --region REGION        Storage region; defaults to AWS_REGION\n  --hostname HOST        Route this exact hostname to the Worker (repeatable)\n  --component            Publish a named Worker without replacing default ingress\n  --dry-run              Bundle and print the version without writing\n  --json                 Print the deployment as one JSON object\n  -h, --help             Show this help\n\n\
+OPTIONS:\n  --config PATH          Same as passing PROJECT positionally\n  --bucket [s3://|gs://|az://]NAME[/PREFIX]\n                         Fleet bucket and prefix; defaults to CELLD_BUCKET.\n                         gs:// selects a Google Cloud Storage bucket, az://\n                         an Azure Blob Storage container with its account in\n                         AZURE_STORAGE_ACCOUNT_NAME; celld then rejects\n                         --endpoint and ignores --region\n  --endpoint URL         S3-compatible endpoint; defaults to S3_ENDPOINT\n  --region REGION        Storage region; defaults to AWS_REGION\n  --hostname HOST        Route this exact hostname to the Worker (repeatable)\n  --fleet                Join a multi-app fleet, even without a hostname\n  --component            Publish a named Worker without replacing default ingress\n  --dry-run              Bundle and print the version without writing\n  --json                 Print the deployment as one JSON object\n  -h, --help             Show this help\n\n\
 Credentials come from the standard AWS credential chain, from Google\n\
 Application Default Credentials for a gs:// bucket, or from an Azure storage\n\
 account key, managed identity, or workload identity for an az:// bucket.\n\n\
@@ -244,6 +246,7 @@ pub fn options_from_arguments(
         dry_run: false,
         local_images: false,
         component: false,
+        fleet: false,
         hostnames: Vec::new(),
         json: false,
         vars: BTreeMap::new(),
@@ -254,6 +257,7 @@ pub fn options_from_arguments(
             "--help" | "-h" => return Ok(None),
             "--dry-run" => options.dry_run = true,
             "--component" => options.component = true,
+            "--fleet" => options.fleet = true,
             "--hostname" => {
                 let host = arguments.next().context("--hostname requires a value")?;
                 options
@@ -803,14 +807,19 @@ pub async fn write_routed(
     component: bool,
     hosts: &[String],
 ) -> anyhow::Result<()> {
+    write_deployment(bucket, built, component, hosts, false).await
+}
+
+pub async fn write_deployment(
+    bucket: &Bucket,
+    built: &Built,
+    component: bool,
+    hosts: &[String],
+    fleet: bool,
+) -> anyhow::Result<()> {
     let catalog = crate::ingress::read(bucket).await?;
-    let routed = catalog.is_some() || !hosts.is_empty();
+    let routed = fleet || catalog.is_some() || !hosts.is_empty();
     if routed {
-        // Fail before publishing a version whose scheduling semantics are not
-        // yet independently scoped. Ordinary HTTP/DO/storage apps are supported.
-        anyhow::ensure!(built.manifest.crons.is_empty() && built.manifest.queue_consumers.is_empty()
-            && !built.manifest.required_features.iter().any(|f| f == FEATURE_QUEUES_V1 || f == FEATURE_CONTAINERS_V1),
-            "hostname fleets currently support HTTP, assets and Durable Objects/storage; cron, Queues and Containers require legacy deployment mode");
         for host in hosts {
             let host = crate::ingress::normalize_host(host)?;
             if let Some(owner) = catalog.as_ref().and_then(|c| c.hosts.get(&host)) {
@@ -824,7 +833,11 @@ pub async fn write_routed(
     // Read every attachment before uploading immutable deployment objects.
     // A competing consumer is a deploy refusal, so it must not leave a new
     // version in the bucket that an operator can mistake for a published one.
-    let queue_attachments = prepare_queue_attachments(bucket, &built.manifest).await?;
+    let queue_attachments = if routed {
+        Vec::new()
+    } else {
+        prepare_queue_attachments(bucket, &built.manifest).await?
+    };
 
     // Images are fleet-wide and content-addressed like asset bodies, and
     // they are what a node loads before a container class can start.

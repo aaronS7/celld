@@ -143,7 +143,8 @@ impl DeploymentGraph {
                 .hosts
                 .values()
                 .next()
-                .context("ingress has no hosts")?;
+                .or_else(|| catalog.workers.keys().next())
+                .context("ingress has no Workers")?;
             fleet::load_worker_at_pointer(
                 bucket,
                 catalog.workers[script].clone(),
@@ -195,6 +196,11 @@ impl DeploymentGraph {
                     loaded
                 }
                 Dependency::Queue(queue) => {
+                    // Catalog manifests pin the complete consumer graph. Mutable
+                    // legacy attachments must never change this snapshot.
+                    if ingress.is_some() {
+                        continue;
+                    }
                     if !visited_queues.insert(queue.clone()) {
                         continue;
                     }
@@ -248,21 +254,6 @@ impl DeploymentGraph {
             );
             loaded_consumers.insert(target.clone(), consumed_queues(&loaded.options));
             dependencies.extend(dependencies_of(&loaded));
-            // A node runs the schedule of the deployment it was given and of
-            // no other. The reserved class is one key, so a second script's
-            // cron cell would resolve to the first script's config and run
-            // the wrong `scheduled` handler. Dropping the schedule is the
-            // safe half of that trade and this says so out loud, because a
-            // trigger that never fires and says nothing is the failure the
-            // whole feature is built to avoid. Deploy the script as a node's
-            // own deployment to run its crons.
-            if !loaded.crons.is_empty() {
-                tracing::warn!(
-                    script = %target,
-                    crons = %loaded.crons.join(", "),
-                    "a service binding target declares cron triggers; a node fires only its own deployment's schedule, so these never run here"
-                );
-            }
             cohosted.push(loaded);
         }
         Ok(Self {
@@ -310,12 +301,17 @@ pub struct GenerationOptions {
     pub region: String,
 }
 
-/// A deployment, built and ready to serve.
-///
-/// The fields are the four maps `RuntimeManager` once held for the life of
-/// the process, plus the asset resolvers and the cron schedule that lived on
-/// the application handle. They are private and reached through
-/// `RuntimeManager`, which hands out this struct only as a snapshot.
+/// Metadata of the version that actually loaded, including last-good fallback.
+#[derive(Clone)]
+pub(crate) struct EffectiveWorker {
+    pub config: Arc<WorkerConfig>,
+    pub consumers: Vec<crate::protocol::QueueConsumerConfig>,
+    pub fence_image: Option<String>,
+}
+
+pub(crate) const QUEUE_SCRIPT: &str = "__celld_queues";
+
+/// A complete serving snapshot, with independently versioned app runtimes.
 #[derive(Clone)]
 pub struct Generation {
     pub(crate) id: GenerationId,
@@ -329,6 +325,9 @@ pub struct Generation {
     pub(crate) prefix: String,
     pub(crate) script_name: String,
     pub(crate) services: HashMap<String, crate::runtime::StatelessRuntime>,
+    pub(crate) workers: HashMap<String, EffectiveWorker>,
+    /// Consumer pools pinned to the broker policy, even while it drains.
+    pub(crate) queue_services: HashMap<String, crate::runtime::StatelessRuntime>,
     pub(crate) cell_configs: HashMap<String, Arc<WorkerConfig>>,
     /// The isolates a Worker script's cells live in — the same `Pool` the
     /// stateless path admits into, because an isolate is an isolate. Cells
@@ -391,6 +390,10 @@ impl Generation {
             next.script_revisions.get(script) != self.script_revisions.get(script)
         };
         retired.services.retain(|script, _| changed(script));
+        retired.workers.retain(|script, _| changed(script));
+        if !changed(&QUEUE_SCRIPT.to_string()) {
+            retired.queue_services.clear();
+        }
         retired.cell_isolates.retain(|script, _| changed(script));
         retired.assets.retain(|script, _| changed(script));
         retired
@@ -433,18 +436,48 @@ impl Generation {
         !self.cell_configs.is_empty()
     }
 
-    /// The reserved cell carrying this deployment's cron schedule, or `None`
-    /// when the deployment declares no `triggers.crons`. Derived from the
-    /// registered class rather than plumbed separately, so it cannot
-    /// disagree with what `start_cell` will accept.
-    pub fn cron_cell(&self) -> Option<String> {
-        self.cell_configs
-            .get(celld_logic::cron::RESERVED_CLASS)
-            .map(|config| celld_logic::cron::reserved_cell(&config.script_name))
+    /// One stable scheduler address per app. Empty schedules are armed too,
+    /// so removing the last trigger clears a persisted alarm, including at boot.
+    /// Catalog history avoids allocating schedulers for HTTP-only apps.
+    pub fn cron_cells(&self) -> Vec<String> {
+        let mut cells = self
+            .workers
+            .values()
+            .filter(|worker| {
+                !worker.config.crons.is_empty()
+                    || self.ingress.as_ref().is_some_and(|catalog| {
+                        catalog.cron_workers.contains(&worker.config.script_name)
+                    })
+            })
+            .map(|worker| celld_logic::cron::reserved_cell(&worker.config.script_name))
+            .collect::<Vec<_>>();
+        cells.sort();
+        cells
     }
 
-    pub(crate) fn cell_config(&self, class: &str) -> Option<Arc<WorkerConfig>> {
-        self.cell_configs.get(class).cloned()
+    pub fn queue_cells(&self) -> Vec<(String, String)> {
+        let queues = self
+            .workers
+            .values()
+            .flat_map(|worker| {
+                worker
+                    .consumers
+                    .iter()
+                    .map(|consumer| consumer.queue.clone())
+            })
+            .collect::<BTreeSet<_>>();
+        queues
+            .into_iter()
+            .map(|name| (crate::js::queue_cell_scope(&name), name))
+            .collect()
+    }
+
+    pub(crate) fn cell_config(&self, cell: &str) -> Option<Arc<WorkerConfig>> {
+        let class = cell.split_once(':').map_or(cell, |(class, _)| class);
+        self.cell_configs
+            .get(cell)
+            .or_else(|| self.cell_configs.get(class))
+            .cloned()
     }
 
     /// The engine's reserved Durable Object classes this generation
@@ -460,10 +493,7 @@ impl Generation {
     pub fn reserved_classes(&self) -> Vec<String> {
         self.cell_configs
             .keys()
-            .filter(|class| {
-                crate::deploy::is_reserved_class(class)
-                    || class.as_str() == celld_logic::cron::RESERVED_CLASS
-            })
+            .filter(|class| crate::deploy::is_reserved_class(class) || class.starts_with(".cron:"))
             .cloned()
             .collect()
     }

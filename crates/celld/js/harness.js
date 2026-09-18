@@ -8344,6 +8344,12 @@ class __QueueCell {
           ? new Response(null, { status: 204 })
           : new Response("stale Queue settlement", { status: 409 });
       }
+      if (body.op === "reconcile") {
+        // A newly attached consumer must drain an existing backlog without a
+        // producer write. Keep operator pause state and durable leases intact.
+        await this._rearm();
+        return new Response(null, { status: 204 });
+      }
       if (body.op === "info") {
         const metrics = this._metrics();
         const stored = this._open().exec(

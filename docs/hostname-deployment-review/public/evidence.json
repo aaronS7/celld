@@ -1,0 +1,47 @@
+{
+  "reviewed": "2026-09-18",
+  "base": "12d5b6333fe52717325addcfe1e99e9fd4f77bcd",
+  "head": "9e4d0dece92822779abde37d7885f6f2a58d5dcf",
+  "comparison": "https://github.com/denoland/celld/compare/main...aaronS7:celld:feat/hostname-worker-deployments?expand=1",
+  "tests": [
+    {
+      "command": "cargo test --locked -p celld-logic",
+      "status": "passed",
+      "detail": "3 tests passed with Rust 1.94.1: selective swaps, class deadlines, and legacy whole-application reload."
+    },
+    {
+      "command": "cargo +1.97.1 test --locked -p celld --test hostname_routing",
+      "status": "passed",
+      "detail": "1 integration test passed (three scenarios, two local celld nodes), 12.63 seconds. Uses disposable local SQLite object storage."
+    },
+    {
+      "command": "cargo +1.97.1 test --locked -p celld --lib ingress::tests",
+      "status": "passed",
+      "detail": "1 hostname normalization/selection unit test passed."
+    },
+    {
+      "command": "Report browser and HTTP checks",
+      "status": "passed",
+      "detail": "Desktop 1440px and mobile 390px; architecture tabs, failed rollout, calculator including invalid input, file filters, anchors, and print rendering. No JS errors or page overflow. HTTP 200 /health and report; non-report path 404."
+    }
+  ],
+  "runtime_test_environment": {
+    "CARGO_TARGET_DIR": "/tmp/celld-domains-target",
+    "CARGO_PROFILE_DEV_DEBUG": "0",
+    "CARGO_PROFILE_TEST_DEBUG": "0",
+    "note": "Used the installed Rust 1.97.1 toolchain and existing build cache. An earlier cold 1.94.1 runtime build was interrupted before test execution; it is not counted as a pass or failure."
+  },
+  "not_verified": [
+    "Real multi-machine fault recovery",
+    "Cloud object-store failure modes",
+    "Large fleet or high app-count performance",
+    "Production deployment"
+  ],
+  "report_server": {
+    "runtime": "Bun 1.4.2",
+    "bind": "0.0.0.0:5173",
+    "service": "celld-hostname-review.service",
+    "url": "https://ajs-celld-0-5.exe.xyz:5173/",
+    "proxy_check": "Documented exe.dev alternate-port HTTPS route responded with a 307 login redirect through the public proxy IP. VM access authentication remains enabled."
+  }
+}

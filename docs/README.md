@@ -240,6 +240,8 @@ exact requirements.
 
 For several apps serving `/` on different hostnames within one fleet, see
 [hostname routing and independent Worker deployments](hostname-routing.md).
+Background-only apps can join the same fleet with `celld deploy --fleet`;
+cron and queue dispatch are independent of HTTP route registration.
 The commands below describe the default single-application mode.
 
 If the project contains Worker code, install `esbuild` on `PATH`; an

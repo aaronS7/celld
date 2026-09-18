@@ -5152,7 +5152,7 @@ impl State {
         let class = id.split_once(':').map_or(id, |(class, _)| class);
         self.class_generations
             .as_ref()
-            .and_then(|map| map.get(class))
+            .and_then(|map| map.get(id).or_else(|| map.get(class)))
             .copied()
             .unwrap_or((self.current_generation, self.generation_changed_mono_ms))
     }
@@ -5165,7 +5165,7 @@ impl State {
     /// the shell makes when it resolves a cell to its Worker config.
     fn swap_is_eager(&self, id: &str) -> bool {
         let class = id.split_once(':').map_or(id, |(class, _)| class);
-        self.swap_eager_classes.contains(class)
+        self.swap_eager_classes.contains(id) || self.swap_eager_classes.contains(class)
     }
 
     /// Whether a swap can stop this cell's runtime now without cutting work
@@ -6976,6 +6976,27 @@ mod worker_revision_tests {
         assert!(effects.iter().any(
             |effect| matches!(effect, Effect::CancelCellActivity { cell, .. } if cell == "Chat:one")
         ));
+    }
+
+    #[test]
+    fn cron_revisions_follow_the_complete_scheduler_scope() {
+        let mut state = state();
+        resident(&mut state, ".cron:chat", 1, false);
+        resident(&mut state, ".cron:links", 1, false);
+        state.worker_generations_changed(
+            2,
+            1000,
+            &[".cron:chat".into()],
+            BTreeMap::from([(".cron:chat".into(), 2), (".cron:links".into(), 1)]),
+        );
+        assert!(state.swap_is_eager(".cron:chat"));
+        assert!(!state.swap_is_eager(".cron:links"));
+        let mut effects = Vec::new();
+        state.pump_swap(&mut effects);
+        assert!(effects.iter().any(
+            |effect| matches!(effect, Effect::StopRuntime { cell, .. } if cell == ".cron:chat")
+        ));
+        assert!(!state.cells[".cron:links"].swapping);
     }
 
     #[test]

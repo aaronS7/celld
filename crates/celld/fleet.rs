@@ -605,7 +605,14 @@ pub async fn run_deploy(arguments: Vec<String>) -> anyhow::Result<()> {
     validate_bucket(&store).await?;
     crate::wake_format::ensure_ready(&store).await?;
     let started = std::time::Instant::now();
-    deploy::write_routed(&store, &built, options.component, &options.hostnames).await?;
+    deploy::write_deployment(
+        &store,
+        &built,
+        options.component,
+        &options.hostnames,
+        options.fleet,
+    )
+    .await?;
     let location = format!(
         "{}://{}/{}{}",
         store.scheme(),
